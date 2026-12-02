@@ -1,0 +1,48 @@
+# Desarrollo de Musubi
+
+El workspace inicial compila el binario `musubi` desde `crates/musubi-cli`. Rust 1.100.0 es el toolchain de arranque. La prueba de inferencia de S0.4 confirmará ese valor o justificará su ajuste. [Especificación](../contexto.md#3-arquitectura-del-monorepo-cargo-workspace) y [plan de trabajo](../plan-de-trabajo.md#sprint-0).
+
+| Ruta | Uso |
+|------|-----|
+| `crates/musubi-cli` | Entrada de la CLI. Disponible con `--help` y `--version` |
+| `crates/musubi-domain` y `crates/musubi-pipeline` | Dominio puro y orquestación compartida |
+| `crates/musubi-store`, `musubi-ingest`, `musubi-vision`, `musubi-agents` y `musubi-typeset` | Persistencia y adaptadores de procesamiento |
+| `apps/musubi-desktop` | Editor de escritorio |
+| `models/`, `prompts/schemas/` y `fonts/` | Manifiestos, prompts y recursos versionados |
+| `.github/workflows/` y `docs/validacion/` | Comprobaciones y evidencia por sprint |
+
+Las carpetas reservadas se incorporan a `workspace.members` cuando la tarea del plan crea su crate. Los pesos descargados van en `models/downloads/`. Los capítulos reales se usan desde una ubicación local externa al repositorio.
+
+## Entorno de Windows
+
+Usar Windows x64 con PowerShell, Git, Rustup, Visual Studio Build Tools con las herramientas C++ MSVC x64 y un SDK de Windows. Desde la raíz del repositorio, `rustc -Vv` comprueba que Rustup seleccione el toolchain de `rust-toolchain.toml` y que el host sea `x86_64-pc-windows-msvc`.
+
+```powershell
+rustc -Vv
+cargo run --locked -p musubi-cli -- --help
+cargo run --locked -p musubi-cli -- --version
+```
+
+Si el enlazador MSVC no está disponible, comprobar la instalación de los componentes C++ y del SDK y repetir desde una consola de desarrollo x64 de Visual Studio.
+
+## Comprobaciones locales
+
+```powershell
+cargo fmt --all -- --check
+cargo check --locked --workspace
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+```
+
+Instalar la versión de `cargo-deny` que usa la CI y ejecutar la comprobación desde la raíz. La instalación de ejemplo queda dentro de `target/`.
+
+```powershell
+cargo install --locked --version 0.22.2 --root target/musubi-tools cargo-deny
+& .\target\musubi-tools\bin\cargo-deny.exe --locked check
+```
+
+La comprobación usa `deny.toml` y el lockfile compartido. La CI de GitHub ejecuta la misma línea base en Windows. [Flujo de CI](../.github/workflows/ci.yml) y [registro del Sprint 0](validacion/sprint-0.md).
+
+## Errores y trazas
+
+En las librerías usar errores tipados con `thiserror`. En los binarios usar `anyhow` para añadir el contexto de la operación. La CLI escribe las trazas de `tracing` en stderr y admite `RUST_LOG`. Al implementar el pipeline, asociar los eventos a IDs de ejecución, capítulo, página y etapa según corresponda. Las trazas operativas se limitan a IDs, estados, medidas y diagnósticos sin contenido editorial ni secretos.

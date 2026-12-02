@@ -1,0 +1,36 @@
+name: Rust en Windows
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Obtener el código
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Usar el toolchain fijado
+        run: rustc -Vv
+      - name: Comprobar formato
+        run: cargo fmt --all -- --check
+      - name: Comprobar compilación
+        run: cargo check --locked --workspace
+      - name: Ejecutar Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Ejecutar pruebas
+        run: cargo test --locked --workspace
+      - name: Instalar cargo-deny
+        run: cargo install --locked --version 0.22.2 cargo-deny
+      - name: Comprobar dependencias
+        run: cargo deny --locked check

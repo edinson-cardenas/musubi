@@ -1,0 +1,8 @@
+/target/
+/models/downloads/
+/apps/musubi-desktop/node_modules/
+/apps/musubi-desktop/dist/
+/apps/musubi-desktop/src-tauri/target/
+*.musubi/
+.env
+.env.*

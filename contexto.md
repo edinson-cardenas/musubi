@@ -1,0 +1,782 @@
+# MUSUBI — Especificación Técnica y Contexto de Desarrollo
+
+> **Versión:** 2.3 · **Fecha:** 2026-12-01 · **Estado:** borrador de especificación
+>
+> Esta es la especificación de Musubi para el equipo editorial y de desarrollo. Las reglas **DEBE / NUNCA** y las decisiones confirmadas (§11.1) rigen la implementación. Las decisiones y validaciones pendientes tienen la evidencia esperada en §11.2. El [plan de trabajo](plan-de-trabajo.md) mantiene la secuencia de implementación, sus dependencias y sus criterios de cierre.
+
+| Para consultar | Sección |
+|----------------|---------|
+| Motivos de las correcciones | [§0 Justificación de la revisión](#0-justificación-de-la-revisión-23) |
+| Producto, alcance y reglas editoriales | [§1 Visión](#1-visión-y-propósito) y [§2 Reglas editoriales](#2-reglas-editoriales-obligatorias) |
+| Límites de los módulos y contrato de persistencia | [§3 Arquitectura](#3-arquitectura-del-monorepo-cargo-workspace) y [§4 Modelo de datos](#4-modelo-de-datos) |
+| Procesamiento, revisión y exportación | [§5 Pipeline](#5-pipeline) y [§6 Especificación por módulo](#6-especificación-por-módulo) |
+| Cómo se evalúa y qué está decidido | [§9 Calidad y métricas](#9-calidad-y-métricas), [§11 Decisiones](#11-decisiones) y [plan de trabajo](plan-de-trabajo.md) |
+
+---
+
+## 0. Justificación de la revisión 2.3
+
+| Inconsistencia detectada | Resolución y motivo |
+|---------------------------|--------------------|
+| Borrar un valor opcional eliminaba su procedencia y la redetección podía retirar regiones con trabajo editorial. | Registrar el descarte humano como estado y conservar regiones y notas con decisiones editoriales. Así, reprocesar no restaura lo que el editor retiró ni pierde su historial (§4). |
+| La exportación confiaba en `Approved` aunque sus dependencias pudieran cambiar. | Vincular la aprobación a la revisión efectiva y exportar desde una instantánea fija. Esto impide publicar texto, arte retocado o posiciones que el editor no vio (§4.4, §6.6). |
+| Los cambios se trataban como locales aunque la biblia, el guion completo y la numeración de notas se compartían. | Declarar las entradas y el alcance de cada etapa. Una edición conserva el trabajo vigente y vuelve a calcular todo lo que dependa del cambio (§5.1). |
+| La pasada A heredaba la regla de IDs exactos de la B y el ejemplo referenciaba a un personaje ausente. | Validar referencias por pasada y usar ejemplos coherentes. Separar el glosario aplicado de las propuestas evita que una respuesta remota altere otros capítulos (§6.5 y Apéndice A). |
+| Una elipse de baja confianza podía habilitar la limpieza y D7 no tenía una medida para la máscara de texto. | Proteger automáticamente las zonas de arte, reservar las máscaras provisionales para la vista previa y medir directamente la máscara de texto (§6.4, §9). |
+| El canvas recibía líneas y el navegador volvía a componer los glifos. | Compartir una escena compuesta en Rust y comprobar geometría y texto buscable en el PDF antes de fijar el adaptador de exportación (§6.6). |
+| La reanudación por página no describía la biblia, los lotes LLM ni las escrituras repartidas entre SQLite y archivos. | Confirmar por unidad de trabajo, publicar recursos antes de registrarlos y comprobar la revisión al aplicar resultados. Esto limita la pérdida tras un fallo y evita que una respuesta tardía pise una edición (§4.5, §5). |
+| El calendario, los criterios de cierre y las decisiones técnicas estaban mezclados con la especificación. | Mantener el [plan de trabajo](plan-de-trabajo.md) como registro operativo y dejar los contratos en esta especificación. |
+
+---
+
+## 1. Visión y propósito
+
+**Musubi** (結び — *unión, vínculo*) es una aplicación de escritorio Open Source en **Rust** para optimizar la traducción y maquetación editorial de manga, manhwa y novelas ligeras, con independencia de su origen o procedencia.
+
+* **Modelo operativo — Human-in-the-Loop:** la IA hace ingesta, detección, clasificación, OCR, limpieza de globos, traducción contextual y pre-maquetación. El editor humano revisa el guion, corrige cajas y etiquetas en un canvas y aprueba las notas culturales antes de exportar. **Toda salida automática es una propuesta; ninguna exportación final se genera sin aprobación humana.** Sin ella solo se permiten borradores con marca de agua (§6.6).
+* **Alcance por fases:**
+  * **Fase 1 (MVP):** Manga (~25 páginas por capítulo) + CLI + Editor Desktop.
+  * **Fase 2:** Manhwa / Webtoon (*Smart-Slicer* vertical, lectura arriba→abajo, a color) y OCR coreano.
+  * **Fase 3:** Novelas ligeras (EPUB/TXT, traducción por capítulos con memoria de serie).
+
+### 1.1 No-objetivos del MVP
+
+* No redibuja ni borra SFX ni texto integrado en el arte.
+* La traducción automática requiere un proveedor remoto en el MVP. La edición manual se puede hacer sin conexión (§6.5).
+* No genera PDF/X certificado para imprenta en el MVP (ver §6.6).
+
+### 1.2 Restricciones
+* **Plataformas:**
+  * Windows 10/11 x64 (`x86_64-pc-windows-msvc`): objetivo inicial.
+  * macOS 13.4+ **solo Apple Silicon** (`aarch64-apple-darwin`): futuro.
+  * Linux x64: futuro.
+* Todo `crates/*` DEBE mantener una ruta de compilación en CPU para las tres plataformas. La CI empieza en Windows y amplía la matriz antes de cerrar la Fase 1. La distribución de Desktop para macOS y Linux queda para después. Los condicionales de plataforma se concentran en los adaptadores de inferencia y Desktop. `musubi-agents` puede seleccionar por plataforma el backend de credenciales para ofrecer la misma interfaz a CLI y Desktop.
+
+---
+
+## 2. Reglas editoriales obligatorias
+
+Para las decisiones lingüísticas se aplica, en este orden, la guía efectiva del capítulo, el glosario vigente de la serie y las reglas por defecto. El capítulo hereda su `StyleGuide` de la serie y puede definir el destino editorial y las variantes permitidas. La protección del arte y la aprobación humana son reglas del producto.
+
+### 2.1 Idiomas
+* **Origen:** japonés (`ja`) e inglés (`en`) en la Fase 1; coreano (`ko`) en la Fase 2.
+* **Destino:** español latinoamericano neutro editorial (`es-419`, por defecto) y español de España (`es-ES`, por proyecto).
+* Diferencias que el prompt DEBE respetar:
+  * `es-419`: *ustedes* para la 2.ª persona del plural, léxico neutro, sin voseo ni regionalismos.
+  * `es-ES`: *vosotros/vosotras* para el trato plural informal y *ustedes* para el formal, con léxico peninsular.
+
+### 2.2 Honoríficos
+* Se conservan en forma romanizada (Hepburn sin macrones por defecto: `senpai`, `kohai`, `onii-chan`), unidos al nombre con guion: `Tanaka-san`, `Ji-woo-ssi`.
+* **Japonés (sufijos):** `-san`, `-kun`, `-chan`, `-sama`, `-senpai`, `-kohai`, `-sensei`, `-dono`, `-tan`.
+* **Coreano (sufijos):** `-ssi`, `-nim`, `-ah/-ya`.
+* **Coreano (vocativos/sustantivos):** `oppa`, `hyung`, `noona`, `unnie`, `sunbae`, `hoobae`.
+* Sin cursiva por defecto (configurable).
+* **NUNCA** se traducen ni se eliminan, salvo que la guía de estilo del proyecto lo pida explícitamente.
+* Cuando un honorífico se usa solo como sustantivo o vocativo, va en minúscula (`¡Llegas tarde, senpai!`), salvo a comienzo de frase (`¡Senpai!`). Configurable por serie en la `StyleGuide` (D3).
+
+### 2.3 Onomatopeyas (SFX)
+* **NUNCA** se borran ni se redibujan. El arte original queda intacto.
+* Se coloca una etiqueta con la traducción breve, en **MAYÚSCULAS**, en la zona libre adyacente (`sfx_anchor`), con fuente estilizada y contorno contrastante.
+* Una SFX que se repite (`ドドドド`) se traduce una sola vez, con la repetición expresada en la etiqueta (`¡BUM BUM BUM!`).
+
+### 2.4 Texto de fondo (`BackgroundText`)
+Carteles, letreros, pantallas o pizarras dentro del arte. **No se limpian.** Según la guía de estilo:
+* se traducen con una etiqueta pequeña tipo SFX, o
+* se traducen con N. del T. si son relevantes para la trama, o
+* se ignoran.
+
+Por defecto, se propone etiqueta si el texto es relevante y descarte si es decorativo. Solo un descarte confirmado por el editor excluye la región de la revisión final.
+
+### 2.5 Notas culturales (N. del T.)
+* Se generan para conceptos culturales, comida, festividades, juegos de palabras (*dajare*) y modismos sin equivalente.
+* Se publica una nota por término normalizado y capítulo. La llamada se vincula a la primera aparición elegible en el guion traducido, según página y `reading_order`. El pipeline resuelve las propuestas de todos los lotes al cerrar la pasada B. Si no puede ubicar la primera aparición o dos decisiones humanas entran en conflicto, conserva los registros y pide resolución editorial (§4.4).
+* Longitud máxima por defecto: 220 caracteres. Debe empezar por `N. del T.:`.
+* En el globo, el término lleva `*` si hay una sola nota local incluida en la página. Con dos o más, lleva un número que empieza en `1` en cada página. La serie puede agrupar las notas al final del capítulo con numeración corrida (D5). En modo por página, una nota trasladada al final usa llamadas `C1`, `C2`… para distinguirlas de las locales. Para `BackgroundText` tratado como nota, el cintillo identifica el origen por página y región, sin insertar un marcador sobre el arte.
+* La pasada B devuelve el término y su ocurrencia en un campo estructurado (Apéndice A). `typeset` inserta la llamada en la presentación. El texto editable conserva cualquier asterisco literal. Las notas incluidas, pendientes o aprobadas, forman parte de la escena de revisión y del borrador. El editor ve su estado. Aprobar una nota con el mismo contenido y colocación conserva la numeración. Excluirla o moverla sí puede cambiarla (§5.1).
+* Si se agota el espacio de la página, la nota se marca `overflow` para revisión humana: no se reduce la fuente por debajo del mínimo.
+* Toda nota incluida en una exportación final debe tener una aprobación vigente.
+
+### 2.6 Ortotipografía española
+* Signos de apertura obligatorios: `¿?` y `¡!`.
+* Puntos suspensivos con el carácter único `…`, sin espacio previo.
+* Raya (`—`) para incisos. Comillas según la guía (por defecto « » con “ ” anidadas).
+* Las mayúsculas llevan tilde (`ÁÉÍÓÚ`).
+* **Cobertura de glifos:** al importar una fuente se DEBE verificar que tenga `ÁÉÍÓÚÜÑáéíóúüñ¿¡«»“”—…*-`, además del alfabeto básico, las cifras y la puntuación. Muchas fuentes de rotulación de cómic no la tienen y deben rechazarse o marcarse.
+* Énfasis con negrita (no con mayúsculas sostenidas, salvo gritos).
+
+---
+
+## 3. Arquitectura del monorepo (Cargo Workspace)
+
+```text
+musubi/
+├── Cargo.toml                 # [workspace] resolver = "3"; [workspace.package] edition = "2024"
+├── Cargo.lock                 # versionado para CLI y Desktop
+├── LICENSE-MIT, LICENSE-APACHE
+├── deny.toml                  # cargo-deny: licencias permitidas
+├── rust-toolchain.toml        # versión de Rust fijada (MSRV)
+├── .github/workflows/         # CI: Windows primero → matriz Win/macOS-arm64/Linux
+├── contexto.md
+├── plan-de-trabajo.md
+├── models/
+│   ├── manifest.toml          # versionado: URL, SHA-256 y versión de cada artefacto
+│   └── downloads/             # ignorado por Git; lo administra `musubi init-models`
+├── prompts/                   # versionados con semver; la versión queda guardada en cada traducción
+│   ├── bible_v1.md            # pasada A (biblia del capítulo)
+│   ├── translate_es_419_v1.md
+│   ├── translate_es_es_v1.md
+│   └── schemas/               # JSON Schemas de entrada/salida (Apéndice A)
+├── fonts/                     # fuentes de rotulación y manifiesto de licencias
+├── crates/
+│   ├── musubi-domain/         # tipos puros, errores, traits. SIN I/O
+│   ├── musubi-store/          # SQLite (rusqlite) + almacenamiento de imágenes en disco
+│   ├── musubi-ingest/         # PDF/imágenes → páginas normalizadas; Smart-Slicer (Fase 2)
+│   ├── musubi-vision/         # ONNX (ort): detección, globos, clasificación, viñetas, OCR, limpieza, sfx_anchor
+│   ├── musubi-agents/         # proveedores LLM, biblia del capítulo, traducción, glosario
+│   ├── musubi-typeset/        # shaping (cosmic-text), cortador de líneas, etiquetas SFX, cintillo de notas, exportación
+│   ├── musubi-pipeline/       # orquestación de etapas, caché, reanudación, progreso, cancelación
+│   └── musubi-cli/            # clap: pruebas end-to-end y benchmarking
+└── apps/
+    └── musubi-desktop/        # Tauri v2 + React + TypeScript + react-konva
+```
+
+### 3.1 Reglas de dependencias
+```
+domain  ←  store, ingest, vision, agents, typeset
+store, ingest, vision, agents, typeset  ←  pipeline
+pipeline (+ store)  ←  cli, desktop
+```
+* `musubi-domain` no depende de ningún crate interno.
+* Los crates de etapa (`ingest`, `vision`, `agents`, `typeset`) **no** dependen de `store` ni entre sí: reciben y devuelven tipos del dominio.
+* `pipeline` conecta las etapas mediante sus tipos de entrada y salida. Por ejemplo, pasa a `translate` el `max_chars` que calculó `typeset`.
+* Ningún crate de `crates/*` depende de Tauri.
+
+### 3.2 Convenciones transversales
+* **Errores:** `thiserror` en las librerías y `anyhow` solo en los binarios.
+* **Logs:** `tracing`, con un *span* por capítulo, página y etapa.
+* **Concurrencia:**
+  * `agents`, `pipeline` y Desktop usan `tokio` según su necesidad. `pipeline` expone un punto de entrada bloqueante para la CLI y uno asíncrono para Desktop que reutilizan la misma orquestación. El ejecutor bloqueante se crea en el arranque de la CLI, fuera del runtime de Desktop.
+  * Visión, layout, E/S de archivos y SQLite se ejecutan fuera de los trabajadores asíncronos. El pipeline limita tareas de CPU y páginas en vuelo. Debe evitar combinar grupos de hilos sin límite con el paralelismo interno del motor ONNX.
+* **Memoria:** ingesta, procesamiento y exportación leen las imágenes por páginas con concurrencia acotada. Una página JIS B5 a 300 DPI en RGBA ocupa unos 26 MB. La prueba de exportación mide también el máximo de memoria retenida por el adaptador PDF.
+
+---
+
+## 4. Modelo de datos
+
+### 4.1 Jerarquía
+`Series` aporta el glosario, los personajes y la guía de estilo a uno o más capítulos. Cada `Chapter` es un proyecto de trabajo con páginas. Una `Page` contiene viñetas y regiones de texto. Cada `TextRegion` pertenece siempre a una página y puede asociarse a una viñeta de esa página.
+
+La serie conserva la memoria entre capítulos. Cada ejecución lee una versión fija de los datos aplicados de la serie (§4.5).
+
+### 4.2 Convenciones
+* **IDs:** ULID estables (`RegionId`, `PageId`…). Nunca se usan índices posicionales como identidad.
+* **Coordenadas:**
+  * Píxeles `f32` en el espacio de la imagen de trabajo de la página, con origen arriba a la izquierda.
+  * Se guardan las dimensiones de trabajo en píxeles y el tamaño físico de la página en puntos PDF. De ambos se deriva la conversión por eje. Reducir la resolución de una imagen exportada no cambia el tamaño físico ni mueve sus rótulos.
+  * Polígono opcional además de la `bbox`.
+* **Máscaras:** PNG de 1 bit en disco, con referencia y huella en SQLite. Se registra si la máscara cubre toda la página o un recorte con origen y tamaño. Las imágenes y las máscaras **nunca** se guardan dentro de la base de datos.
+
+### 4.3 Tipos centrales (esbozo)
+
+```rust
+pub enum RegionKind {
+    DialogueBubble, ThoughtBubble, NarrationBox,   // se limpian y se rotulan
+    SfxFloating, BackgroundText,                   // no se limpian; etiqueta en ancla
+    Ignore,                                        // descartada por el editor
+}
+
+pub enum Provenance { Model, Heuristic, Llm, Human }
+
+pub struct Tracked<T> {
+    pub value: T,
+    pub provenance: Provenance,
+    pub confidence: Option<f32>,
+    pub input_hash: Option<Hash>,
+}
+
+pub enum OptionalField<T> {
+    Unset,
+    Set(Tracked<T>),
+    ClearedByHuman { input_hash: Option<Hash> },
+}
+
+// El progreso, la aprobación y las incidencias se evalúan por separado.
+pub enum Stage { Detected, Recognized, Translated, Typeset }
+pub enum Review {
+    Pending,
+    Reviewed,
+    Approved { revision: Hash },
+}
+
+pub enum Issue {
+    LowKindConfidence, LowOcrConfidence,
+    MissingBubbleMask, MissingTextMask, ProtectedArtOverlap,
+    NoSfxAnchor, Overflow, MissingGlyph, LayoutCollision,
+    TranslationFailed, StaleTranslation, StaleHumanField, RegionConflict, NoteConflict,
+    Flag(LlmFlag),
+}
+
+pub enum BackgroundTreatment { Label, Note, Ignore }   // §2.4
+
+pub struct RegionGeometry {
+    pub bbox: Rect,
+    pub polygon: Option<Vec<Point>>,
+}
+
+pub struct TextRegion {
+    pub id: RegionId,
+    pub page_id: PageId,
+    pub panel_id: OptionalField<PanelId>,
+    pub geometry: Tracked<RegionGeometry>,
+    pub kind: Tracked<RegionKind>,
+    pub background: OptionalField<BackgroundTreatment>,
+    pub text_mask: OptionalField<AssetRef>,
+    pub bubble_mask: OptionalField<AssetRef>,
+    pub reading_order: u32,                       // ordinal derivado en la página
+    pub source_text: OptionalField<String>,
+    pub translation: OptionalField<String>,
+    pub speaker: OptionalField<CharacterId>,
+    pub register: OptionalField<Register>,
+    pub sfx_anchor: OptionalField<Point>,
+    pub stage: Stage,
+    pub review: Review,
+    pub issues: BTreeSet<Issue>,
+}
+
+pub struct CulturalNote {
+    pub id: NoteId,
+    pub origin_region_id: RegionId,
+    pub term: Tracked<String>,
+    pub explanation: Tracked<String>,
+    pub anchor: Tracked<NoteAnchor>,
+    pub disposition: Tracked<NoteDisposition>,
+    pub destination_override: OptionalField<NoteDestination>,
+    pub review: Review,
+    pub overflow: bool,
+    pub collision: bool,
+}
+
+pub enum NoteAnchor {
+    Text { region_id: RegionId, text_hash: Hash, byte_range: std::ops::Range<usize> },
+    Background { region_id: RegionId },
+}
+
+pub enum NoteDisposition { Candidate, Included, Excluded }
+pub enum NoteDestination { Page, ChapterEnd }
+
+pub struct CleanPatch {
+    pub id: PatchId,
+    pub page_id: PageId,
+    pub source_hash: Hash,
+    pub mask: AssetRef,
+    pub action: PatchAction,                       // Restore | Paint(AssetRef)
+}
+```
+
+Las viñetas (`Panel`) también llevan geometría `Tracked`. Cada página conserva las secuencias de IDs de regiones y viñetas que haya fijado el editor. El ordinal es derivado y se puede renumerar al insertar elementos, respetando esas secuencias. Se guarda también cualquier ajuste humano a la posición de la banda de notas.
+
+Las notas pertenecen al capítulo y conservan la región que originó la propuesta, aunque su llamada termine en otra. El MVP admite una llamada de nota por región. Si dos términos compiten por ella, el editor decide cuál incluir o dónde colocar la otra.
+
+El progreso `Stage` es una vista de las salidas vigentes. La frescura, el fallo o la omisión de cada unidad de trabajo se guardan por separado (§5).
+
+### 4.4 Protección de las ediciones humanas
+
+**Ediciones humanas.** Una etapa automática NUNCA sobrescribe un valor `Human` ni un `ClearedByHuman`. `Unset` significa que una etapa puede proponer un valor. Despejar un campo registra la intención del editor aunque ya estuviera vacío. Solo una acción explícita del editor vuelve a habilitar las propuestas en ese campo.
+
+**Cambios en las entradas.** Una corrección del texto fuente puede dejar obsoleta una traducción. La automática se conserva como referencia con `StaleTranslation` hasta reemplazarla o adoptarla explícitamente. Se conserva toda decisión humana, incluido un descarte, y se marca `StaleHumanField` si cambia una entrada de la que depende. Al confirmarla o editarla, se actualiza la huella de sus entradas y se registra la acción.
+
+**Aprobación.** La acción editorial guarda la revisión de lo que el editor comprobó. La revisión de región incorpora sus entradas editoriales, la escena visible de la región y la huella de la base de arte de su página. La revisión de nota incorpora contenido, anclaje, llamada y posición de presentación. Un cambio de esos elementos o de la vigencia de sus entradas devuelve a `Pending` los elementos afectados. La aprobación de una nota con la misma presentación no cambia la revisión de la región. La aprobación de región y de nota son independientes. Una página sin regiones publicables requiere una confirmación explícita «sin rotulación» ligada a su revisión.
+
+**Reconciliación al redetectar.** Identificar fusiones, divisiones y regiones descartadas antes del emparejamiento ordinario. Para las demás detecciones, usar IoU (área de intersección dividida por el área de unión), con umbral inicial de 0.5. El emparejamiento es uno a uno, de mayor a menor IoU, con desempate estable por ID y posición en la página.
+1. **Emparejada:** conserva su `RegionId`; solo se actualizan los campos no humanos.
+2. **Detección nueva sin pareja:** recibe un ULID nuevo.
+3. **Región existente sin pareja:**
+   * una propuesta sin intervención editorial se archiva con su ID;
+   * una región con una edición, posición fijada, descarte de campo, aprobación o nota editada se conserva y recibe `RegionConflict`.
+4. Una región marcada `Ignore` por el editor se conserva incluso si deja de detectarse y absorbe coincidencias inequívocas. Una coincidencia que también abarca otra región se presenta como conflicto.
+5. Una fusión o división con intervención editorial conserva las regiones e IDs afectados. Las detecciones nuevas quedan como propuestas de reconciliación hasta que el editor resuelva el conflicto.
+
+El mismo criterio se aplica a las viñetas.
+
+**Notas.** Para deduplicar se usa una clave de término normalizada (Unicode NFC, comparación sin distinción de mayúsculas y espacios unificados). Si el resultado automático es inequívoco, el pipeline activa una sola nota en la primera aparición elegible y conserva las alternativas como candidatas. La exclusión editorial se guarda por capítulo y término normalizado y evita que un lote posterior vuelva a incluir la nota con otro ID. Se conservan el contenido, anclaje y selección que el editor haya fijado. Un anclaje incompatible con el texto vigente, una disputa sobre la primera aparición o dos notas humanas incompatibles requieren resolver `NoteConflict`. El editor puede elegir, reubicar, excluir o restaurar una nota conservando el historial.
+
+**Limpieza.** La imagen limpia es un derivado regenerable. El orden de aplicación de los `CleanPatch` es el de sus comandos persistidos. `Restore` recupera píxeles de la imagen de origen. Si cambia esa imagen o su sistema de coordenadas, los parches se conservan y se marcan para revisión en lugar de aplicar coordenadas antiguas.
+
+### 4.5 Proyecto en disco
+```text
+MiSerie_cap01.musubi/
+├── project.sqlite        # rusqlite (feature "bundled"), modo WAL, migraciones con rusqlite_migration
+├── pages/<PageId>/assets/ # imagen de origen, arte limpio, máscaras y parches, por huella
+├── cache/<etapa>/<hash>  # resultados intermedios reutilizables
+└── exports/
+```
+En `project.sqlite` se guardan las referencias a recursos y sus roles. Los originales son inmutables. Al producir un derivado, se escribe y sincroniza un archivo temporal en el mismo volumen y se publica como recurso inmutable antes de confirmar la referencia en SQLite. La recuperación comprueba las referencias y puede retirar recursos huérfanos solo cuando ninguna revisión o historial los necesita.
+
+El glosario y los personajes de la serie viven en `series.sqlite`, compartido por los capítulos. El proyecto registra qué versión de la serie usa y guarda los datos necesarios para reproducir sus entradas. Adoptar una nueva versión en el capítulo activa la invalidación de §5.1. Una operación del capítulo se confirma en su propia base. Aplicar sugerencias a la serie es un comando editorial separado, porque WAL garantiza atomicidad por base y las escrituras entre las dos bases pueden confirmarse por separado. Los proyectos activos se abren en almacenamiento local. [SQLite WAL](https://sqlite.org/wal.html#overview).
+
+---
+
+## 5. Pipeline
+
+| Etapa | Módulo | Unidad | Entrada principal → salida |
+|-------|--------|--------|---------------------------|
+| `ingest` | ingest | Página | Origen y opciones de ingesta → página normalizada y tamaño físico |
+| `detect` | vision | Página y región | Origen → cajas candidatas. Caja efectiva y origen → `text_mask` |
+| `bubble_seg` | vision | Región | Origen, cajas y máscara de texto → contorno útil y confianza |
+| `panels_order` | vision | Página | Origen, geometría y ajustes editoriales → viñetas y orden total de lectura |
+| `classify` | vision | Región | Cajas, máscaras y rasgos visuales → `RegionKind` heurístico |
+| `ocr` | vision | Región | Origen, caja efectiva e idioma → texto fuente y confianza. Usa el origen, sin depender del tipo sugerido después por el LLM |
+| `bible` | agents | Capítulo | Guion ordenado, tipos heurísticos o humanos, contexto de serie y configuración → biblia y sugerencias de tipo |
+| Clasificación efectiva | pipeline | Región | Tipo humano o combinación de heurística y sugerencia vigente → `kind` utilizable y decisión de limpieza |
+| `clean` | vision | Página | Origen, clasificación efectiva, máscaras y parches → arte limpio |
+| `budget` | typeset | Región | Contorno útil y tipografía → `max_chars` para los tipos que lo requieren |
+| `translate` | agents | Lote | Contexto fijo del capítulo y datos de las regiones elegibles → traducciones, propuestas de notas y glosario |
+| Resolver notas | pipeline | Capítulo | Texto traducido, propuestas, anclajes y orden → notas incluidas y conflictos |
+| `sfx_anchor` | vision | Página | Origen, zonas ocupadas y medidas de las etiquetas visibles → anclas |
+| `typeset` | typeset | Página y capítulo | Arte limpio, textos, anclas, tipografía y notas incluidas → escena y llamadas, con incidencias |
+| Revisión | Desktop | Región, nota o página sin rotulación | Escena vigente → decisión editorial persistida |
+| `export` | pipeline y typeset | Capítulo | Instantánea del proyecto → PDF o PNG final o borrador |
+
+La clasificación humana tiene prioridad. El pipeline solo aplica sugerencias de una biblia vigente y deja constancia de su procedencia. Si sigue habiendo duda entre un tipo que permite limpiar y uno que protege el arte, incluso ante una sugerencia obsoleta que señalaba arte protegido, registra `LowKindConfidence` y conserva los píxeles hasta resolver la duda. Una duda entre dos tipos que permiten limpiar puede continuar si las máscaras son aptas. La clasificación efectiva nunca retroalimenta la pasada A.
+
+En modo local, `bible` y `translate` no hacen llamadas. El pipeline usa la clasificación local, el guion manual y las propuestas vigentes que ya tenga. Una ejecución que solicita etapas remotas requiere el consentimiento de §6.5. La invalidación por sí sola nunca solicita una llamada.
+
+**Caché.** Cada etapa registra la huella canónica de sus entradas efectivas, incluidos valores humanos, descartes, huellas de recursos y la configuración y versiones aplicables de etapa, modelo, prompt o esquema. Un resultado se reutiliza si coincide la clave y sus recursos siguen disponibles. Un resultado vigente, uno obsoleto, uno fallido y una omisión intencional se distinguen de una etapa todavía pendiente.
+
+**Reanudación.** Una transacción corta confirma la salida por unidad de trabajo, junto con su clave y su estado. Antes de confirmarla se comprueba que las entradas siguen vigentes y que los campos destino permiten esa escritura. Los cálculos, descargas y peticiones quedan fuera de la transacción. Tras un corte se reutilizan las unidades confirmadas. Si se envió una petición remota sin registrar su resultado, queda como intento incierto. Repetirla puede generar otro cargo y requiere relanzar la unidad.
+
+**Progreso y cancelación.** El pipeline emite etapa, unidad y avance y acepta un `CancellationToken`. La cancelación impide empezar unidades nuevas y descarta resultados tardíos de la ejecución cancelada. Las unidades ya confirmadas se conservan.
+
+**Cola de revisión.** Muestra primero las incidencias que impiden publicar. Después muestra regiones y notas pendientes, incluidas las que no tienen incidencias.
+
+### 5.1 Invalidación
+
+Se invalidan las unidades que leen el valor cambiado. Si una salida derivada cambia, la invalidación sigue a sus consumidores. Al cambiar una entrada remota, la propuesta afectada se conserva como referencia y queda obsoleta hasta que se relance o el editor la confirme (§4.4).
+
+| Dato que cambia | Unidades afectadas |
+|-----------------|--------------------|
+| Imagen de origen o coordenadas de página | Derivados locales de esa página. Si el guion o las imágenes enviadas cambian, también sus consumidores remotos |
+| Geometría de una región | Máscara de texto en su caja efectiva, máscara de globo, clasificación y OCR de la región. Orden, arte limpio, obstáculos y escena de la página, según las salidas que cambien |
+| Máscara de texto o de globo | Consumidores de esa máscara, incluidos segmentación cuando cambia el texto, clasificación, limpieza y presupuesto. La escena se invalida si cambia el área útil o la base de arte |
+| Orden, pertenencia a una viñeta o texto fuente usado como contexto | Biblia y todos los lotes cuando cambia el guion del prefijo. También se revisan el orden, anclaje y alcance de las notas afectadas |
+| Tipo efectivo, tratamiento de fondo o `max_chars` | Derivados locales que usen ese valor. En B se invalida el lote afectado si cambia solo su entrada variable. Un cambio en el prefijo afecta a todos los lotes |
+| Biblia, glosario aplicado, idioma de destino o guía lingüística | Cada pasada que consuma el dato, con alcance de capítulo si se usa en el prefijo |
+| Traducción, ancla manual o zona ocupada | Escena y, cuando cambian medidas u obstáculos, anclas automáticas de la página. Un cambio de término u orden vuelve a resolver las notas afectadas |
+| Contenido, inclusión, exclusión, anclaje o destino de una nota. Posición de banda o modo de notas | Banda y llamadas de las páginas afectadas. Con numeración por capítulo, también las llamadas y páginas de notas que cambien. Una aprobación sin cambio de presentación actualiza solo la elegibilidad de exportación |
+| Fuente, tamaño o guía tipográfica | Presupuestos, etiquetas y escenas que usen esa configuración. B queda obsoleta solo en las unidades cuyas entradas efectivas cambien |
+| Parche de limpieza | Arte limpio y revisión de la página, según la base de arte que se incluya en la escena |
+
+`bible` y `translate` se relanzan solo a petición del usuario. Cuando una dependencia queda obsoleta se retiran las aprobaciones afectadas antes de permitir una exportación final.
+
+---
+
+## 6. Especificación por módulo
+
+### 6.1 `musubi-domain`
+Tipos del §4, `StyleGuide`, traits de cada etapa (`Detector`, `BubbleSegmenter`, `OcrEngine`, `Inpainter`, `TranslationProvider`, `Typesetter`) y errores.
+
+Sin dependencias de E/S. El dominio contiene las reglas puras de edición, reconciliación y revisión. El pipeline usa esas reglas y decide qué unidad ejecutar o invalidar. Se prueban geometría, orden y reconciliación en el dominio, y el alcance de dependencias y la vigencia de los resultados en el pipeline.
+
+### 6.2 `musubi-store`
+* `rusqlite` con la *feature* `bundled`. Se descarta `sqlx`: no hace falta un acceso asíncrono a una base local de un solo usuario.
+* Migraciones versionadas con `rusqlite_migration`.
+* Activar `PRAGMA journal_mode=WAL` en cada base y `foreign_keys=ON` en cada conexión. Los comandos validan su revisión de partida y actualizan estado, referencias e historial en una transacción corta.
+* El historial `project_events` cubre regiones, páginas, viñetas, notas, parches y aprobaciones. Se usa para auditoría y para deshacer y rehacer entre sesiones. Deshacer o rehacer es otro comando que pasa por la invalidación y la revisión actuales.
+* Importación y exportación del glosario en CSV/TSV.
+
+### 6.3 `musubi-ingest`
+* **PDF (`pdfium-render`):**
+  * Se extrae una imagen a resolución nativa si es el único contenido visual y se puede reproducir su encuadre y orientación. Si hay capas, superposiciones o una transformación que el importador no pueda preservar, se renderiza la página visible.
+  * El renderizado usa 300 DPI por defecto. Las dimensiones físicas provienen del área visible y la rotación del PDF (§4.2).
+  * El paquete instala una versión de PDFium fijada y validada por plataforma de distribución.
+* **Carpetas:** `PNG`/`JPG`/`JPEG`/`WEBP`, ordenadas con `natord` y un desempate estable por nombre. Si la imagen no trae resolución utilizable, se aplica el DPI de ingesta y se registra como asumido.
+* **Color:**
+  * Se convierte al espacio de trabajo (sRGB) respetando el perfil ICC si existe.
+  * Una página en escala de grises se mantiene en escala de grises para no inflar la exportación.
+* **Manhwa (Fase 2) — *Smart-Slicer*:** corta solo en franjas horizontales de varianza de luminancia casi nula, con alto mínimo y máximo por tira. Nunca corta dentro de una caja detectada.
+
+### 6.4 `musubi-vision`
+
+**Inferencia:**
+* La versión candidata es `ort = "=2.0.0-rc.15"` con ONNX Runtime 1.31. La librería queda detrás de un trait interno `InferenceBackend`. Fijar el toolchain y confirmar el mínimo de Rust del workspace al resolver las dependencias del Sprint 0. [Publicaciones de ort](https://github.com/pykeio/ort/releases/tag/v2.0.0-rc.15).
+* En Windows, usar CUDA si se ha seleccionado y el binario y el hardware lo soportan. DirectML es el acelerador previsto por defecto de los paquetes que lo incluyan. CPU es la base de la CI y la salida cuando no hay un acelerador utilizable. Registrar el proveedor activo por modelo. CoreML se puede probar cuando se prepare la distribución para macOS. [Estado de DirectML](https://learn.microsoft.com/en-us/windows/ai/directml/dml#summary).
+* El Sprint 0 debe comprobar la ruta CPU en Windows y documentar las variantes de aceleración que se hayan probado. La distribución de CUDA y DirectML y sus requisitos de bibliotecas quedan sujetos a esa evidencia (§11.2).
+
+**Modelos** (declarados en `models/manifest.toml` con SHA-256; ver Apéndice B):
+
+| Rol | Modelo | Notas |
+|-----|--------|-------|
+| Globos + texto | `ogkalu/comic-text-and-bubble-detector` (RT-DETR-v2) | Devuelve cajas de `bubble`, `text_bubble` y `text_free`. Fijar el ONNX exacto y verificar su licenciamiento antes de incorporarlo al manifiesto. [Ficha del modelo](https://huggingface.co/ogkalu/comic-text-and-bubble-detector). |
+| Máscara de texto por píxel | Umbral adaptativo dentro de la caja efectiva | El uso de `comic-text-detector` queda descartado para la implementación inicial. D7 exige medir el umbral adaptativo según §9. Si no alcanza el objetivo, se documentan los fallos y cualquier alternativa requiere verificar su licencia. |
+| Máscara de globo | CV clásico en el MVP (ver más abajo) | Un modelo de segmentación dedicado queda como mejora. |
+| OCR japonés | `manga-ocr` (kha-white) exportado a ONNX | Requiere validar encoder, decoder, procesador y tokenizador contra una referencia y reproducir la decodificación autorregresiva. [Proyecto manga-ocr](https://github.com/kha-white/manga-ocr). |
+| OCR inglés (Fase 1) y coreano (Fase 2) | PaddleOCR | Evaluar primero el reconocedor por idioma para los recortes ya detectados. Comparar un detector auxiliar solo si mejora los casos que fallan. Evaluar `oar-ocr` como integración. |
+| *Inpainting* | LaMa o una variante para manga | El recorte, la escala y la recomposición se ajustan a la entrada y a la versión del modelo elegido. |
+
+**Segmentación de globos (`bubble_seg`):**
+1. **Con caja `bubble`:** se toma la región conexa de fondo que contiene el texto, limitada a la caja; se rellenan los huecos del texto y se suaviza el contorno.
+2. **Globos unidos o abiertos:** si la región se desborda de la caja o une varios textos, se intenta separar por el estrechamiento. Una elipse de baja confianza puede orientar la vista previa. La limpieza requiere una máscara apta o confirmada por el editor.
+3. **Texto fuera de globo (`text_free`):** se busca un contenedor cerrado (rectángulo de narración). Si existe, su interior es la máscara; si no, `bubble_mask` queda vacía.
+4. En una región que deba limpiarse, una máscara de globo ausente, vacía o provisional genera `MissingBubbleMask`. Una máscara de texto ausente o no utilizable genera `MissingTextMask`. En ambos casos se conservan los píxeles hasta disponer de una máscara apta.
+
+**Clasificación de `RegionKind`.** Los detectores **no** distinguen SFX, narración, pensamiento ni texto de fondo. Se resuelve por capas:
+1. **Dentro de un globo (`text_bubble`):**
+   * Por defecto es `DialogueBubble`.
+   * Es `ThoughtBubble` si el contorno es irregular o de nube (heurística de convexidad), con confianza baja.
+   * Es `NarrationBox` si el contenedor es rectangular.
+2. **Fuera de un globo (`text_free`):** es candidata a `SfxFloating`, `NarrationBox` o `BackgroundText`. Se decide con:
+   * heurísticas (tamaño de trazo, rotación, densidad de tinta, contenedor rectangular);
+   * después, una sugerencia del LLM con el texto del OCR (`kind_suggestion`, pasada A, §6.5).
+3. Con confianza menor que el umbral, la región entra en la cola de revisión.
+
+**Orden de lectura (por viñetas):**
+1. **Segmentar las viñetas:** CV clásico en el MVP (medianiles blancos o negros + componentes conexas). Un modelo dedicado queda como mejora.
+2. **Ordenar las viñetas:** manga = derecha→izquierda y arriba→abajo; manhwa = arriba→abajo. Las páginas con viñetas superpuestas o medianiles ambiguos se incluyen en la evaluación del algoritmo.
+3. **Ordenar las regiones dentro de cada viñeta** con el mismo criterio y producir un orden total por página con desempate estable.
+4. Una región sin viñeta se asocia a la más cercana si la asignación es inequívoca. Conserva su orden de página aunque quede sin asociación.
+5. El editor puede reordenar a mano (`Provenance::Human`). Reprocesar puede insertar nuevas regiones entre las existentes preservando el orden relativo fijado por el editor.
+
+**OCR:**
+* Se recorta cada región con margen.
+* `manga-ocr` no da una confianza directa: se deriva de las probabilidades de los tokens decodificados y se calibra con el *golden set*.
+* Japonés vertical con `manga-ocr`. Las reglas por idioma pueden retirar furigana cuando lo identifican con certeza. Se conserva la lectura original para cotejar casos dudosos.
+* Si el OCR de una SFX es dudoso, se añade `LowOcrConfidence` y esa región queda fuera del lote de traducción hasta que el editor confirme o corrija la lectura.
+
+**Limpieza híbrida** (solo `DialogueBubble`, `ThoughtBubble` y `NarrationBox`):
+1. **Área autorizada** = máscara de texto dilatada (2–4 px en la resolución de referencia de 300 DPI), intersectada con la máscara apta del globo y recortada para excluir zonas protegidas. Son zonas protegidas las SFX, el texto de fondo, las regiones que podrían pertenecer a esos tipos y las regiones descartadas por el editor. Si su máscara de texto no es fiable, se protege su caja.
+2. **Relleno plano:** si más del 92 % (configurable) de los píxeles del anillo alrededor del texto son uniformes, se rellena con el color dominante en CPU.
+3. **Si no (tramas o degradados):** LaMa sobre un recorte con margen (≥ 32 px o 25 %), escalado a la entrada del modelo. Al volver, se recomponen **solo** los píxeles enmascarados.
+4. La limpieza automática NUNCA modifica píxeles fuera del área autorizada. Si la protección impide cubrir el texto de un globo, se registra `ProtectedArtOverlap` para revisar cajas o máscaras.
+5. Los `CleanPatch` humanos se reaplican al final. Pueden superar el área automática dentro de la página, respetando las zonas protegidas y conservando el original.
+
+**Ancla SFX:**
+* Recibe las medidas de las etiquetas traducidas de SFX y texto de fondo tratado como etiqueta, calculadas por `typeset`.
+* Se buscan candidatos alrededor de la SFX (4–8 direcciones, distancia creciente).
+* Las anclas manuales se reservan primero. Las automáticas se colocan en orden de lectura. Se elige el candidato de menor varianza luminosa en la imagen de origen que no solape otras etiquetas, regiones o globos y que quede dentro de la viñeta, o de la página si no hay viñeta asignada.
+* Si no hay ninguno válido, se añade `NoSfxAnchor` para colocación manual. `typeset` comprueba las colisiones de la escena completa, incluida la banda de notas.
+
+### 6.5 `musubi-agents`
+
+**Proveedor y consentimiento.** El trait `TranslationProvider` abstrae DeepSeek y el adaptador compatible con la API de OpenAI del Sprint 5. Modelo, URL base, capacidades y tarifas se definen en la configuración. El proveedor local queda para después del MVP (D4).
+
+* Por defecto, el proyecto trabaja con el envío remoto desactivado. El consentimiento identifica proyecto, destino efectivo y modalidad autorizada. La interfaz indica el proveedor, la URL de destino y qué se enviará. Las imágenes requieren una autorización independiente de la de texto. Se valida el permiso antes de cada envío, incluidos los reintentos. Cambiar de destino requiere una autorización para el nuevo destino.
+* Sin consentimiento de texto, las pasadas remotas quedan pendientes. La CLI devuelve un error claro si se solicitan. Se puede continuar en modo local (§6.8).
+* Los logs e informes operativos NUNCA contienen el guion, traducciones, imágenes, cuerpos de petición o respuesta ni secretos. Para cada llamada se registran modelo y versión informada, versión del prompt, latencia, tokens de entrada, salida y caché y coste estimado.
+
+**DeepSeek.** El perfil inicial usa `deepseek-flash`, con `thinking.type = "disabled"` y temperatura baja (0.2–0.4, a calibrar). Envía `response_format: {"type": "json_object"}` y el prompt pide JSON e incluye un ejemplo. [Modo JSON de DeepSeek](https://api-docs.deepseek.com/guides/json_mode/).
+
+1. Validar JSON, esquema local (`prompts/schemas/*.json`) y referencias semánticas según el Apéndice A. Aplicar el resultado en una transacción solo después de que la unidad completa sea válida.
+2. Aplicar tiempos de espera, concurrencia limitada y hasta dos reintentos por petición si la salida está vacía, es inválida o hay un fallo recuperable. Enviar al modelo solo códigos y campos del error como retroalimentación. Un envío de resultado incierto sigue la regla de reanudación de §5.
+3. Con `finish_reason = "length"` se subdivide solo un lote de la pasada B que contiene varias regiones, respetando un límite total configurable de peticiones por ejecución. Una respuesta truncada en la pasada A o en un lote indivisible se reporta como fallo. En B se registra `TranslationFailed` para las regiones sin traducción vigente y se conservan los resultados ya confirmados y las ediciones del editor.
+4. Se puede evaluar el modo estricto de herramientas en el Sprint 5. La validación local se aplica a cualquier modo y a cualquier proveedor.
+
+**Pasada A — Biblia del capítulo** (una unidad con el guion disponible y ordenado):
+* Personajes que aparecen, con su género y relaciones.
+* **Matriz de registro**: quién trata de tú o de usted a quién.
+* Muletillas y forma de hablar.
+* Términos recurrentes y candidatos a N. del T.
+* Las sugerencias de tipo solo pueden referirse a las regiones incluidas en `kind_candidate_ids`. La validación comprueba también que las relaciones apuntan a personajes de la biblia. Si falla A, se comunica la incidencia y B queda pendiente para esa revisión.
+* Los personajes que ya existen reutilizan su ID estable. El proyecto asigna IDs a los personajes nuevos para usarlos en la biblia del capítulo. Los términos y personajes candidatos quedan en el proyecto hasta que un editor decida aplicarlos a la serie.
+
+**Pasada B — Traducción por lotes** (unas 5 páginas por llamada):
+* Cada petición usa el mismo prefijo durante una ejecución: guion ordenado, biblia vigente, guía lingüística y glosario aplicado. Los datos variables de regiones e imágenes del lote van después. La caché de prefijo, cuando está disponible, se mide por llamada.
+* Solo entran en la parte variable las regiones que requieren traducción y tienen texto fuente elegible. El prefijo marca como pendientes las lecturas de SFX que esperan confirmación, sin usar su texto provisional. Una traducción humana vigente sigue protegida.
+* **Entrada por región:** `id`, página, viñeta, orden, `kind`, tratamiento de fondo cuando aplica, texto fuente efectivo, confianza y `max_chars`.
+  * `max_chars` (etapa `budget`; `null` si no aplica) es un presupuesto estimado a partir del área útil del globo y del tamaño mínimo de fuente. Ayuda a que la traducción quepa.
+* **Salida por región:** traducción, hablante (`CharacterId` de la biblia o `null`), registro, `footnote` opcional y `flags`. Cada ID del lote aparece exactamente una vez. Las sugerencias de glosario quedan pendientes de aplicación editorial.
+* **Reglas del prompt:**
+  * Honoríficos intactos (§2.2).
+  * SFX breves y en mayúsculas.
+  * Sin explicaciones fuera del JSON.
+  * Aplicar el destino y las prioridades de la guía y el glosario (§2).
+
+**Imágenes al LLM.** `deepseek-flash` admite imágenes. El modo visual se habilita por proyecto con su autorización aparte y una política explícita de qué páginas se adjuntan y en qué pasada. En el Sprint 5 se compara atribución de hablantes, aceptación editorial, latencia y coste con y sin imágenes sobre la misma muestra. D2 fija el valor inicial desactivado. [Entrada de imágenes de DeepSeek](https://api-docs.deepseek.com/guides/vision/).
+
+**Secretos:** la API key se guarda en el almacén de credenciales del SO (crate `keyring`). Nunca va en texto plano, ni en SQLite, ni en logs.
+
+**Coste estimado.** Las tarifas de referencia consultadas el 2026-12-01 para `deepseek-flash` fuera de hora punta son USD 0,15 por millón de tokens de entrada sin caché, USD 0,003 con caché y USD 0,60 de salida. En hora punta se duplican. La estimación se calcula con las tarifas configuradas y el consumo observado, y distingue reintentos y modo visual. El Sprint 5 mide el coste por capítulo antes de presentar una referencia editorial. [Tarifas de DeepSeek](https://api-docs.deepseek.com/quick_start/pricing/).
+
+### 6.6 `musubi-typeset`
+
+**Escena compartida.** Rust corta las líneas y usa `cosmic-text` para componer y medir los glifos. El `LayoutResult` conserva geometría por página y región, texto lógico, relación entre texto y glifos, huella y cara de fuente, tamaño, posiciones, rotación y estilo. [Datos de glifo de cosmic-text](https://docs.rs/cosmic-text/latest/cosmic_text/struct.LayoutGlyph.html).
+
+* Desktop dibuja esa escena con contornos de glifos o capas de vista previa renderizadas por el backend. Los elementos de edición y selección usan las coordenadas de la escena. El frontend **NUNCA** vuelve a componer el texto destinado a publicación.
+* El PDF usa los mismos glifos y posiciones. El adaptador debe conservar el mapa de caracteres para búsqueda y extracción. El Sprint 0 comprueba la geometría y la extracción de texto con la fuente principal y las de sustitución antes de cerrar la elección del adaptador (§11.2).
+
+**Ajuste según la forma del globo:**
+1. El área útil parte de la máscara del globo y reserva un margen interior. El valor inicial para la prueba es 12 % del lado menor de su caja, ajustable en la guía.
+2. Para cada línea se busca un tramo continuo que quepa a lo largo de su altura dentro del área útil. Se comprueba también la huella dibujada de sus glifos.
+3. El cortador mide las líneas candidatas, obtiene los puntos de corte con `unicode-linebreak` y guionado, y elige una partición que quepa. El perfil depende de la altura del bloque centrado, por lo que se prueban números de líneas compatibles con la máscara.
+4. Se elige el mayor tamaño comprobado entre `max_pt` y `min_pt` de la `StyleGuide`, con búsqueda acotada. Si se usa búsqueda binaria, se verifica el resultado ante cambios de partición.
+5. Si a `min_pt` no cabe, se añade la incidencia `Overflow`. **NUNCA** se baja del mínimo en silencio.
+
+**Presupuesto (`budget`):** el mismo perfil de anchos, con el ancho medio de carácter de la fuente en `min_pt`, da `max_chars`. Es orientativo: el layout real decide.
+
+**Guionado:**
+* Se usa el crate `hyphenation` con patrones del español, solo como recurso cuando no cabe.
+* Mínimo 2 letras antes del corte y 3 después. Nunca se cortan nombres propios ni honoríficos.
+
+**Fuentes:**
+* Se verifica la cobertura de glifos (§2.6) al importar y al componer con fuentes de sustitución autorizadas. Un glifo sin alternativa genera `MissingGlyph`.
+* Se incrustan como subconjunto en el PDF con un mapa Unicode que conserve el texto buscable.
+
+**Etiquetas SFX:** contorno (*stroke*) de color contrastante calculado sobre el fondo, y rotación opcional.
+
+**Cintillo de N. del T.:**
+* Banda inferior dentro del área de página, con fondo semiopaco.
+* Las notas siguen el mismo orden que el término en la página y usan las llamadas de §2.5.
+* Se comprueba la colisión con regiones rotuladas y globos. Si la hay, la nota se marca `collision` y vuelve a revisión. El editor puede mover la banda al borde superior, abreviar la nota o enviarla al final del capítulo. Las notas trasladadas se numeran en la sección de destino y se comprueba que sus llamadas se distingan de las notas locales. Colisiones entre otros elementos de la escena generan `LayoutCollision`.
+
+**Exportación:**
+* Se compone el arte limpio como imagen y la rotulación como **texto vectorial buscable**. `printpdf` es el adaptador candidato y `lopdf` se reserva para operaciones de bajo nivel que el adaptador necesite. Su idoneidad se comprueba en el Sprint 0.
+* `web` es el perfil por defecto y el primero que se implementa; `print` va después (D1).
+
+| Perfil | Imagen | Texto | Uso |
+|--------|--------|-------|-----|
+| `print` | Sin pérdida, resolución de trabajo, gris si el original es gris | Vector, fuentes incrustadas | Entrega a imprenta o a un tercero |
+| `web` | JPEG (calidad configurable), 150–200 DPI | Vector | Lectura digital y previsualización |
+
+* **Final.** CLI y Desktop llaman a la misma comprobación en `pipeline` antes de renderizar PDF o PNG. La comprobación exige una escena completa y vigente, regiones y notas incluidas aprobadas para esa revisión, y confirmación de las páginas sin rotulación. Impiden publicar las dependencias obsoletas, los conflictos, los recursos requeridos que falten, las máscaras que impidan limpiar, los glifos ausentes, las colisiones y el desborde. Una duda de OCR o tipo que siga afectando la salida debe resolverse o confirmarse. Las banderas orientativas del LLM se evalúan al revisar la propuesta y no sustituyen los controles de la escena.
+* Se exporta la misma instantánea de datos, escenas y referencias inmutables que pasó la comprobación. El perfil puede cambiar resolución o compresión sin mover la composición. Si cambia la composición, se aplica la revisión correspondiente. Ante un bloqueo, la CLI y Desktop listan los elementos afectados.
+* **Borrador.** Puede usar el arte original y las capas disponibles en las páginas ingeridas. Cada página lleva una marca de agua visible y `BORRADOR` en el nombre de salida y en los metadatos del formato.
+* Si se necesita linealización web (*Fast Web View*), se puede evaluar una etapa opcional con `qpdf`.
+* PDF/X queda fuera del MVP.
+* También se exporta a PNG por página. La exportación por capas (PSD/TIFF) queda para una fase posterior.
+
+### 6.7 `musubi-pipeline`
+* Orquesta las etapas del §5 y gestiona la caché, la reanudación, los eventos de progreso y la cancelación.
+* Expone la misma API de procesamiento, revisión y exportación a la CLI y al Desktop. Aprobar requiere una acción editorial sobre la revisión vista. El pipeline valida el comando y el estado de exportación.
+* No contiene lógica de visión, traducción ni layout.
+
+### 6.8 `musubi-cli` (`clap`)
+```text
+musubi init-models [--verify]
+musubi run --project cap01.musubi [--input cap01.pdf --lang ja --target es-419]
+           [--from <etapa>] [--until <etapa>] [--local-only]
+           [--allow-remote-llm] [--allow-remote-images] [--report report.json]
+           [--draft --out cap01_es.pdf]
+musubi export cap01.musubi --out cap01_es.pdf [--profile web|print] [--draft]
+musubi inspect <proyecto> [--page N]               # resumen de regiones, etapas, incidencias, cola de revisión
+musubi glossary import|export <serie> <archivo.csv>
+musubi bench --dataset <dir_privado>               # métricas del §9
+```
+
+* `init-models` instala los recursos del manifiesto y verifica su SHA-256 antes de activarlos. Con `--verify` solo comprueba los recursos locales.
+* `run` crea un proyecto con `--input` o reanuda el proyecto existente. Comprueba las salidas previas necesarias para respetar `--from`. `--local-only` limita la ejecución al trabajo local y es incompatible con las opciones de envío remoto. Para detenerse tras limpiar de forma local se usa `--local-only --until clean`. Con `--draft` publica un borrador posterior al procesamiento y exige `--out`.
+* `--allow-remote-llm` da consentimiento de texto para esa ejecución del proyecto y el destino resuelto en su configuración. La CLI muestra el destino efectivo antes del primer envío. Habilitar imágenes en la configuración requiere también `--allow-remote-images` para enviarlas.
+* `export` lee un proyecto existente. Sin `--draft` exige aprobaciones vigentes. La CLI de procesamiento no aprueba automáticamente materiales.
+
+### 6.9 `musubi-desktop` (Tauri v2 + React + TypeScript + react-konva)
+* **Panel izquierdo:** miniaturas, estado por página, contador de la cola de revisión.
+* **Panel central:**
+  * Canvas por capas: `Original`, `Limpio`, `Diálogos`, `SFX`, `Notas al pie`, `Viñetas/Orden`.
+  * Permite editar cajas, anclas y orden de lectura, y repintar o restaurar la limpieza.
+* **Panel derecho:** guion sincronizado en ambos sentidos con el canvas, glosario de la serie, revisión de notas y vista de la biblia. La cola enlaza cada incidencia con el elemento y la revisión que el editor puede aprobar.
+* **Técnico:**
+  * Las imágenes se sirven con un protocolo URI propio (*custom protocol*) o con el *asset protocol* de Tauri, **no** por IPC en base64.
+  * Tipos Rust→TS generados automáticamente (`tauri-specta` o `ts-rs`) para que el contrato no se desincronice.
+  * Deshacer y rehacer por comandos de edición persistidos en `project_events`.
+  * Autoguardado continuo en SQLite.
+  * Atajos de teclado para la revisión: siguiente pendiente, aprobar, cambiar `kind`.
+
+---
+
+## 7. Proyectos de referencia
+
+* **Koharu** es una referencia en Rust para la representación de escenas y la rotulación. La versión 0.103.1 declara `MIT OR Apache-2.0` y contiene `koharu-canvas`, `koharu-scene`, `koharu-renderer` y `koharu-psd`. El Sprint 0 documenta qué patrones puede adoptar Musubi y el coste de reutilizar sus crates. El workspace fija `publish = false`. Cualquier incorporación de código requiere fijar la revisión, revisar sus dependencias y conservar los avisos de licencia. [Workspace de Koharu 0.103.1](https://raw.githubusercontent.com/koharu-rs/koharu/0.103.1/Cargo.toml).
+* **BallonsTranslator** y **manga-image-translator** sirven de referencia para detección, OCR y limpieza. Musubi se centra en el flujo editorial en español, con guía de estilo, arte original protegido, revisión de notas y aprobación de la rotulación.
+
+---
+
+## 8. Modelos y datos de prueba
+
+* Los pesos de los modelos **nunca** van en el repositorio. `models/manifest.toml` fija URL, SHA-256 y revisión inmutable para cada artefacto requerido por el modelo, incluidos el tokenizador y la configuración cuando proceda. Los recursos se descargan bajo `models/downloads/` y se verifican antes de activarse.
+* **Licencia del proyecto:** `MIT OR Apache-2.0` (D6). El repositorio incluye `LICENSE-MIT` y `LICENSE-APACHE`, y cada crate declara `license = "MIT OR Apache-2.0"`.
+* **Código ajeno:** **NUNCA** se incorpora ni se enlaza código con licencia *copyleft* fuerte (GPL, AGPL). La CI lo comprueba en las dependencias de Rust con `cargo-deny`. El código copiado conserva su aviso de licencia y atribución.
+* **Licencias de recursos.** Los manifiestos de modelos y fuentes registran la licencia y su fuente para cada revisión. `init-models` muestra la licencia aplicable al descargar. Un artefacto con licencia sin aclarar queda fuera. Las fuentes distribuidas deben permitir redistribución e incrustación en PDF. Revisar también las bibliotecas nativas, las dependencias del frontend y el material copiado, que no cubre el control de dependencias de Cargo.
+* La CI usa páginas sintéticas con anotaciones conocidas y respuestas LLM grabadas o simuladas. Los capítulos reales, credenciales y resultados con guion privado se conservan fuera del repositorio.
+* El conjunto real de referencia vive fuera del repositorio y se pasa por ruta (`MUSUBI_GOLDEN_DIR`). Se versionan el protocolo de anotación y el identificador de la muestra. Cada página se anota con cajas, contornos, `kind`, orden y texto usando el canvas mínimo del Sprint 2. Una muestra de referencia incluye máscaras de texto verificadas para los casos de limpieza. Se separan páginas de calibración y de evaluación por capítulo.
+
+---
+
+## 9. Calidad y métricas
+
+Los valores son objetivos iniciales. Cada informe registra la versión de la muestra, el tamaño, la configuración, los modelos y los fallos por grupo relevante. El Sprint 6 revisa los objetivos con un capítulo completo.
+
+| Métrica | Medición | Objetivo inicial |
+|---------|----------|------------------|
+| Detección de regiones de texto | Emparejamiento uno a uno de cajas con IoU ≥ 0,5. Cobertura sobre cajas de referencia y precisión sobre detecciones | Cobertura ≥ 95 %, precisión informada |
+| Clasificación editorial | Exactitud en regiones emparejadas entre tipos que admiten limpieza y tipos protegidos. Informar resultados por clase y casos de arte clasificado como limpiable | ≥ 90 % |
+| Máscara de globo | IoU media sobre globos de referencia, con cero para las máscaras faltantes | ≥ 85 % |
+| Máscara de texto (D7) | Cobertura y precisión de píxeles antes de dilatar, sobre recortes de referencia anotados. Desglosar por tipo de fondo y mostrar falsos positivos sobre arte | Cobertura ≥ 95 % y precisión ≥ 90 %, objetivos provisionales del Sprint 3 |
+| Orden de lectura | Proporción de pares consecutivos de referencia que conservan su precedencia. Un par con una región sin detectar cuenta como fallo | ≥ 95 % |
+| OCR | Distancia de edición en caracteres dividida por la longitud del texto de referencia, agregada por idioma y tipo. Normalizar Unicode a NFC y fijar el tratamiento de espacios y puntuación antes de medir | CER japonés en globos ≤ 10 %. Medir línea base en inglés en el Sprint 4 |
+| Protección del arte | Píxeles alterados fuera del área autorizada por la limpieza automática, incluyendo pruebas de solapamiento con SFX y texto de fondo | Cero en todas las pruebas |
+| Traducción | Proporción de líneas automáticas aprobadas sin edición y distancia de edición normalizada respecto a la propuesta registrada | Medir y fijar objetivo tras el Sprint 6 |
+| Honoríficos y glosario | Proporción de términos aplicables conservados según la guía, con sus excepciones. Revisar los casos que el validador no pueda decidir | 100 % en casos verificables |
+| Rotulación | Proporción de regiones que requieren rótulo y obtienen una escena sin `Overflow`. Los rótulos faltantes se informan como fallos | ≥ 90 % |
+| Tiempo y memoria | Capítulo de 25 páginas en CPU local sin LLM, con equipo documentado. Reportar duración y pico de memoria, con arranque en frío y reutilización de caché por separado | ≤ 10 min en frío. Documentar pico de memoria |
+| Coste LLM | Suma por capítulo de las llamadas observadas, incluidas repeticiones y modo visual | Medir y mostrar estimación en Desktop |
+
+**Tests:**
+* Pruebas de propiedades para reconciliación y protección del trabajo humano.
+* Pruebas de integración de reanudación, invalidación y publicación de la revisión aprobada.
+* Escenas y PDF de referencia para geometría, extracción de texto e incrustación. Comparaciones de limpieza con igualdad exacta fuera del área autorizada.
+* Pruebas de contrato con respuestas válidas, vacías, duplicadas, truncadas y tardías. La CI no llama a una API LLM.
+
+---
+
+## 10. Plan de implementación
+
+El [plan de trabajo](plan-de-trabajo.md) describe los sprints 0–7, las pruebas que justifican las decisiones pendientes y la evidencia requerida para cerrar cada entrega. Los requisitos de comportamiento y calidad se mantienen en esta especificación.
+
+---
+
+## 11. Decisiones
+
+### 11.1 Confirmadas (2026-12-01)
+
+| ID | Tema | Decisión | Aplica en |
+|----|------|----------|-----------|
+| D1 | Destino principal de la exportación | `web` primero y por defecto; `print` después | §6.6, Sprint 6 |
+| D2 | Página como imagen al LLM | Desactivado por defecto, con consentimiento aparte; se compara en el Sprint 5 | §6.5 |
+| D3 | Honoríficos | Configurables por serie. Por defecto se conservan y van en minúscula cuando van solos, salvo al inicio de frase | §2.2 |
+| D4 | Proveedor LLM alternativo o local | Adaptador compatible con OpenAI en el Sprint 5; LLM local después del MVP | §6.5 |
+| D5 | Notas al pie | `*` con una nota en la página y números con dos o más; cintillo por página, con opción de agruparlas al final del capítulo | §2.5, §6.6 |
+| D6 | Licencia del proyecto | `MIT OR Apache-2.0` (dual, a elección de quien lo use) | §8, Sprint 0 |
+| D7 | `comic-text-detector` | No se usa; se descarta definitivamente si el umbral adaptativo alcanza las métricas | §6.4, Sprint 3 |
+
+### 11.2 Decisiones abiertas y validaciones técnicas
+
+Las decisiones de producto D1–D7 están confirmadas. Una nueva decisión de producto se documenta con el siguiente ID, su motivo y la evidencia para confirmarla. Las siguientes elecciones técnicas se cierran con las pruebas del [plan de trabajo](plan-de-trabajo.md).
+
+| Elección pendiente | Evidencia para decidir |
+|--------------------|------------------------|
+| Versión fijada de Rust y distribución de inferencia en Windows | Sprint 0. Compilar y ejecutar un modelo ONNX en CPU. Registrar la versión efectiva y los resultados y requisitos de DirectML/CUDA en los equipos disponibles |
+| Adaptador PDF y representación de vista previa | Sprint 0. Mostrar la misma escena con máscara irregular, fuente principal y de sustitución. Verificar posiciones, texto extraído e incrustación en el PDF |
+| Umbral adaptativo para la máscara de texto | Sprint 3. Informar cobertura y precisión sobre máscaras anotadas y resolver D7 con evidencia. Sprint 4 verifica que la limpieza respeta el área autorizada |
+| Aporte de las imágenes al proveedor remoto | Sprint 5. Comparación pareada con y sin imágenes sobre material autorizado. D2 sigue vigente |
+
+---
+
+## Apéndice A — Contratos JSON
+
+Cada pasada tiene un esquema versionado de entrada y salida. El esquema valida la forma del mensaje. Los conjuntos de IDs, las referencias entre registros y los anclajes se validan en el cliente con los datos de la petición. Los ejemplos muestran las partes variables.
+
+### A.1 Biblia del capítulo (pasada A)
+
+**Entrada**
+
+```json
+{
+  "chapter_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+  "target": "es-419",
+  "glossary": [],
+  "known_characters": [
+    { "id": "01ARZ3NDEKTSV4RRFFQ69G5FB0", "name": "Aki", "gender": "desconocido" }
+  ],
+  "kind_candidate_ids": ["01ARZ3NDEKTSV4RRFFQ69G5FAX"],
+  "regions": [
+    {
+      "id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+      "page": 6, "panel": 2, "order": 1,
+      "kind": "DialogueBubble", "kind_conf": 0.96, "background": null,
+      "text": "先輩、遅いですよ！", "ocr_conf": 0.94
+    },
+    {
+      "id": "01ARZ3NDEKTSV4RRFFQ69G5FAX",
+      "page": 6, "panel": 2, "order": 2,
+      "kind": "BackgroundText", "kind_conf": 0.42, "background": null,
+      "text": "ドン", "ocr_conf": 0.89
+    }
+  ]
+}
+```
+
+**Salida**
+
+```json
+{
+  "characters": [
+    { "ref": "c1", "character_id": null, "name": "Hana", "gender": "f", "speech": "Habla despacio." },
+    { "ref": "c2", "character_id": "01ARZ3NDEKTSV4RRFFQ69G5FB0", "name": "Aki", "gender": "desconocido", "speech": "Habla de forma directa." }
+  ],
+  "relations": [
+    { "from": "c2", "to": "c1", "relation": "kohai de", "register": "tu" }
+  ],
+  "terms": [
+    { "source": "文化祭", "target": "festival cultural", "note_candidate": true }
+  ],
+  "kind_suggestions": [
+    { "id": "01ARZ3NDEKTSV4RRFFQ69G5FAX", "kind": "SfxFloating", "confidence": 0.8 }
+  ]
+}
+```
+* Cada `ref` es único y toda relación referencia dos alias declarados en `characters`. Un `character_id` no nulo debe aparecer en `known_characters` y se usa como máximo una vez. Para personajes nuevos, `character_id` es `null` y el cliente asigna un ID al confirmar la biblia del capítulo.
+* `gender` admite `f`, `m`, `otro` o `desconocido`. `register` admite `tu`, `usted`, `vosotros`, `ustedes` o `null` si no es aplicable o es desconocido.
+* `kind_candidate_ids` es un subconjunto sin duplicados de `regions`. `kind_suggestions` admite cero o una sugerencia por ID candidato, con tipo distinto de `Ignore` y confianza entre 0 y 1. Una sugerencia ausente deja el caso en el flujo de clasificación local.
+* `panel` puede ser `null`. `kind_conf` y `ocr_conf` pueden ser `null` si no hay una confianza automática. `background` admite `Label`, `Note`, `Ignore` o `null` si queda por decidir o no aplica.
+
+### A.2 Traducción por lotes (pasada B)
+
+**Entrada**
+
+```json
+{
+  "chapter_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+  "target": "es-419",
+  "batch_pages": [6],
+  "regions": [
+    {
+      "id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+      "page": 6, "panel": 2, "order": 1,
+      "kind": "DialogueBubble", "background": null,
+      "text": "先輩、遅いですよ！",
+      "ocr_conf": 0.94,
+      "max_chars": 42
+    }
+  ]
+}
+```
+
+**Salida**
+
+```json
+{
+  "translations": [
+    {
+      "id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+      "text": "¡Llegas tarde, senpai!",
+      "speaker": "01ARZ3NDEKTSV4RRFFQ69G5FB0",
+      "register": "tu",
+      "footnote": {
+        "term": "senpai",
+        "occurrence": 1,
+        "explanation": "N. del T.: Se usa para dirigirse a quien tiene más antigüedad en un grupo."
+      },
+      "flags": []
+    }
+  ],
+  "glossary_suggestions": []
+}
+```
+* `batch_pages` enumera las páginas del lote, y cada región aparece una vez. En la respuesta, `translations` debe contener cada ID enviado exactamente una vez. `max_chars` es un entero positivo o `null`, y orienta la redacción.
+* `speaker` es un `CharacterId` de la biblia o `null`. Si el ID tiene formato válido pero es desconocido, se registra `null` y se añade `ambiguo`.
+* `footnote` puede ser `null`. Para una nota en un rótulo, `occurrence` es la posición empezando en 1 entre las coincidencias literales del término en el texto traducido. El cliente exige una coincidencia válida y guarda el intervalo UTF-8 y la huella del texto. En `BackgroundText` tratado como `Note`, `occurrence` es `null` y el anclaje apunta a la región. En ambos casos la explicación cumple el prefijo y el límite de la guía.
+* `flags` admite `ocr_dudoso`, `no_cabe`, `ambiguo` y `juego_de_palabras`. `ocr_dudoso` se representa una vez como incidencia de confianza. `no_cabe` orienta la revisión y el desborde se verifica al componer la escena.
+
+## Apéndice B — Manifiesto de modelos (ejemplo)
+
+El ejemplo muestra la estructura. Cada entrada instalable requiere una URL inmutable, un SHA-256 real y el enlace a la licencia de la revisión exacta.
+
+```toml
+[[model]]
+id       = "bubble-detector"
+role     = "detection"
+url      = "https://huggingface.co/<org>/<repo>/resolve/<commit>/detector.onnx"
+sha256   = "<hash>"
+version  = "rtdetr-v2-r50vd"
+license  = "Apache-2.0"
+license_url = "https://huggingface.co/<org>/<repo>/blob/<commit>/LICENSE"
+optional = false
+```
