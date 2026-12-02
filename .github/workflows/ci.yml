@@ -2,7 +2,9 @@ name: Rust en Windows
 
 on:
   push:
+    branches: [main]
   pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
