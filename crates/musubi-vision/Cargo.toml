@@ -1,0 +1,19 @@
+[package]
+name = "musubi-vision"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+default = []
+directml = ["ort/directml"]
+cuda = ["ort/cuda"]
+
+[dependencies]
+libloading.workspace = true
+ort.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+clap.workspace = true

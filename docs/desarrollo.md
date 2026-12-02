@@ -1,6 +1,6 @@
 # Desarrollo de Musubi
 
-El workspace inicial compila el binario `musubi` desde `crates/musubi-cli`. Rust 1.100.0 es el toolchain de arranque. La prueba de inferencia de S0.4 confirmará ese valor o justificará su ajuste. [Especificación](../contexto.md#3-arquitectura-del-monorepo-cargo-workspace) y [plan de trabajo](../plan-de-trabajo.md#sprint-0).
+El workspace compila el binario `musubi` desde `crates/musubi-cli`. Rust 1.100.0 es el toolchain validado para la prueba de inferencia en Windows de S0.4. [Especificación](../contexto.md#3-arquitectura-del-monorepo-cargo-workspace) y [plan de trabajo](../plan-de-trabajo.md#sprint-0).
 
 | Ruta | Uso |
 |------|-----|
@@ -37,6 +37,18 @@ cargo run --locked -p musubi-cli -- init-models --verify
 El instalador lee [models/manifest.toml](../models/manifest.toml) y escribe los artefactos en `models/downloads/<id>`. Si el archivo local coincide con el SHA-256 del manifiesto, lo reutiliza. Una descarga se activa solo después de verificar su huella. Los recursos y temporales descargados quedan fuera del repositorio.
 
 `--verify` comprueba los archivos locales sin descargar ni crear directorios. Un archivo requerido ausente o cualquier archivo alterado hace fallar la comprobación. Si solo faltan recursos opcionales, informa las ausencias y termina con éxito. El manifiesto inicial contiene el artefacto mínimo para la prueba ONNX en CPU de S0.4.
+
+## Inferencia de prueba en CPU
+
+En Windows x64 con PowerShell 7.4 o posterior, ejecutar desde la raíz del repositorio.
+
+```powershell
+./scripts/test-s0-inference.ps1
+```
+
+El script prepara el modelo verificado por `init-models`, descarga el paquete CPU de ONNX Runtime 1.31.0, comprueba su SHA-256 y ejecuta el ejemplo con una biblioteca nativa temporal. La salida muestra la versión del runtime, el proveedor activo, la forma y los valores del tensor. El paquete y sus avisos se usan durante la prueba y el directorio temporal se elimina al terminar.
+
+El ejemplo `onnx_smoke` también acepta `--runtime`, `--model` y `--provider cpu|directml|cuda`. La ruta de runtime debe señalar una biblioteca de confianza y los proveedores acelerados requieren su feature de Cargo y los binarios correspondientes. Una vez cargado el runtime, si el proveedor solicitado falla, el informe indica la causa y la ejecución de respaldo en CPU. La evidencia y las limitaciones de cada variante están en [la validación del Sprint 0](validacion/sprint-0.md#s04-inferencia-cpu-y-variantes-windows).
 
 ## Borrador PDF local
 

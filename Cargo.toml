@@ -4,6 +4,7 @@ members = [
     "crates/musubi-ingest",
     "crates/musubi-pipeline",
     "crates/musubi-typeset",
+    "crates/musubi-vision",
 ]
 resolver = "3"
 
@@ -17,10 +18,12 @@ license = "MIT OR Apache-2.0"
 anyhow = "1.0"
 clap = "4"
 lopdf = { version = "0.47", default-features = false }
+libloading = "0.9"
 musubi-ingest = { path = "crates/musubi-ingest" }
 musubi-pipeline = { path = "crates/musubi-pipeline" }
 musubi-typeset = { path = "crates/musubi-typeset" }
 natord = "1.0.9"
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["api-31", "alternative-backend", "std"] }
 png = "0.18"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

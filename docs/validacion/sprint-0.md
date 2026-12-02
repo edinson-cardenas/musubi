@@ -5,7 +5,7 @@
 | S0.1 | Verificada en Windows | Workspace, estructura y CLI inicial. Línea base aprobada localmente y en GitHub Actions |
 | S0.2 | Verificada en Windows | Instalación HTTPS, SHA-256, verificación local y conservación del artefacto anterior. [CI](https://github.com/edinson-cardenas/musubi/actions/runs/46899986264) aprobada |
 | S0.3 | Verificada en Windows | PDF sintético de dos páginas en orden natural, propuestas extraíbles y marca visible |
-| S0.4 | Pendiente | Prueba de inferencia CPU y variantes Windows |
+| S0.4 | Verificada en Windows | Inferencia CPU comprobada; variantes GPU y límites registrados |
 | S0.5 | Pendiente | Comparación de escena, PDF y segmentación |
 | S0.6 | Pendiente | Revisión de los patrones de Koharu |
 
@@ -55,4 +55,20 @@ Verificación del 2026-12-02 en Windows x64 con Rust 1.100.0. El SHA-256 del loc
 
 La composición usa Helvetica con WinAnsi en un adaptador provisional. S0.5 evaluará las opciones para la escena y el PDF. Las excepciones para `BSD-3-Clause` y `Unicode-3.0` de las dependencias del renderizador quedan fijadas por paquete y versión en [deny.toml](../../deny.toml).
 
-La siguiente tarea planificada es [S0.4, inferencia CPU y variantes Windows](../../plan-de-trabajo.md#s04-inferencia-cpu-y-variantes-windows).
+## S0.4 Inferencia CPU y variantes Windows
+
+Verificación del 2026-12-02 en Windows 11 IoT Enterprise LTSC x64, compilación 26100, con Rust 1.100.0 (`0ef1bc386`) y `ort` 2.0.0-rc.15. La biblioteca CPU informa ONNX Runtime 1.31.0, compilación `402979a`. El modelo Identity procede del recurso Apache-2.0 y SHA-256 registrados en [el manifiesto](../../models/manifest.toml).
+
+| Comprobación | Resultado |
+|--------------|-----------|
+| CPU | `./scripts/test-s0-inference.ps1` ejecutó el modelo con forma `[1, 1, 2, 2]` y devolvió exactamente `[-2.0, 0.5, 3.0, 8.0]`. La descarga del runtime se verifica con SHA-256 antes de extraerla |
+| CUDA ausente | Al solicitar CUDA con el runtime CPU, el informe identifica que el proveedor no está incluido y registra CPU como proveedor activo con la misma salida. La ejecución con GPU NVIDIA queda pendiente de hardware y bibliotecas compatibles |
+| Comprobaciones | Formato, compilación, Clippy con todas las features y `cargo-deny` aprobados. Las 23 pruebas del workspace pasaron sin conexión. El script de CI comprueba CPU y la causa del respaldo al solicitar CUDA con el runtime CPU |
+| DirectML | En Intel UHD Graphics con controlador `32.0.101.7092`, se cargó una biblioteca experimental 1.31 construida localmente desde el paquete de `ort-sys` para DirectML. ONNX Runtime asignó Identity a CPU, por lo que la sesión con respaldo CPU interno deshabilitado falló y el adaptador reintentó explícitamente en CPU con resultado correcto. Una segunda prueba con un grafo sintético `Neg → Neg`, la misma forma y los mismos valores se ejecutó con DirectML activo y respaldo CPU interno deshabilitado |
+| Distribución | La combinación de CPU queda probada para este entorno. El paquete CPU de ensayo procede del wheel oficial de Microsoft, que incluye licencia y avisos. La biblioteca DirectML compilada localmente sirve para el experimento y requiere validar empaquetado y licencias antes de distribuirla. CUDA requiere validar dispositivo, controlador y bibliotecas nativas en S7.4 |
+
+El grafo complementario se generó localmente a partir de Identity y tiene SHA-256 `2D52B633EC6C529FD6416276D513FF8AAFE4BF9A8DCAE9627AAA7E4E58446F6C`. Su runtime experimental se enlazó desde el paquete DirectML fijado por `ort-sys` 2.0.0-rc.15, con SHA-256 `F99AAEF23F12986ABB05924C944D8433521263AD756B462DF762A5A982C98405`. La DLL resultante tiene SHA-256 `B3FF07B2A725F63B16881236DEE00C8ADE8A951700CC696FA56B84086FDFE161`. La prueba complementaria acredita los dos nodos del grafo en ese proveedor, sin establecer compatibilidad para los modelos de producción.
+
+El runtime se carga desde una ruta explícita de confianza. En Windows, las dependencias de la carga inicial se buscan en el directorio de la biblioteca y en `System32`. La telemetría de ONNX Runtime está desactivada. La ruta CPU constituye la base de la CI. Los requisitos publicados para CUDA se mantienen en [la documentación de ONNX Runtime](https://onnxruntime.ai/docs/execution-providers/CUDA-ExecutionProvider.html).
+
+La siguiente tarea planificada es [S0.5, escena, PDF y segmentación preliminar](../../plan-de-trabajo.md#s05-escena-pdf-y-segmentación-preliminar).

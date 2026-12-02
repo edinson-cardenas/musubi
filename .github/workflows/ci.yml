@@ -27,11 +27,13 @@ jobs:
       - name: Comprobar compilación
         run: cargo check --locked --workspace
       - name: Ejecutar Clippy
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - name: Ejecutar pruebas
         env:
           MUSUBI_S0_DRAFT_ARTIFACT_DIR: ${{ runner.temp }}/musubi-s0-draft
         run: cargo test --locked --workspace
+      - name: Comprobar inferencia CPU con ONNX Runtime
+        run: ./scripts/test-s0-inference.ps1
       - name: Instalar cargo-deny
         run: cargo install --locked --version 0.22.2 cargo-deny
       - name: Comprobar dependencias

@@ -39,3 +39,9 @@ allow = ["Unicode-3.0"]
 name = "unicode-properties"
 version = "=0.1.5"
 allow = ["Unicode-3.0"]
+
+# Carga explícita de la biblioteca nativa de inferencia.
+[[licenses.exceptions]]
+name = "libloading"
+version = "=0.9.1"
+allow = ["ISC"]
