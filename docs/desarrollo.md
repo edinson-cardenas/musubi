@@ -4,7 +4,7 @@ El workspace inicial compila el binario `musubi` desde `crates/musubi-cli`. Rust
 
 | Ruta | Uso |
 |------|-----|
-| `crates/musubi-cli` | Entrada de la CLI. Disponible con `--help` y `--version` |
+| `crates/musubi-cli` | Entrada de la CLI. Disponible con `--help`, `--version` e `init-models` |
 | `crates/musubi-domain` y `crates/musubi-pipeline` | Dominio puro y orquestación compartida |
 | `crates/musubi-store`, `musubi-ingest`, `musubi-vision`, `musubi-agents` y `musubi-typeset` | Persistencia y adaptadores de procesamiento |
 | `apps/musubi-desktop` | Editor de escritorio |
@@ -24,6 +24,19 @@ cargo run --locked -p musubi-cli -- --version
 ```
 
 Si el enlazador MSVC no está disponible, comprobar la instalación de los componentes C++ y del SDK y repetir desde una consola de desarrollo x64 de Visual Studio.
+
+## Modelos locales
+
+Ejecutar desde la raíz de Musubi.
+
+```powershell
+cargo run --locked -p musubi-cli -- init-models
+cargo run --locked -p musubi-cli -- init-models --verify
+```
+
+El instalador lee [models/manifest.toml](../models/manifest.toml) y escribe los artefactos en `models/downloads/<id>`. Si el archivo local coincide con el SHA-256 del manifiesto, lo reutiliza. Una descarga se activa solo después de verificar su huella. Los recursos y temporales descargados quedan fuera del repositorio.
+
+`--verify` comprueba los archivos locales sin descargar ni crear directorios. Un archivo requerido ausente o cualquier archivo alterado hace fallar la comprobación. Si solo faltan recursos opcionales, informa las ausencias y termina con éxito. El manifiesto inicial contiene el artefacto mínimo para la prueba ONNX en CPU de S0.4.
 
 ## Comprobaciones locales
 

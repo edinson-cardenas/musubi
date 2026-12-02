@@ -1,3 +1,15 @@
 [licenses]
 allow = ["Apache-2.0", "MIT"]
 include-dev = true
+
+# Datos Unicode usados por los analizadores de las macros.
+[[licenses.exceptions]]
+name = "unicode-ident"
+version = "=1.0.27"
+allow = ["Unicode-3.0"]
+
+# Certificados raíz empaquetados por la dependencia HTTP.
+[[licenses.exceptions]]
+name = "webpki-root-certs"
+version = "=1.0.12"
+allow = ["CDLA-Permissive-2.0"]

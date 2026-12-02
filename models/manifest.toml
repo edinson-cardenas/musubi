@@ -1,0 +1,10 @@
+# Recurso sintético para la prueba CPU de S0.4.
+[[model]]
+id = "s0-inference-identity"
+role = "inference-smoke"
+url = "https://raw.githubusercontent.com/onnx/onnx/b751946c3d59a3c8358abcc0569b59e6ddb08cdd/onnx/backend/test/data/node/test_identity/model.onnx"
+sha256 = "cee798fc84cc4a49233de96443dd0990881a9a5e0beb8d3a9c3257884c84ceed"
+version = "v1.19.1"
+license = "Apache-2.0"
+license_url = "https://raw.githubusercontent.com/onnx/onnx/b751946c3d59a3c8358abcc0569b59e6ddb08cdd/LICENSE"
+optional = false
