@@ -13,6 +13,23 @@ El workspace compila el binario `musubi` desde `crates/musubi-cli`. Rust 1.100.0
 
 Las carpetas reservadas se incorporan a `workspace.members` cuando la tarea del plan crea su crate. Los pesos descargados van en `models/downloads/`. Los capítulos reales se usan desde una ubicación local externa al repositorio.
 
+## Flujo de ramas y pull requests
+
+`main` contiene la versión integrada. Cada tarea parte de la última revisión de `origin/main` y se desarrolla en una rama corta. Los agentes usan el prefijo `codex/`; quienes trabajen manualmente pueden usar `feature/`, `fix/`, `docs/` o `chore/`. Incluye el identificador de tarea y una descripción breve cuando corresponda, por ejemplo `codex/s0-5-evaluar-pdf`.
+
+```powershell
+git switch main
+git pull --ff-only origin main
+git switch -c codex/s0-5-evaluar-pdf
+# Realizar y verificar los cambios, crear commits y subir la rama.
+git push -u origin codex/s0-5-evaluar-pdf
+gh pr create --base main --head codex/s0-5-evaluar-pdf
+```
+
+El pull request explica el objetivo, los cambios, las pruebas ejecutadas y los resultados o límites pendientes. La integración requiere la comprobación `rust` aprobada y la resolución de las conversaciones. La protección se aplica también a administradores y bloquea los pushes directos, el borrado y los pushes forzados a `main`. Si la rama queda desactualizada, actualízala con los cambios de `main` y espera la nueva validación antes de integrar.
+
+Los revisores del repositorio realizan las revisiones indicadas en [CLAUDE.md](../CLAUDE.md). Actualmente GitHub no exige aprobaciones de otra cuenta para permitir el trabajo individual. Cuando haya revisores disponibles, el administrador puede exigir al menos una aprobación independiente en la protección de `main`. Utiliza squash merge para integrar una tarea en un commit. GitHub elimina automáticamente la rama remota tras la integración. Las ramas de trabajo se publican sin archivos generados ni recursos locales ignorados.
+
 ## Entorno de Windows
 
 Usar Windows x64 con PowerShell, Git, Rustup, Visual Studio Build Tools con las herramientas C++ MSVC x64 y un SDK de Windows. Desde la raíz del repositorio, `rustc -Vv` comprueba que Rustup seleccione el toolchain de `rust-toolchain.toml` y que el host sea `x86_64-pc-windows-msvc`.

@@ -2,6 +2,8 @@
 
 Antes de trabajar, lee [contexto.md](contexto.md), [plan-de-trabajo.md](plan-de-trabajo.md) y la evidencia del sprint. Usa la especificación v2.3 como contrato y toma del plan el ID, las dependencias y el criterio de cierre.
 
+Los cambios se desarrollan en una rama por tarea y se integran en `main` mediante pull request. Nunca hagas commits ni pushes directamente a `main`. Sigue el [flujo de ramas](docs/desarrollo.md#flujo-de-ramas-y-pull-requests) y espera a que termine la CI antes de integrar.
+
 1. **Un escritor por crate o app.** Asigna la implementación al dueño según los perfiles de `.claude/agents/`. Si se necesita un cambio fuera de su alcance, el escritor lo solicita al dueño. El coordinador se encarga de la raíz del workspace, CI, documentación y recursos compartidos como `models/`, `prompts/` y `fonts/`, a partir de los requisitos de los responsables técnicos. Aplica §3, §8 y Apéndice B a esos cambios.
 2. **Orden de construcción.** Para cada funcionalidad, cierra el contrato de dominio, implementa las etapas, intégralas en el pipeline y conecta Desktop al final. Respeta las dependencias y adelantos explícitos del plan, incluidos el recorrido sintético inicial y el anotador mínimo del Sprint 2.
 3. **Revisiones de cierre.** Exige el pase de `spec-conformance`, `rust-quality` y `test-qa` antes de dar por cerrada una entrega. Exige también `security-privacy` al tocar `musubi-agents`, logs, credenciales, ingesta, dependencias o exportación.
