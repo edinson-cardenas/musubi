@@ -26,7 +26,7 @@ git push -u origin codex/s0-5-evaluar-pdf
 gh pr create --base main --head codex/s0-5-evaluar-pdf
 ```
 
-El pull request explica el objetivo, los cambios, las pruebas ejecutadas y los resultados o límites pendientes. La integración requiere la comprobación `rust` aprobada y la resolución de las conversaciones. La protección se aplica también a administradores y bloquea los pushes directos, el borrado y los pushes forzados a `main`. Si la rama queda desactualizada, actualízala con los cambios de `main` y espera la nueva validación antes de integrar.
+El pull request explica el objetivo, los cambios, las pruebas ejecutadas y los resultados o límites pendientes. La CI se ejecuta al abrir o actualizar un pull request hacia `main` y después de integrar en `main`. La integración requiere la comprobación `rust` aprobada y la resolución de las conversaciones. La protección se aplica también a administradores y bloquea los pushes directos, el borrado y los pushes forzados a `main`. Si la rama queda desactualizada, actualízala con los cambios de `main` y espera la nueva validación antes de integrar.
 
 Los revisores del repositorio realizan las revisiones indicadas en [CLAUDE.md](../CLAUDE.md). Actualmente GitHub no exige aprobaciones de otra cuenta para permitir el trabajo individual. Cuando haya revisores disponibles, el administrador puede exigir al menos una aprobación independiente en la protección de `main`. Utiliza squash merge para integrar una tarea en un commit. GitHub elimina automáticamente la rama remota tras la integración. Las ramas de trabajo se publican sin archivos generados ni recursos locales ignorados.
 
