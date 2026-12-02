@@ -1,5 +1,10 @@
 [workspace]
-members = ["crates/musubi-cli"]
+members = [
+    "crates/musubi-cli",
+    "crates/musubi-ingest",
+    "crates/musubi-pipeline",
+    "crates/musubi-typeset",
+]
 resolver = "3"
 
 [workspace.package]
@@ -11,9 +16,17 @@ license = "MIT OR Apache-2.0"
 [workspace.dependencies]
 anyhow = "1.0"
 clap = "4"
+lopdf = { version = "0.47", default-features = false }
+musubi-ingest = { path = "crates/musubi-ingest" }
+musubi-pipeline = { path = "crates/musubi-pipeline" }
+musubi-typeset = { path = "crates/musubi-typeset" }
+natord = "1.0.9"
+png = "0.18"
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 sha2 = "0.10"
 tempfile = "3"
+thiserror = "2"
 toml = "1"
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

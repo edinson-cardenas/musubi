@@ -3,8 +3,8 @@
 | Tarea | Estado | Resultado o siguiente comprobación |
 |-------|--------|------------------------------------|
 | S0.1 | Verificada en Windows | Workspace, estructura y CLI inicial. Línea base aprobada localmente y en GitHub Actions |
-| S0.2 | Verificada en Windows | Instalación HTTPS, SHA-256, verificación local y conservación del artefacto anterior |
-| S0.3 | Pendiente | Recorrido sintético de CLI a PDF borrador |
+| S0.2 | Verificada en Windows | Instalación HTTPS, SHA-256, verificación local y conservación del artefacto anterior. [CI](https://github.com/edinson-cardenas/musubi/actions/runs/46899986264) aprobada |
+| S0.3 | Verificada en Windows | PDF sintético de dos páginas en orden natural, propuestas extraíbles y marca visible |
 | S0.4 | Pendiente | Prueba de inferencia CPU y variantes Windows |
 | S0.5 | Pendiente | Comparación de escena, PDF y segmentación |
 | S0.6 | Pendiente | Revisión de los patrones de Koharu |
@@ -41,4 +41,18 @@ Verificación del 2026-12-02 en Windows x64 con Rust 1.100.0. El SHA-256 del loc
 
 Las excepciones de licencia están limitadas a dos paquetes y versiones en [deny.toml](../../deny.toml). Las revisiones de conformidad, Rust, QA y seguridad se aplicaron con los perfiles del repositorio. El presupuesto total de tamaño y duración de descarga queda como mejora al integrar modelos de producción.
 
-La siguiente tarea planificada es [S0.3, recorrido sintético de CLI a PDF](../../plan-de-trabajo.md#s03-recorrido-sintético-de-cli-a-pdf).
+## S0.3 Recorrido sintético de CLI a PDF
+
+Verificación del 2026-12-02 en Windows x64 con Rust 1.100.0. El SHA-256 del lockfile probado es `717AC3BC9788FF6CB1D3D2E5463C3456A284B685906DEFA6B3B3DDBD5492A2F2`.
+
+| Comprobación | Resultado |
+|--------------|-----------|
+| Integración de la CLI | `cargo test --locked -p musubi-cli --test s0_draft` aprobó tres pruebas. El montaje inyecta propuestas locales en el punto de entrada compartido con el binario. El proceso real exporta arte y marca, y rechaza la ausencia de cualquiera de los indicadores `--local-only` y `--draft` antes de crear archivos |
+| PDF y orden | El PDF abrió con pypdf. Las páginas contienen `2.png` y `10.png` en ese orden, con una propuesta distinta y extraíble en cada una. El nombre, el título y el asunto contienen `BORRADOR` |
+| Revisión visual | Poppler renderizó las dos páginas. Las propuestas y la marca de borrador son legibles en ambas |
+| Línea base | Formato, compilación, Clippy y `cargo-deny` aprobados. `cargo test --locked --offline --workspace` aprobó 18 pruebas |
+| Evidencia de CI | El workflow publica `s0-draft-BORRADOR.pdf` y `s0-draft-evidence.json` bajo el artefacto `s0-draft` |
+
+La composición usa Helvetica con WinAnsi en un adaptador provisional. S0.5 evaluará las opciones para la escena y el PDF. Las excepciones para `BSD-3-Clause` y `Unicode-3.0` de las dependencias del renderizador quedan fijadas por paquete y versión en [deny.toml](../../deny.toml).
+
+La siguiente tarea planificada es [S0.4, inferencia CPU y variantes Windows](../../plan-de-trabajo.md#s04-inferencia-cpu-y-variantes-windows).

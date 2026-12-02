@@ -4,7 +4,7 @@ El workspace inicial compila el binario `musubi` desde `crates/musubi-cli`. Rust
 
 | Ruta | Uso |
 |------|-----|
-| `crates/musubi-cli` | Entrada de la CLI. Disponible con `--help`, `--version` e `init-models` |
+| `crates/musubi-cli` | Entrada de la CLI. Disponible con `--help`, `--version`, `init-models` y `run` para el recorrido de borrador local |
 | `crates/musubi-domain` y `crates/musubi-pipeline` | Dominio puro y orquestación compartida |
 | `crates/musubi-store`, `musubi-ingest`, `musubi-vision`, `musubi-agents` y `musubi-typeset` | Persistencia y adaptadores de procesamiento |
 | `apps/musubi-desktop` | Editor de escritorio |
@@ -37,6 +37,17 @@ cargo run --locked -p musubi-cli -- init-models --verify
 El instalador lee [models/manifest.toml](../models/manifest.toml) y escribe los artefactos en `models/downloads/<id>`. Si el archivo local coincide con el SHA-256 del manifiesto, lo reutiliza. Una descarga se activa solo después de verificar su huella. Los recursos y temporales descargados quedan fuera del repositorio.
 
 `--verify` comprueba los archivos locales sin descargar ni crear directorios. Un archivo requerido ausente o cualquier archivo alterado hace fallar la comprobación. Si solo faltan recursos opcionales, informa las ausencias y termina con éxito. El manifiesto inicial contiene el artefacto mínimo para la prueba ONNX en CPU de S0.4.
+
+## Borrador PDF local
+
+El recorrido inicial usa una carpeta de PNG en orden natural y genera un PDF con `BORRADOR` en el nombre, los metadatos y cada página. `--project` prepara el directorio del proyecto. El binario exporta el arte local y la marca. La prueba de integración inyecta las detecciones y traducciones sintéticas.
+
+```powershell
+cargo run --locked -p musubi-cli -- run --project cap01.musubi --input ruta/a/png --lang ja --target es-419 --local-only --draft --out cap01.pdf
+cargo test --locked -p musubi-cli --test s0_draft
+```
+
+Para conservar el resultado sintético de la prueba, define `MUSUBI_S0_DRAFT_ARTIFACT_DIR` con una ruta de salida. La CI publica el PDF y su informe JSON como artefacto `s0-draft`.
 
 ## Comprobaciones locales
 

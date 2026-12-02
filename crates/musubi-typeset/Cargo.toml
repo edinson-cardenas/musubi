@@ -1,0 +1,12 @@
+[package]
+name = "musubi-typeset"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+lopdf.workspace = true
+png.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true

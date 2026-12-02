@@ -1,0 +1,12 @@
+[package]
+name = "musubi-pipeline"
+description = "Orquestación local del procesamiento editorial de Musubi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+musubi-ingest.workspace = true
+musubi-typeset.workspace = true
+thiserror.workspace = true

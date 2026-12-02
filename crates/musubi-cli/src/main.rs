@@ -1,7 +1,8 @@
 mod models;
 
 use anyhow::{Context, Result};
-use clap::{Arg, ArgAction, ArgMatches, Command};
+use clap::{ArgMatches, Command};
+use musubi_cli::{command, run_local_draft};
 use std::io::{self, Read, Write};
 use std::path::Path;
 use tracing_subscriber::EnvFilter;
@@ -21,22 +22,6 @@ fn main() -> Result<()> {
     )
 }
 
-fn command() -> Command {
-    Command::new("musubi")
-        .version(env!("CARGO_PKG_VERSION"))
-        .about("Herramienta editorial para la traducción y rotulación de manga")
-        .subcommand(
-            Command::new("init-models")
-                .about("Instala los recursos del manifiesto y comprueba su SHA-256")
-                .arg(
-                    Arg::new("verify")
-                        .long("verify")
-                        .action(ArgAction::SetTrue)
-                        .help("Comprueba solo los archivos locales, sin escribir ni descargar"),
-                ),
-        )
-}
-
 fn dispatch<R: Read, S: FnMut(&str) -> Result<R>>(
     cli: &mut Command,
     matches: &ArgMatches,
@@ -46,6 +31,10 @@ fn dispatch<R: Read, S: FnMut(&str) -> Result<R>>(
 ) -> Result<()> {
     if let Some(("init-models", options)) = matches.subcommand() {
         return models::run(models, options.get_flag("verify"), output, create_source);
+    }
+    if let Some(path) = run_local_draft(matches, |_| Vec::new())? {
+        writeln!(output, "Borrador exportado a {}", path.display())?;
+        return Ok(());
     }
 
     cli.write_help(output)

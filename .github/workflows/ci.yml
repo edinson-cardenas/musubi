@@ -29,8 +29,18 @@ jobs:
       - name: Ejecutar Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Ejecutar pruebas
+        env:
+          MUSUBI_S0_DRAFT_ARTIFACT_DIR: ${{ runner.temp }}/musubi-s0-draft
         run: cargo test --locked --workspace
       - name: Instalar cargo-deny
         run: cargo install --locked --version 0.22.2 cargo-deny
       - name: Comprobar dependencias
         run: cargo deny --locked check
+      - name: Conservar el borrador sintético y su evidencia
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: s0-draft
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/musubi-s0-draft/s0-draft-BORRADOR.pdf
+            ${{ runner.temp }}/musubi-s0-draft/s0-draft-evidence.json
