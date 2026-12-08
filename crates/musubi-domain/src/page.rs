@@ -1,0 +1,406 @@
+//! Páginas, viñetas y validación de las referencias de una página (§4.1–§4.3).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU32;
+
+use crate::asset::{AssetRef, AssetRole, MaskRef};
+use crate::fingerprint::Fingerprint;
+use crate::geometry::{PageDimensions, RegionGeometry};
+use crate::id::{ChapterId, PageId, PanelId, RegionId};
+use crate::region::TextRegion;
+use crate::review::{ReviewError, ensure_current};
+use crate::tracked::{FieldEditor, OptionalField, RequiredFieldEditor, Tracked};
+use crate::validation::{ElementRef, ReferenceError};
+
+/// Si la resolución de la página venía en el origen o se asumió el DPI de
+/// ingesta (§6.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ResolutionOrigin {
+    Declared,
+    Assumed,
+}
+
+/// Posición de la banda de notas fijada por el editor (§4.3, §6.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NoteBandPosition {
+    Bottom,
+    Top,
+}
+
+/// Página de un capítulo.
+///
+/// Los campos son privados. Las secuencias del editor, la posición de la
+/// banda de notas y la confirmación «sin rotulación» solo cambian con las
+/// acciones editoriales correspondientes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Page {
+    id: PageId,
+    chapter_id: ChapterId,
+    number: NonZeroU32,
+    dimensions: PageDimensions,
+    resolution: ResolutionOrigin,
+    source: AssetRef,
+    region_sequence: Vec<RegionId>,
+    panel_sequence: Vec<PanelId>,
+    note_band: OptionalField<NoteBandPosition>,
+    no_lettering: Option<Fingerprint>,
+}
+
+/// Todos los campos de una página, para persistirla y reconstruirla.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PageParts {
+    pub id: PageId,
+    pub chapter_id: ChapterId,
+    /// Posición en el orden del capítulo, empezando en 1. No es identidad.
+    pub number: NonZeroU32,
+    pub dimensions: PageDimensions,
+    pub resolution: ResolutionOrigin,
+    /// Imagen de origen normalizada, inmutable.
+    pub source: AssetRef,
+    /// Secuencia relativa de regiones fijada por el editor.
+    pub region_sequence: Vec<RegionId>,
+    /// Secuencia relativa de viñetas fijada por el editor.
+    pub panel_sequence: Vec<PanelId>,
+    pub note_band: OptionalField<NoteBandPosition>,
+    /// Revisión confirmada «sin rotulación», si la hay.
+    pub no_lettering: Option<Fingerprint>,
+}
+
+impl Page {
+    pub fn new(
+        id: PageId,
+        chapter_id: ChapterId,
+        number: NonZeroU32,
+        dimensions: PageDimensions,
+        resolution: ResolutionOrigin,
+        source: AssetRef,
+    ) -> Self {
+        Self::from_persisted(PageParts {
+            id,
+            chapter_id,
+            number,
+            dimensions,
+            resolution,
+            source,
+            region_sequence: Vec::new(),
+            panel_sequence: Vec::new(),
+            note_band: OptionalField::unset(),
+            no_lettering: None,
+        })
+    }
+
+    /// Reconstrucción desde persistencia.
+    pub fn from_persisted(parts: PageParts) -> Self {
+        Self {
+            id: parts.id,
+            chapter_id: parts.chapter_id,
+            number: parts.number,
+            dimensions: parts.dimensions,
+            resolution: parts.resolution,
+            source: parts.source,
+            region_sequence: parts.region_sequence,
+            panel_sequence: parts.panel_sequence,
+            note_band: parts.note_band,
+            no_lettering: parts.no_lettering,
+        }
+    }
+
+    pub fn into_parts(self) -> PageParts {
+        PageParts {
+            id: self.id,
+            chapter_id: self.chapter_id,
+            number: self.number,
+            dimensions: self.dimensions,
+            resolution: self.resolution,
+            source: self.source,
+            region_sequence: self.region_sequence,
+            panel_sequence: self.panel_sequence,
+            note_band: self.note_band,
+            no_lettering: self.no_lettering,
+        }
+    }
+
+    pub const fn id(&self) -> PageId {
+        self.id
+    }
+
+    pub const fn chapter_id(&self) -> ChapterId {
+        self.chapter_id
+    }
+
+    pub const fn number(&self) -> NonZeroU32 {
+        self.number
+    }
+
+    pub const fn dimensions(&self) -> PageDimensions {
+        self.dimensions
+    }
+
+    pub const fn resolution(&self) -> ResolutionOrigin {
+        self.resolution
+    }
+
+    pub const fn source(&self) -> &AssetRef {
+        &self.source
+    }
+
+    pub fn region_sequence(&self) -> &[RegionId] {
+        &self.region_sequence
+    }
+
+    /// El editor fija el orden relativo de las regiones. La validación de
+    /// [`PageContent`] comprueba que existan y no se repitan.
+    pub fn set_region_sequence_by_human(&mut self, sequence: Vec<RegionId>) {
+        self.region_sequence = sequence;
+    }
+
+    pub fn panel_sequence(&self) -> &[PanelId] {
+        &self.panel_sequence
+    }
+
+    pub fn set_panel_sequence_by_human(&mut self, sequence: Vec<PanelId>) {
+        self.panel_sequence = sequence;
+    }
+
+    pub const fn note_band(&self) -> &OptionalField<NoteBandPosition> {
+        &self.note_band
+    }
+
+    pub fn note_band_mut(&mut self) -> FieldEditor<'_, NoteBandPosition> {
+        FieldEditor::new(&mut self.note_band)
+    }
+
+    pub const fn no_lettering(&self) -> Option<Fingerprint> {
+        self.no_lettering
+    }
+
+    /// Confirmación explícita «sin rotulación» ligada a la revisión vista. Si
+    /// la revisión vista no es la vigente, el estado no cambia.
+    pub fn confirm_no_lettering(
+        &mut self,
+        seen: Fingerprint,
+        current: Fingerprint,
+    ) -> Result<(), ReviewError> {
+        ensure_current(seen, current)?;
+        self.no_lettering = Some(seen);
+        Ok(())
+    }
+
+    pub fn is_confirmed_without_lettering(&self, current: Fingerprint) -> bool {
+        self.no_lettering == Some(current)
+    }
+}
+
+/// Viñeta de una página.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Panel {
+    id: PanelId,
+    page_id: PageId,
+    geometry: Tracked<RegionGeometry>,
+    reading_order: u32,
+}
+
+impl Panel {
+    /// Viñeta detectada, creada por el editor o reconstruida desde
+    /// persistencia, según el origen de `geometry`.
+    pub fn new(
+        id: PanelId,
+        page_id: PageId,
+        geometry: Tracked<RegionGeometry>,
+        reading_order: u32,
+    ) -> Self {
+        Self {
+            id,
+            page_id,
+            geometry,
+            reading_order,
+        }
+    }
+
+    pub const fn id(&self) -> PanelId {
+        self.id
+    }
+
+    pub const fn page_id(&self) -> PageId {
+        self.page_id
+    }
+
+    pub const fn geometry(&self) -> &Tracked<RegionGeometry> {
+        &self.geometry
+    }
+
+    pub fn geometry_mut(&mut self) -> RequiredFieldEditor<'_, RegionGeometry> {
+        RequiredFieldEditor::new(&mut self.geometry)
+    }
+
+    /// Ordinal derivado en la página; no es identidad.
+    pub const fn reading_order(&self) -> u32 {
+        self.reading_order
+    }
+
+    pub fn set_reading_order(&mut self, reading_order: u32) {
+        self.reading_order = reading_order;
+    }
+}
+
+/// Página con sus viñetas y regiones.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PageContent {
+    pub page: Page,
+    pub panels: Vec<Panel>,
+    pub regions: Vec<TextRegion>,
+}
+
+impl PageContent {
+    /// Comprueba que viñetas, regiones, recursos, máscaras, anclas y
+    /// secuencias pertenecen a la página y quedan dentro de ella. Devuelve el
+    /// primer error en un orden determinista.
+    pub fn validate(&self) -> Result<(), ReferenceError> {
+        let page = &self.page;
+        let owner = ElementRef::Page(page.id());
+        check_asset(owner, page.id(), page.source(), AssetRole::SourceImage)?;
+
+        let mut panels = BTreeMap::new();
+        for panel in &self.panels {
+            let element = ElementRef::Panel(panel.id());
+            if panels.insert(panel.id(), panel).is_some() {
+                return Err(ReferenceError::Duplicate { element });
+            }
+            check_page(element, page.id(), panel.page_id())?;
+            if !page
+                .dimensions()
+                .contains_geometry(panel.geometry().value())
+            {
+                return Err(ReferenceError::GeometryOutsidePage { element });
+            }
+        }
+
+        let mut regions = BTreeSet::new();
+        for region in &self.regions {
+            if !regions.insert(region.id()) {
+                return Err(ReferenceError::Duplicate {
+                    element: ElementRef::Region(region.id()),
+                });
+            }
+            self.validate_region(region, &panels)?;
+        }
+
+        check_sequence(page.id(), page.panel_sequence(), ElementRef::Panel, |id| {
+            panels.contains_key(id)
+        })?;
+        check_sequence(
+            page.id(),
+            page.region_sequence(),
+            ElementRef::Region,
+            |id| regions.contains(id),
+        )
+    }
+
+    fn validate_region(
+        &self,
+        region: &TextRegion,
+        panels: &BTreeMap<PanelId, &Panel>,
+    ) -> Result<(), ReferenceError> {
+        let page = &self.page;
+        let element = ElementRef::Region(region.id());
+        check_page(element, page.id(), region.page_id())?;
+        if !page
+            .dimensions()
+            .contains_geometry(region.geometry().value())
+        {
+            return Err(ReferenceError::GeometryOutsidePage { element });
+        }
+        if let Some(panel) = region.panel_id().value()
+            && !panels.contains_key(panel)
+        {
+            return Err(ReferenceError::PanelOutsidePage {
+                region: region.id(),
+                panel: *panel,
+            });
+        }
+        for (mask, role) in [
+            (region.text_mask(), AssetRole::TextMask),
+            (region.bubble_mask(), AssetRole::BubbleMask),
+        ] {
+            if let Some(mask) = mask.value() {
+                check_mask(element, page, mask, role)?;
+            }
+        }
+        if let Some(anchor) = region.sfx_anchor().value()
+            && !page.dimensions().contains_point(*anchor)
+        {
+            return Err(ReferenceError::AnchorOutsidePage {
+                region: region.id(),
+            });
+        }
+        Ok(())
+    }
+}
+
+fn check_page(element: ElementRef, expected: PageId, actual: PageId) -> Result<(), ReferenceError> {
+    if expected == actual {
+        Ok(())
+    } else {
+        Err(ReferenceError::ElementOfOtherPage { element, actual })
+    }
+}
+
+pub(crate) fn check_asset(
+    owner: ElementRef,
+    page: PageId,
+    asset: &AssetRef,
+    expected: AssetRole,
+) -> Result<(), ReferenceError> {
+    if asset.page_id != page {
+        return Err(ReferenceError::AssetOfOtherPage {
+            owner,
+            asset_page: asset.page_id,
+        });
+    }
+    if asset.role != expected {
+        return Err(ReferenceError::WrongAssetRole {
+            owner,
+            expected,
+            found: asset.role,
+        });
+    }
+    Ok(())
+}
+
+pub(crate) fn check_mask(
+    owner: ElementRef,
+    page: &Page,
+    mask: &MaskRef,
+    expected: AssetRole,
+) -> Result<(), ReferenceError> {
+    check_asset(owner, page.id(), &mask.asset, expected)?;
+    if mask.extent.fits_within(page.dimensions().work()) {
+        Ok(())
+    } else {
+        Err(ReferenceError::MaskOutsidePage { owner })
+    }
+}
+
+fn check_sequence<Id: Copy + Ord>(
+    page: PageId,
+    sequence: &[Id],
+    element: impl Fn(Id) -> ElementRef,
+    exists: impl Fn(&Id) -> bool,
+) -> Result<(), ReferenceError> {
+    let mut seen = BTreeSet::new();
+    for id in sequence {
+        if !exists(id) {
+            return Err(ReferenceError::UnknownInSequence {
+                page,
+                element: element(*id),
+            });
+        }
+        if !seen.insert(*id) {
+            return Err(ReferenceError::RepeatedInSequence {
+                page,
+                element: element(*id),
+            });
+        }
+    }
+    Ok(())
+}
