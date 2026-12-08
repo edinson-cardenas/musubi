@@ -4,7 +4,7 @@ Musubi traduce y rotula manga del japonés o del inglés al español. Ofrece una
 
 ## Estado
 
-El proyecto está en el Sprint 0, dedicado a la base técnica y las decisiones tempranas. La CLI genera un borrador PDF desde una carpeta sintética, instala y verifica modelos y ejecuta inferencia ONNX en CPU.
+El proyecto inició el Sprint 1. La CLI genera un borrador PDF desde una carpeta de imágenes e instala y verifica modelos. Un ensayo independiente ejecuta inferencia ONNX en CPU. `musubi-domain` define los tipos y contratos editoriales; la persistencia del proyecto está pendiente.
 
 | Tarea | Estado |
 |-------|--------|
@@ -14,8 +14,10 @@ El proyecto está en el Sprint 0, dedicado a la base técnica y las decisiones t
 | S0.4 Inferencia CPU y variantes Windows | Verificada |
 | S0.5 Escena, PDF y segmentación preliminar | En revisión en su pull request |
 | S0.6 Revisión de Koharu | Verificada |
+| S1.1 Dominio y contratos de etapa | Verificada |
+| S1.2 Bases SQLite y recursos inmutables | Pendiente |
 
-La evidencia de cada tarea está en el [registro del Sprint 0](docs/validacion/sprint-0.md).
+La evidencia de cada tarea está en los registros del [Sprint 0](docs/validacion/sprint-0.md) y del [Sprint 1](docs/validacion/sprint-1.md).
 
 ## Documentación
 
@@ -27,7 +29,7 @@ La evidencia de cada tarea está en el [registro del Sprint 0](docs/validacion/s
 
 | Ruta | Contenido |
 |------|-----------|
-| `crates/` | Workspace de Rust. Ya son miembros `musubi-cli`, `musubi-ingest`, `musubi-vision`, `musubi-typeset` y `musubi-pipeline`. `musubi-domain`, `musubi-store` y `musubi-agents` están reservados para los sprints siguientes |
+| `crates/` | Workspace de Rust. Sus miembros incluyen `musubi-cli`, `musubi-domain`, `musubi-ingest`, `musubi-vision`, `musubi-typeset` y `musubi-pipeline`. `musubi-store` y `musubi-agents` están reservados para tareas siguientes |
 | `apps/musubi-desktop/` | Reservado para el editor Tauri con React y TypeScript |
 | `models/` | Manifiesto de modelos. Los pesos se descargan con `musubi init-models` y no se versionan |
 | `experiments/` | Ensayos y scripts de evidencia del Sprint 0 |

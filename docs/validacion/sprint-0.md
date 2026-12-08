@@ -131,4 +131,4 @@ El `[patch.crates-io]` del workspace sustituye `wgpu`, `imageproc`, Tauri, winit
 
 **Revisiones.** `spec-conformance`, `rust-quality`, `test-qa` y `security-privacy` revisaron la primera versión y sus hallazgos se corrigieron. En la segunda ronda, los cuatro aprobaron. Sus observaciones menores se aplicaron después: la búsqueda de paquetes `tauri*`, el SHA-256 del script en la salida, los errores legibles de `gh` y tres precisiones de redacción. Quedan dos cuestiones abiertas: si con un código `MIT OR Apache-2.0` copiado se conservan los dos textos de licencia, y cuándo reimplementar tras leer código cuenta como incorporarlo. Se decidirán con el usuario si una tarea llega a copiar código.
 
-La siguiente tarea planificada es [S1.1, dominio y contratos de etapa](../../plan-de-trabajo.md#s11-dominio-y-contratos-de-etapa). El Sprint 0 se cierra al integrar también S0.5.
+La siguiente tarea planificada es [S1.2, bases SQLite y recursos inmutables](../../plan-de-trabajo.md#s12-bases-sqlite-y-recursos-inmutables). El Sprint 0 se cierra al integrar también S0.5.
