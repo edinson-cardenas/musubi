@@ -1,0 +1,21 @@
+[package]
+name = "musubi-domain"
+description = "Tipos, reglas puras y contratos de etapa de Musubi, sin E/S"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+# Utilidades deterministas para pruebas (`SequentialIdGenerator`). Ningún
+# binario debe activarla.
+test-util = []
+
+[dependencies]
+thiserror.workspace = true
+ulid.workspace = true
+
+[dev-dependencies]
+# Las pruebas de integración usan las utilidades de prueba del propio crate.
+musubi-domain = { path = ".", features = ["test-util"] }
+proptest.workspace = true

@@ -230,16 +230,15 @@ pub struct TextRegion {
     pub geometry: Tracked<RegionGeometry>,
     pub kind: Tracked<RegionKind>,
     pub background: OptionalField<BackgroundTreatment>,
-    pub text_mask: OptionalField<AssetRef>,
-    pub bubble_mask: OptionalField<AssetRef>,
+    pub text_mask: OptionalField<MaskRef>,        // recurso, cobertura (página o recorte) y aptitud
+    pub bubble_mask: OptionalField<MaskRef>,
     pub reading_order: u32,                       // ordinal derivado en la página
     pub source_text: OptionalField<String>,
     pub translation: OptionalField<String>,
     pub speaker: OptionalField<CharacterId>,
     pub register: OptionalField<Register>,
     pub sfx_anchor: OptionalField<Point>,
-    pub stage: Stage,
-    pub review: Review,
+    pub review: Review,                           // `Stage` se deriva de las salidas vigentes
     pub issues: BTreeSet<Issue>,
 }
 
@@ -268,7 +267,7 @@ pub struct CleanPatch {
     pub id: PatchId,
     pub page_id: PageId,
     pub source_hash: Hash,
-    pub mask: AssetRef,
+    pub mask: MaskRef,
     pub action: PatchAction,                       // Restore | Paint(AssetRef)
 }
 ```
@@ -277,13 +276,13 @@ Las viñetas (`Panel`) también llevan geometría `Tracked`. Cada página conser
 
 Las notas pertenecen al capítulo y conservan la región que originó la propuesta, aunque su llamada termine en otra. El MVP admite una llamada de nota por región. Si dos términos compiten por ella, el editor decide cuál incluir o dónde colocar la otra.
 
-El progreso `Stage` es una vista de las salidas vigentes. La frescura, el fallo o la omisión de cada unidad de trabajo se guardan por separado (§5).
+El progreso `Stage` es una vista de las salidas vigentes y no se guarda en la región. La frescura, el fallo o la omisión de cada unidad de trabajo se guardan por separado (§5). Las máscaras se referencian con `MaskRef`, que registra el recurso, su cobertura (página completa o recorte con origen y tamaño, §4.2) y su aptitud. Los campos editoriales solo cambian mediante propuestas de etapa o acciones del editor: el dominio no permite asignarlos directamente.
 
 ### 4.4 Protección de las ediciones humanas
 
-**Ediciones humanas.** Una etapa automática NUNCA sobrescribe un valor `Human` ni un `ClearedByHuman`. `Unset` significa que una etapa puede proponer un valor. Despejar un campo registra la intención del editor aunque ya estuviera vacío. Solo una acción explícita del editor vuelve a habilitar las propuestas en ese campo.
+**Ediciones humanas.** Una etapa automática NUNCA sobrescribe un valor `Human` ni un `ClearedByHuman`. `Unset` significa que una etapa puede proponer un valor. Despejar un campo registra la intención del editor aunque ya estuviera vacío. Solo una acción explícita del editor vuelve a habilitar las propuestas en ese campo. Al reactivarlas, un valor humano sigue visible hasta que una propuesta automática lo reemplace, también en los campos obligatorios como la geometría o el tipo. El estado anterior queda en el historial. Solo el editor puede marcar una región como `Ignore`.
 
-**Cambios en las entradas.** Una corrección del texto fuente puede dejar obsoleta una traducción. La automática se conserva como referencia con `StaleTranslation` hasta reemplazarla o adoptarla explícitamente. Se conserva toda decisión humana, incluido un descarte, y se marca `StaleHumanField` si cambia una entrada de la que depende. Al confirmarla o editarla, se actualiza la huella de sus entradas y se registra la acción.
+**Cambios en las entradas.** Una corrección del texto fuente puede dejar obsoleta una traducción. La automática se conserva como referencia con `StaleTranslation` hasta reemplazarla o adoptarla explícitamente. Adoptarla es una decisión editorial: el valor pasa a ser `Human` y el historial conserva la propuesta original. Se conserva toda decisión humana, incluido un descarte, y se marca `StaleHumanField` si cambia una entrada de la que depende. Al confirmarla o editarla, se actualiza la huella de sus entradas y se registra la acción.
 
 **Aprobación.** La acción editorial guarda la revisión de lo que el editor comprobó. La revisión de región incorpora sus entradas editoriales, la escena visible de la región y la huella de la base de arte de su página. La revisión de nota incorpora contenido, anclaje, llamada y posición de presentación. Un cambio de esos elementos o de la vigencia de sus entradas devuelve a `Pending` los elementos afectados. La aprobación de una nota con la misma presentación no cambia la revisión de la región. La aprobación de región y de nota son independientes. Una página sin regiones publicables requiere una confirmación explícita «sin rotulación» ligada a su revisión.
 
@@ -459,7 +458,7 @@ Sin dependencias de E/S. El dominio contiene las reglas puras de edición, recon
 
 **Proveedor y consentimiento.** El trait `TranslationProvider` abstrae DeepSeek y el adaptador compatible con la API de OpenAI del Sprint 5. Modelo, URL base, capacidades y tarifas se definen en la configuración. El proveedor local queda para después del MVP (D4).
 
-* Por defecto, el proyecto trabaja con el envío remoto desactivado. El consentimiento identifica proyecto, destino efectivo y modalidad autorizada. La interfaz indica el proveedor, la URL de destino y qué se enviará. Las imágenes requieren una autorización independiente de la de texto. Se valida el permiso antes de cada envío, incluidos los reintentos. Cambiar de destino requiere una autorización para el nuevo destino.
+* Por defecto, el proyecto trabaja con el envío remoto desactivado. El consentimiento identifica proyecto, destino efectivo y modalidad autorizada. La interfaz indica el proveedor, la URL de destino y qué se enviará. Las imágenes requieren una autorización independiente de la de texto. Se valida el permiso antes de cada envío, incluidos los reintentos. El pipeline pasa la autorización en cada petición y el adaptador la vuelve a comprobar antes de cada intento, reintento o lote subdividido. Cambiar de destino requiere una autorización para el nuevo destino.
 * Sin consentimiento de texto, las pasadas remotas quedan pendientes. La CLI devuelve un error claro si se solicitan. Se puede continuar en modo local (§6.8).
 * Los logs e informes operativos NUNCA contienen el guion, traducciones, imágenes, cuerpos de petición o respuesta ni secretos. Para cada llamada se registran modelo y versión informada, versión del prompt, latencia, tokens de entrada, salida y caché y coste estimado.
 

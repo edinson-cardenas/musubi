@@ -1,0 +1,171 @@
+//! Contratos de visión: detector, segmentador de globos, OCR e inpainting
+//! (§5, §6.4).
+//!
+//! Las imágenes de entrada son la imagen de trabajo de la página y todas las
+//! coordenadas están en su espacio. Las máscaras devueltas indican su
+//! cobertura en la página.
+//!
+//! **Concurrencia.** Los traits exigen `Send + Sync` para que el pipeline los
+//! comparta entre hilos de CPU. Un adaptador sobre `ort` cuya sesión necesite
+//! acceso exclusivo para inferir debe protegerla con un `Mutex` o usar un
+//! conjunto de sesiones, sin exponer esa mutabilidad en el contrato.
+
+use super::AdapterFailure;
+use crate::asset::MaskQuality;
+use crate::geometry::{PixelPoint, Polygon, Rect};
+use crate::id::{PageId, RegionId};
+use crate::image::{ImageView, MaskBitmap, OwnedImage};
+use crate::language::SourceLanguage;
+use crate::text::EditorialText;
+use crate::tracked::Confidence;
+
+/// Motivo de una entrada rechazada por un adaptador de visión.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum InvalidVisionInput {
+    UnsupportedPixelFormat,
+    /// La caja o el recorte quedan fuera de la imagen.
+    BoxOutsideImage,
+    /// La máscara no corresponde al tamaño de la imagen.
+    MaskSizeMismatch,
+    /// La imagen excede el tamaño que admite el modelo.
+    ImageTooLarge,
+}
+
+/// Error común de los adaptadores de visión. `Inference` describe la causa
+/// técnica y nunca incluye rutas, píxeles ni texto reconocido.
+#[derive(Debug, thiserror::Error)]
+pub enum VisionError {
+    #[error("la entrada no es válida para el adaptador: {0:?}")]
+    InvalidInput(InvalidVisionInput),
+    #[error("el modelo requerido no está disponible")]
+    ModelUnavailable,
+    #[error("el idioma {} no está admitido por este adaptador", .0.tag())]
+    UnsupportedLanguage(SourceLanguage),
+    #[error("falló la inferencia")]
+    Inference(#[source] AdapterFailure),
+}
+
+/// Máscara producida por una etapa automática.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MaskProposal {
+    pub mask: MaskBitmap,
+    pub quality: MaskQuality,
+    pub confidence: Option<Confidence>,
+}
+
+/// Clase devuelta por el detector de globos y texto (§6.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum DetectionClass {
+    Bubble,
+    TextBubble,
+    TextFree,
+}
+
+/// Caja candidata.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Detection {
+    pub bbox: Rect,
+    pub class: DetectionClass,
+    pub confidence: Confidence,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct DetectInput<'a> {
+    pub page_id: PageId,
+    pub image: ImageView<'a>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DetectOutput {
+    pub detections: Vec<Detection>,
+}
+
+/// Máscara de texto en la caja efectiva de una región.
+#[derive(Debug, Clone, Copy)]
+pub struct TextMaskInput<'a> {
+    pub page_id: PageId,
+    pub region_id: RegionId,
+    pub image: ImageView<'a>,
+    pub bbox: Rect,
+}
+
+/// Detector: origen → cajas candidatas; caja efectiva y origen → máscara de
+/// texto (§5 `detect`).
+///
+/// El adaptador recorta cada caja a los límites de la imagen de trabajo y
+/// descarta las que queden sin área, de modo que toda detección devuelta
+/// cabe en la página.
+pub trait Detector: Send + Sync {
+    fn detect(&self, input: &DetectInput<'_>) -> Result<DetectOutput, VisionError>;
+
+    /// `None` si no hay una máscara de texto utilizable (`MissingTextMask`).
+    fn text_mask(&self, input: &TextMaskInput<'_>) -> Result<Option<MaskProposal>, VisionError>;
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct BubbleSegmentInput<'a> {
+    pub page_id: PageId,
+    pub region_id: RegionId,
+    pub image: ImageView<'a>,
+    /// Caja efectiva de la región.
+    pub region_bbox: Rect,
+    /// Caja `bubble` que contiene la región, si la hay.
+    pub container: Option<Rect>,
+    pub text_mask: Option<&'a MaskBitmap>,
+    /// Cajas de otros textos de la página, para separar globos unidos.
+    pub other_text_boxes: &'a [Rect],
+}
+
+/// Segmentador de globos: origen, cajas y máscara de texto → contorno útil y
+/// confianza (§5 `bubble_seg`). `None` deja `bubble_mask` vacía. Una elipse de
+/// baja confianza se devuelve como `MaskQuality::Provisional`.
+pub trait BubbleSegmenter: Send + Sync {
+    fn segment(&self, input: &BubbleSegmentInput<'_>) -> Result<Option<MaskProposal>, VisionError>;
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct OcrInput<'a> {
+    pub page_id: PageId,
+    pub region_id: RegionId,
+    pub image: ImageView<'a>,
+    /// Caja efectiva; el adaptador recorta con margen.
+    pub bbox: Rect,
+    pub polygon: Option<&'a Polygon>,
+    pub language: SourceLanguage,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct OcrOutput {
+    pub text: EditorialText,
+    /// Derivada o calibrada por el adaptador; `None` si no hay una medida.
+    pub confidence: Option<Confidence>,
+    /// Lectura original antes de reglas como retirar furigana, para cotejar
+    /// casos dudosos. `None` si coincide con `text`.
+    pub raw_text: Option<EditorialText>,
+}
+
+/// OCR: origen, caja efectiva e idioma → texto fuente y confianza (§5 `ocr`).
+pub trait OcrEngine: Send + Sync {
+    fn recognize(&self, input: &OcrInput<'_>) -> Result<OcrOutput, VisionError>;
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct InpaintInput<'a> {
+    pub page_id: PageId,
+    pub image: ImageView<'a>,
+    /// Área autorizada (§6.4 «Limpieza híbrida»).
+    pub authorized: &'a MaskBitmap,
+}
+
+/// Píxeles propuestos para un recorte de la página. Quien compone el arte
+/// limpio solo copia los píxeles marcados en el área autorizada.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InpaintOutput {
+    pub origin: PixelPoint,
+    pub pixels: OwnedImage,
+}
+
+/// Inpainting de un área autorizada.
+pub trait Inpainter: Send + Sync {
+    fn inpaint(&self, input: &InpaintInput<'_>) -> Result<InpaintOutput, VisionError>;
+}
