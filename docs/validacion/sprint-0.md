@@ -298,7 +298,7 @@ Con la inclinación y el giro por glifo, la guarda de tinta y los recuentos de 1
 
 * `self_cell` 1.3.0, de la escena, se licencia como «Apache-2.0 OR GPL-2.0-only»; Musubi debe usarlo con Apache-2.0.
 * En el verificador, `zlib-rs` lo activa `hayro-syntax` a través de `flate2`. En `krilla` y la escena aparece en el grafo resuelto, pero `cargo tree -i zlib-rs -e features` no muestra quién lo activa en esta plataforma, y `--target all` necesita descargar crates de otras plataformas. El inventario es, por tanto, un superconjunto.
-* `cargo-deny` no está instalado en este equipo; el inventario se hizo con `licencias.py` sobre `cargo metadata` para `x86_64-pc-windows-msvc`. Es provisional hasta que `cargo-deny` lo confirme.
+* En la ejecución original, el inventario se hizo con `licencias.py` sobre `cargo metadata` para `x86_64-pc-windows-msvc`. La comprobación posterior de avisos del 2026-12-08 se registra más abajo; la revisión de licencias para integrar dependencias sigue pendiente.
 * Al integrar, cada licencia nueva necesita una excepción por paquete y versión en `deny.toml`, sin ampliar la lista global.
 
 **Hallazgos.**
@@ -337,9 +337,16 @@ Las constantes duplicadas entre los tres ensayos, los `assert!` y `expect` de la
 
 Tres rondas de `spec-conformance`, `rust-quality`, `test-qa` y `security-privacy`. En la confirmación de la tercera ronda, las cuatro aprobaron sobre la ejecución `final-r3`. Sus observaciones bajas se corrigieron después y se volvieron a comprobar en `final-r4`: `/Parent` cíclico, operandos vacíos, tramos anidados, inclinación que conserva el tamaño, control de tramo vacío, mensaje sobrante del script y casos fijos de `licencias.py` con `python -O`.
 
+### Revalidación del 2026-12-08
+
+Los tres lockfiles de los ensayos actualizaron `serde_json` de 1.0.154 a 1.0.157 para atender RUSTSEC-2026-0649 y RUSTSEC-2026-0659. La ejecución `bash experiments/s0-5-escena-pdf/comprobar.sh actualizacion-serde-20261208` volvió a aprobar formato, Clippy, compilación, controles de PDF y segmentación. Las dos corridas produjeron los mismos 111 archivos. El registro local está en `target/spikes/s0-5-actualizacion-serde-20261208/comprobaciones.txt`.
+
+`cargo-deny` 0.22.2 aprobó los avisos del ensayo `krilla`. En `escena` y `verificacion` señaló RUSTSEC-2026-0192 porque `ttf-parser` 0.25.1 dejó de mantenerse y no tiene una actualización corregida. El primer ensayo lo usa directamente y mediante `cosmic-text`; el verificador lo usa como dependencia directa. Ambas aplicaciones permanecen aisladas en `experiments/`. Antes de trasladar esas dependencias a producción se debe evaluar su sustitución y volver a auditar el árbol efectivo.
+
+Se descargó el wheel oficial de Pillow 13.0.0 para CPython 3.13 y Windows x64 y se instaló en un entorno aislado con `--require-hashes`. La segmentación se repitió en ese entorno y `metrics.json` coincidió con la corrida anterior, con SHA-256 `BF7348F480B8BE218A8EB6796AAB199BBBF5287D6E9086F0A93F83A8C7B0E505`.
+
 ### Pendiente
 
-* Instalar `cargo-deny` y comprobar las licencias de los ensayos contra `deny.toml` antes de integrar las dependencias. Requiere red. Responsable: el coordinador.
-* Comprobar los hashes de Pillow descargando el wheel y ejecutar la segmentación desde ese entorno con `PYTHON`. Requiere red. Responsable: el coordinador.
+* Comprobar las licencias de los ensayos contra `deny.toml` antes de integrar las dependencias. Responsable: el coordinador.
 * Registrar la URL inmutable del paquete de MSYS2 que contiene `pdftotext` y decidir si el verificador exige su SHA-256. Antes de usar xpdf en la CI de S6.5, decidir cómo se obtiene y se fija sin que aparezca en cachés o artefactos. Responsables: el coordinador y `typeset-export`.
 * Decidir dónde se distribuyen los avisos de atribución de BSD, Unicode-3.0, Zlib y la OFL, porque la especificación no define un archivo de avisos de terceros. Responsable: el coordinador, con el usuario.
