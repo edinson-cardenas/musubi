@@ -1,0 +1,5 @@
+# Instalar en un entorno aislado, sin compilar desde el código fuente:
+#   python -m venv target/spikes/venv-s0-5
+#   target/spikes/venv-s0-5/Scripts/python -m pip install --only-binary=:all: --require-hashes -r experiments/s0-5-segmentation/requirements.txt
+# Hashes de PyPI: wheel CPython 3.13 Windows x64 y código fuente.
+Pillow==13.0.0     --hash=sha256:9dda0788a9932776a75d8bcc020076edc308ce2508b51f6739a45e3158b3fc42     --hash=sha256:cdcd1ba258178f7356d74170c9a81ba4eab6a5d55748bc402a5a2a6fe6be3510

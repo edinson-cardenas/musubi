@@ -6,3 +6,4 @@
 *.musubi/
 .env
 .env.*
+/experiments/**/target/

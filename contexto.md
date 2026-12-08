@@ -1,6 +1,6 @@
 # MUSUBI — Especificación Técnica y Contexto de Desarrollo
 
-> **Versión:** 2.3 · **Fecha:** 2026-12-01 · **Estado:** borrador de especificación
+> **Versión:** 2.3 · **Fecha:** 2026-12-01, actualizada el 2026-12-03 con la decisión de S0.5 · **Estado:** borrador de especificación
 >
 > Esta es la especificación de Musubi para el equipo editorial y de desarrollo. Las reglas **DEBE / NUNCA** y las decisiones confirmadas (§11.1) rigen la implementación. Las decisiones y validaciones pendientes tienen la evidencia esperada en §11.2. El [plan de trabajo](plan-de-trabajo.md) mantiene la secuencia de implementación, sus dependencias y sus criterios de cierre.
 
@@ -499,8 +499,8 @@ Sin dependencias de E/S. El dominio contiene las reglas puras de edición, recon
 
 **Escena compartida.** Rust corta las líneas y usa `cosmic-text` para componer y medir los glifos. El `LayoutResult` conserva geometría por página y región, texto lógico, relación entre texto y glifos, huella y cara de fuente, tamaño, posiciones, rotación y estilo. [Datos de glifo de cosmic-text](https://docs.rs/cosmic-text/latest/cosmic_text/struct.LayoutGlyph.html).
 
-* Desktop dibuja esa escena con contornos de glifos o capas de vista previa renderizadas por el backend. Los elementos de edición y selección usan las coordenadas de la escena. El frontend **NUNCA** vuelve a componer el texto destinado a publicación.
-* El PDF usa los mismos glifos y posiciones. El adaptador debe conservar el mapa de caracteres para búsqueda y extracción. El Sprint 0 comprueba la geometría y la extracción de texto con la fuente principal y las de sustitución antes de cerrar la elección del adaptador (§11.2).
+* Desktop muestra esa escena como una capa de vista previa que el backend rasteriza a partir de los contornos de los glifos (Sprint 0, S0.5). Que el frontend dibuje los contornos es una alternativa que puede evaluarse en el Sprint 6 (S6.4). Los elementos de edición y selección usan las coordenadas de la escena. El frontend **NUNCA** vuelve a componer el texto destinado a publicación.
+* El PDF usa los mismos glifos y posiciones. El adaptador debe conservar el mapa de caracteres para búsqueda y extracción. La geometría y la extracción de texto con la fuente principal y las de sustitución se comprobaron en el Sprint 0 (S0.5) para elegir el adaptador (§11.2).
 
 **Ajuste según la forma del globo:**
 1. El área útil parte de la máscara del globo y reserva un margen interior. El valor inicial para la prueba es 12 % del lado menor de su caja, ajustable en la guía.
@@ -527,7 +527,9 @@ Sin dependencias de E/S. El dominio contiene las reglas puras de edición, recon
 * Se comprueba la colisión con regiones rotuladas y globos. Si la hay, la nota se marca `collision` y vuelve a revisión. El editor puede mover la banda al borde superior, abreviar la nota o enviarla al final del capítulo. Las notas trasladadas se numeran en la sección de destino y se comprueba que sus llamadas se distingan de las notas locales. Colisiones entre otros elementos de la escena generan `LayoutCollision`.
 
 **Exportación:**
-* Se compone el arte limpio como imagen y la rotulación como **texto vectorial buscable**. `printpdf` es el adaptador candidato y `lopdf` se reserva para operaciones de bajo nivel que el adaptador necesite. Su idoneidad se comprueba en el Sprint 0.
+* Se compone el arte limpio como imagen y la rotulación como **texto vectorial buscable**. El adaptador es `krilla`, elegido en el Sprint 0 (S0.5) porque conserva geometría, glifos y texto e incrusta subconjuntos de fuentes. Al adaptador solo llega arte que Musubi decodificó y volvió a codificar, nunca el archivo de imagen original, tampoco en el borrador. Los metadatos del PDF no incluyen rutas locales ni el nombre del usuario; el título puede llevar la serie y el capítulo.
+* La verificación de exportación compara con la escena la geometría leída del PDF a 150 DPI. El origen de cada glifo y el extremo de cada línea admiten 1 px de distancia euclídea, más un margen numérico de 0,001 px; los límites de tamaño, inclinación y simetría figuran en el [registro de S0.5](docs/validacion/sprint-0.md#s05-escena-pdf-y-segmentación-preliminar). La tinta rasterizada actúa como guarda con 2 px de vecindad. Fuera de un tramo `ActualText`, cada glifo debe tener su texto en `ToUnicode`. Dentro de uno manda el tramo más externo, cuyo texto debe coincidir con el de los glifos que encierra. El extractor normativo es `pdftotext -raw` (xpdf), en orden de contenido, como herramienta externa de prueba que no se redistribuye. `lopdf` y `hayro` solo se usan en pruebas, salvo `lopdf` en el adaptador provisional de borrador de S0.3, que `krilla` sustituye en S6.5.
+* Limitación conocida: `krilla` escribe la rotación en la matriz de transformación, y los extractores que reordenan por maquetación pueden partir las etiquetas rotadas. La búsqueda en PDFium o pdf.js y en Acrobat se comprueba en S6.5.
 * `web` es el perfil por defecto y el primero que se implementa; `print` va después (D1).
 
 | Perfil | Imagen | Texto | Uso |
@@ -537,7 +539,7 @@ Sin dependencias de E/S. El dominio contiene las reglas puras de edición, recon
 
 * **Final.** CLI y Desktop llaman a la misma comprobación en `pipeline` antes de renderizar PDF o PNG. La comprobación exige una escena completa y vigente, regiones y notas incluidas aprobadas para esa revisión, y confirmación de las páginas sin rotulación. Impiden publicar las dependencias obsoletas, los conflictos, los recursos requeridos que falten, las máscaras que impidan limpiar, los glifos ausentes, las colisiones y el desborde. Una duda de OCR o tipo que siga afectando la salida debe resolverse o confirmarse. Las banderas orientativas del LLM se evalúan al revisar la propuesta y no sustituyen los controles de la escena.
 * Se exporta la misma instantánea de datos, escenas y referencias inmutables que pasó la comprobación. El perfil puede cambiar resolución o compresión sin mover la composición. Si cambia la composición, se aplica la revisión correspondiente. Ante un bloqueo, la CLI y Desktop listan los elementos afectados.
-* **Borrador.** Puede usar el arte original y las capas disponibles en las páginas ingeridas. Cada página lleva una marca de agua visible y `BORRADOR` en el nombre de salida y en los metadatos del formato.
+* **Borrador.** Puede usar el arte original, decodificado y vuelto a codificar, y las capas disponibles en las páginas ingeridas. Cada página lleva una marca de agua visible y `BORRADOR` en el nombre de salida y en los metadatos del formato.
 * Si se necesita linealización web (*Fast Web View*), se puede evaluar una etapa opcional con `qpdf`.
 * PDF/X queda fuera del MVP.
 * También se exporta a PNG por página. La exportación por capas (PSD/TIFF) queda para una fase posterior.
@@ -652,7 +654,7 @@ Las decisiones de producto D1–D7 están confirmadas. Una nueva decisión de pr
 | Elección pendiente | Evidencia para decidir |
 |--------------------|------------------------|
 | Versión fijada de Rust y distribución de inferencia en Windows | Sprint 0. Compilar y ejecutar un modelo ONNX en CPU. Registrar la versión efectiva y los resultados y requisitos de DirectML/CUDA en los equipos disponibles |
-| Adaptador PDF y representación de vista previa | Sprint 0. Mostrar la misma escena con máscara irregular, fuente principal y de sustitución. Verificar posiciones, texto extraído e incrustación en el PDF |
+| Adaptador PDF y representación de vista previa | **Cerrada en S0.5 (2026-12-03):** `krilla`, vista previa rasterizada por el backend y extracción normativa con `pdftotext -raw`. Evidencia en [la validación del Sprint 0](docs/validacion/sprint-0.md#s05-escena-pdf-y-segmentación-preliminar) |
 | Umbral adaptativo para la máscara de texto | Sprint 3. Informar cobertura y precisión sobre máscaras anotadas y resolver D7 con evidencia. Sprint 4 verifica que la limpieza respeta el área autorizada |
 | Aporte de las imágenes al proveedor remoto | Sprint 5. Comparación pareada con y sin imágenes sobre material autorizado. D2 sigue vigente |
 

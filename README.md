@@ -12,7 +12,7 @@ El proyecto inició el Sprint 1. La CLI genera un borrador PDF desde una carpeta
 | S0.2 Manifiesto e instalación de modelos | Verificada |
 | S0.3 Recorrido sintético de CLI a PDF | Verificada |
 | S0.4 Inferencia CPU y variantes Windows | Verificada |
-| S0.5 Escena, PDF y segmentación preliminar | En revisión en su pull request |
+| S0.5 Escena, PDF y segmentación preliminar | Verificada |
 | S0.6 Revisión de Koharu | Verificada |
 | S1.1 Dominio y contratos de etapa | Verificada |
 | S1.2 Bases SQLite y recursos inmutables | Pendiente |
