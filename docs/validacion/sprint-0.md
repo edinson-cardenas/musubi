@@ -190,7 +190,7 @@ La fuente principal es Lato Regular 2.015. Como ⏳ (U+23F3) no existe en Lato, 
 | Lato Regular 2.015 | [`ofl/lato` en `f3b885d`](https://github.com/google/fonts/tree/f3b885d5590e307e02542f1a724cec55d567fdaa/ofl/lato) | `d636e4683231f931eda222d588e944d082bfd3bdba02f928bee461c0f185b251` | `74ba064d03f1f1c4a952da936c3eb71866c34404916734de3cae73b34357e59e` |
 | Noto Sans Symbols 2 2.008 | [`ofl/notosanssymbols2` en `7b6724a`](https://github.com/google/fonts/tree/7b6724ac7ececc713e9ba93af309f7520c9a80a3/ofl/notosanssymbols2) | `7d5fb73b7ca67a6798101741f5d280a3d016a56a197afcd4199dbb57b4b82a21` | `b118dd41337806a5d4797052c77caf3bd096aed783e5eb21b4d11154351e1ac0` |
 
-Las fuentes y licencias se guardan en `target/spikes/s0-5-fuentes-origen/` con los nombres `Lato-Regular.ttf`, `Lato-OFL.txt`, `NotoSansSymbols2-Regular.ttf` y `NotoSansSymbols2-OFL.txt`, y `comprobar.sh` registra su SHA-256. La escena, `krilla` y el verificador comprueban el SHA-256 de las fuentes antes de usarlas. Los tres programas rechazan directorios de trabajo fuera del `target/` del repositorio.
+Las fuentes y licencias se guardan en `target/spikes/s0-5-fuentes-origen/` con los nombres `Lato-Regular.ttf`, `Lato-OFL.txt`, `NotoSansSymbols2-Regular.ttf` y `NotoSansSymbols2-OFL.txt`. `comprobar.sh` exige los cuatro archivos y valida sus SHA-256 antes de ejecutar el ensayo. La escena, `krilla` y el verificador comprueban también el SHA-256 de las fuentes antes de usarlas. Los tres programas rechazan directorios de trabajo fuera del `target/` del repositorio.
 
 **Ajuste y desborde.** El texto del globo cabe a 30 px, el máximo. Para recorrer la búsqueda descendente, el ensayo busca el prefijo más largo de una frase de prueba que aún cabe y comprueba que todos los prefijos más largos desbordan:
 
@@ -344,6 +344,8 @@ Los tres lockfiles de los ensayos actualizaron `serde_json` de 1.0.154 a 1.0.157
 `cargo-deny` 0.22.2 aprobó los avisos del ensayo `krilla`. En `escena` y `verificacion` señaló RUSTSEC-2026-0192 porque `ttf-parser` 0.25.1 dejó de mantenerse y no tiene una actualización corregida. El primer ensayo lo usa directamente y mediante `cosmic-text`; el verificador lo usa como dependencia directa. Ambas aplicaciones permanecen aisladas en `experiments/`. Antes de trasladar esas dependencias a producción se debe evaluar su sustitución y volver a auditar el árbol efectivo.
 
 Se descargó el wheel oficial de Pillow 13.0.0 para CPython 3.13 y Windows x64 y se instaló en un entorno aislado con `--require-hashes`. La segmentación se repitió en ese entorno y `metrics.json` coincidió con la corrida anterior, con SHA-256 `BF7348F480B8BE218A8EB6796AAB199BBBF5287D6E9086F0A93F83A8C7B0E505`.
+
+La repetición `fuentes-verificadas-20261208` aprobó nuevamente todos los controles después de exigir los hashes de las dos fuentes y sus dos avisos OFL. QA verificó sobre copias que la comprobación rechaza la ausencia o alteración de cada uno de los cuatro archivos.
 
 ### Pendiente
 

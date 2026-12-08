@@ -37,7 +37,16 @@ cargo -V
 command -v pdftotext
 pdftotext -v
 sha256sum experiments/s0-5-escena-pdf/comprobar.sh experiments/s0-5-escena-pdf/licencias.py experiments/s0-5-escena-pdf/*/Cargo.lock experiments/s0-5-escena-pdf/*/Cargo.toml experiments/s0-5-escena-pdf/*/src/main.rs experiments/s0-5-segmentation/segmentation.py experiments/s0-5-segmentation/requirements.txt
-sha256sum target/spikes/s0-5-fuentes-origen/*
+if ! sha256sum -c <<'EOF'
+d636e4683231f931eda222d588e944d082bfd3bdba02f928bee461c0f185b251  target/spikes/s0-5-fuentes-origen/Lato-Regular.ttf
+74ba064d03f1f1c4a952da936c3eb71866c34404916734de3cae73b34357e59e  target/spikes/s0-5-fuentes-origen/Lato-OFL.txt
+7d5fb73b7ca67a6798101741f5d280a3d016a56a197afcd4199dbb57b4b82a21  target/spikes/s0-5-fuentes-origen/NotoSansSymbols2-Regular.ttf
+b118dd41337806a5d4797052c77caf3bd096aed783e5eb21b4d11154351e1ac0  target/spikes/s0-5-fuentes-origen/NotoSansSymbols2-OFL.txt
+EOF
+then
+  echo "FALLO: fuente o licencia ausente o alterada" >&2
+  exit 1
+fi
 for c in escena krilla verificacion; do
   m=experiments/s0-5-escena-pdf/$c/Cargo.toml
   cargo fmt --manifest-path $m -- --check && echo "fmt $c: ok" || fail "fmt $c"
@@ -70,7 +79,7 @@ SPECS=(printpdf==subsetting krilla krilla-per-glyph
 for run in a b; do
   W="$OUT/corrida-$run"
   mkdir -p "$W/fonts"
-  cp target/spikes/s0-5-fuentes-origen/*.ttf target/spikes/s0-5-fuentes-origen/*.txt "$W/fonts/" || fail "fuentes $run"
+  cp target/spikes/s0-5-fuentes-origen/Lato-Regular.ttf target/spikes/s0-5-fuentes-origen/Lato-OFL.txt target/spikes/s0-5-fuentes-origen/NotoSansSymbols2-Regular.ttf target/spikes/s0-5-fuentes-origen/NotoSansSymbols2-OFL.txt "$W/fonts/" || fail "fuentes $run"
   "$B/musubi-s0-5-typeset.exe" "$W" || fail "escena $run"
   "$B/musubi-s0-5-krilla.exe" "$W" || fail "krilla $run"
   for v in "${VARIANTS[@]}"; do
