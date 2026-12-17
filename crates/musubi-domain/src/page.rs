@@ -200,20 +200,49 @@ pub struct Panel {
     reading_order: u32,
 }
 
+/// Todos los campos de una viñeta, para persistirla y reconstruirla.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PanelParts {
+    pub id: PanelId,
+    pub page_id: PageId,
+    pub geometry: Tracked<RegionGeometry>,
+    /// Ordinal derivado en la página; no es identidad.
+    pub reading_order: u32,
+}
+
 impl Panel {
-    /// Viñeta detectada, creada por el editor o reconstruida desde
-    /// persistencia, según el origen de `geometry`.
+    /// Viñeta detectada o creada por el editor, según el origen de
+    /// `geometry`.
     pub fn new(
         id: PanelId,
         page_id: PageId,
         geometry: Tracked<RegionGeometry>,
         reading_order: u32,
     ) -> Self {
-        Self {
+        Self::from_persisted(PanelParts {
             id,
             page_id,
             geometry,
             reading_order,
+        })
+    }
+
+    /// Reconstrucción desde persistencia.
+    pub fn from_persisted(parts: PanelParts) -> Self {
+        Self {
+            id: parts.id,
+            page_id: parts.page_id,
+            geometry: parts.geometry,
+            reading_order: parts.reading_order,
+        }
+    }
+
+    pub fn into_parts(self) -> PanelParts {
+        PanelParts {
+            id: self.id,
+            page_id: self.page_id,
+            geometry: self.geometry,
+            reading_order: self.reading_order,
         }
     }
 
@@ -403,4 +432,31 @@ fn check_sequence<Id: Copy + Ord>(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geometry::Rect;
+    use crate::id::SequentialIdGenerator;
+    use crate::tracked::{AutomaticProvenance, Proposal};
+
+    #[test]
+    fn panel_parts_round_trip_without_losing_provenance() {
+        let mut ids = SequentialIdGenerator::new(3);
+        let mut panel = Panel::new(
+            PanelId::generate(&mut ids),
+            PageId::generate(&mut ids),
+            Tracked::from_proposal(Proposal::new(
+                RegionGeometry::from_bbox(Rect::new(0.0, 0.0, 10.0, 10.0).unwrap()),
+                AutomaticProvenance::Heuristic,
+            )),
+            2,
+        );
+        panel.geometry_mut().confirm_by_human(None);
+        let rebuilt = Panel::from_persisted(panel.clone().into_parts());
+        assert_eq!(rebuilt, panel);
+        assert!(rebuilt.geometry().is_protected());
+        assert_eq!(rebuilt.reading_order(), 2);
+    }
 }

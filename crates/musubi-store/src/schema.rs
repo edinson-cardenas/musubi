@@ -1,0 +1,626 @@
+//! Esquemas versionados y apertura de conexiones (§6.2).
+//!
+//! Un `.musubi` puede venir de otra persona o estar dañado, así que cada
+//! apertura trata la base como entrada no confiable:
+//!
+//! 1. La ruta y sus `-wal`/`-shm` deben ser archivos regulares, y SQLite la
+//!    abre con `SQLITE_OPEN_NOFOLLOW`.
+//! 2. Antes de leer nada: `trusted_schema=OFF`, `SQLITE_DBCONFIG_DEFENSIVE`
+//!    y `cell_size_check=ON`.
+//! 3. Se comprueba el tipo de base (`application_id`) y que su versión
+//!    (`user_version`) no es posterior a la que conoce este binario.
+//! 4. `quick_check` y comparación de tablas, índices y disparadores con los
+//!    que producen las migraciones hasta la versión declarada.
+//! 5. `foreign_keys=ON` y `journal_mode=WAL` comprobados, `synchronous=FULL`
+//!    y un tiempo de espera ante bloqueos.
+//! 6. Migración a la última versión y nueva comparación del esquema.
+//!
+//! Las migraciones son de solo avance: una versión nueva añade una entrada al
+//! final de la lista y nunca modifica las anteriores.
+
+use std::path::Path;
+use std::time::Duration;
+
+use rusqlite::config::DbConfig;
+use rusqlite::{Connection, OpenFlags};
+use rusqlite_migration::{M, Migrations};
+
+use crate::error::{DatabaseKind, StoreError};
+use crate::paths::regular_file_or_missing;
+
+/// Espera ante una base bloqueada por otra conexión.
+pub(crate) const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+const PROJECT_APPLICATION_ID: i32 = 0x4D53_4250; // «MSBP»
+const SERIES_APPLICATION_ID: i32 = 0x4D53_4253; // «MSBS»
+
+/// Esquema inicial de `project.sqlite`.
+///
+/// * Las entidades guardan su estado completo como JSON canónico en `data`.
+///   Las columnas restantes son proyecciones de ese JSON para las claves
+///   foráneas y las comprobaciones; al leer se verifica que coinciden.
+/// * Las claves foráneas compuestas `(id, page_id)` impiden vincular una
+///   viñeta, una región, una secuencia o un recurso de otra página.
+/// * `assets` registra los recursos publicados cuya referencia se confirmó.
+///   Es de solo inserción: una fila confirmada nunca se borra, de modo que la
+///   limpieza de huérfanos no puede retirar nada que use el estado vigente,
+///   el historial o una revisión.
+/// * `revisions` y `project_events` son de solo inserción.
+const PROJECT_V1: &str = r#"
+PRAGMA application_id = 1297302096;
+
+CREATE TABLE revisions (
+    revision INTEGER PRIMARY KEY CHECK (revision >= 1),
+    parent INTEGER REFERENCES revisions(revision),
+    command TEXT NOT NULL CHECK (length(command) BETWEEN 1 AND 64),
+    created_at_ms INTEGER NOT NULL CHECK (created_at_ms >= 0),
+    CHECK ((revision = 1 AND parent IS NULL) OR parent = revision - 1)
+) STRICT;
+
+CREATE TABLE chapter (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    id TEXT NOT NULL UNIQUE CHECK (length(id) = 26),
+    series_id TEXT NOT NULL CHECK (length(series_id) = 26),
+    data TEXT NOT NULL CHECK (json_valid(data)),
+    revision INTEGER NOT NULL REFERENCES revisions(revision),
+    series_version INTEGER NOT NULL CHECK (series_version >= 1),
+    series_snapshot TEXT NOT NULL CHECK (json_valid(series_snapshot)),
+    series_fingerprint BLOB NOT NULL CHECK (length(series_fingerprint) = 32)
+) STRICT;
+
+CREATE TABLE assets (
+    page_id TEXT NOT NULL CHECK (length(page_id) = 26),
+    fingerprint BLOB NOT NULL CHECK (length(fingerprint) = 32),
+    byte_len INTEGER NOT NULL CHECK (byte_len >= 0),
+    revision INTEGER NOT NULL REFERENCES revisions(revision),
+    PRIMARY KEY (page_id, fingerprint)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE pages (
+    id TEXT PRIMARY KEY NOT NULL CHECK (length(id) = 26),
+    chapter_id TEXT NOT NULL REFERENCES chapter(id),
+    number INTEGER NOT NULL UNIQUE CHECK (number >= 1),
+    source_page TEXT NOT NULL CHECK (source_page = id),
+    source_fp BLOB NOT NULL,
+    data TEXT NOT NULL CHECK (json_valid(data)),
+    FOREIGN KEY (source_page, source_fp) REFERENCES assets(page_id, fingerprint)
+) STRICT;
+
+CREATE TABLE panels (
+    id TEXT PRIMARY KEY NOT NULL CHECK (length(id) = 26),
+    page_id TEXT NOT NULL REFERENCES pages(id),
+    position INTEGER NOT NULL,
+    data TEXT NOT NULL CHECK (json_valid(data)),
+    UNIQUE (id, page_id),
+    UNIQUE (page_id, position)
+) STRICT;
+
+CREATE TABLE regions (
+    id TEXT PRIMARY KEY NOT NULL CHECK (length(id) = 26),
+    page_id TEXT NOT NULL REFERENCES pages(id),
+    position INTEGER NOT NULL,
+    panel_id TEXT,
+    text_mask_page TEXT CHECK (text_mask_page IS NULL OR text_mask_page = page_id),
+    text_mask_fp BLOB,
+    bubble_mask_page TEXT CHECK (bubble_mask_page IS NULL OR bubble_mask_page = page_id),
+    bubble_mask_fp BLOB,
+    data TEXT NOT NULL CHECK (json_valid(data)),
+    UNIQUE (id, page_id),
+    UNIQUE (page_id, position),
+    CHECK ((text_mask_page IS NULL) = (text_mask_fp IS NULL)),
+    CHECK ((bubble_mask_page IS NULL) = (bubble_mask_fp IS NULL)),
+    FOREIGN KEY (panel_id, page_id) REFERENCES panels(id, page_id),
+    FOREIGN KEY (text_mask_page, text_mask_fp) REFERENCES assets(page_id, fingerprint),
+    FOREIGN KEY (bubble_mask_page, bubble_mask_fp) REFERENCES assets(page_id, fingerprint)
+) STRICT;
+CREATE INDEX regions_panel ON regions(panel_id, page_id);
+
+CREATE TABLE page_region_sequence (
+    page_id TEXT NOT NULL REFERENCES pages(id),
+    position INTEGER NOT NULL CHECK (position >= 0),
+    region_id TEXT NOT NULL,
+    PRIMARY KEY (page_id, position),
+    UNIQUE (page_id, region_id),
+    FOREIGN KEY (region_id, page_id) REFERENCES regions(id, page_id)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX page_region_sequence_region ON page_region_sequence(region_id, page_id);
+
+CREATE TABLE page_panel_sequence (
+    page_id TEXT NOT NULL REFERENCES pages(id),
+    position INTEGER NOT NULL CHECK (position >= 0),
+    panel_id TEXT NOT NULL,
+    PRIMARY KEY (page_id, position),
+    UNIQUE (page_id, panel_id),
+    FOREIGN KEY (panel_id, page_id) REFERENCES panels(id, page_id)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX page_panel_sequence_panel ON page_panel_sequence(panel_id, page_id);
+
+CREATE TABLE notes (
+    id TEXT PRIMARY KEY NOT NULL CHECK (length(id) = 26),
+    chapter_id TEXT NOT NULL REFERENCES chapter(id),
+    position INTEGER NOT NULL UNIQUE,
+    origin_region_id TEXT NOT NULL REFERENCES regions(id),
+    anchor_region_id TEXT NOT NULL REFERENCES regions(id),
+    data TEXT NOT NULL CHECK (json_valid(data))
+) STRICT;
+CREATE INDEX notes_origin ON notes(origin_region_id);
+CREATE INDEX notes_anchor ON notes(anchor_region_id);
+
+CREATE TABLE patches (
+    id TEXT PRIMARY KEY NOT NULL CHECK (length(id) = 26),
+    page_id TEXT NOT NULL REFERENCES pages(id),
+    apply_order INTEGER NOT NULL UNIQUE,
+    mask_page TEXT NOT NULL CHECK (mask_page = page_id),
+    mask_fp BLOB NOT NULL,
+    paint_page TEXT CHECK (paint_page IS NULL OR paint_page = page_id),
+    paint_fp BLOB,
+    data TEXT NOT NULL CHECK (json_valid(data)),
+    CHECK ((paint_page IS NULL) = (paint_fp IS NULL)),
+    FOREIGN KEY (mask_page, mask_fp) REFERENCES assets(page_id, fingerprint),
+    FOREIGN KEY (paint_page, paint_fp) REFERENCES assets(page_id, fingerprint)
+) STRICT;
+CREATE INDEX patches_page ON patches(page_id);
+
+CREATE TABLE work_units (
+    stage TEXT NOT NULL CHECK (stage IN (
+        'ingest', 'detect', 'bubble_seg', 'panels_order', 'classify', 'ocr', 'bible',
+        'effective_classification', 'clean', 'budget', 'translate', 'resolve_notes',
+        'sfx_anchor', 'typeset', 'export')),
+    scope TEXT NOT NULL,
+    status TEXT NOT NULL
+        CHECK (status IN ('pending', 'current', 'stale', 'failed', 'skipped', 'uncertain')),
+    input_key BLOB CHECK (input_key IS NULL OR length(input_key) = 32),
+    revision INTEGER NOT NULL REFERENCES revisions(revision),
+    PRIMARY KEY (stage, scope)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE work_unit_outputs (
+    stage TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    position INTEGER NOT NULL CHECK (position >= 0),
+    page_id TEXT NOT NULL,
+    fingerprint BLOB NOT NULL,
+    role TEXT NOT NULL CHECK (role IN (
+        'source_image', 'clean_art', 'text_mask', 'bubble_mask', 'patch_mask', 'patch_paint')),
+    PRIMARY KEY (stage, scope, position),
+    FOREIGN KEY (stage, scope) REFERENCES work_units(stage, scope) ON DELETE CASCADE,
+    FOREIGN KEY (page_id, fingerprint) REFERENCES assets(page_id, fingerprint)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE project_events (
+    id INTEGER PRIMARY KEY,
+    revision INTEGER NOT NULL REFERENCES revisions(revision),
+    seq INTEGER NOT NULL CHECK (seq >= 0),
+    entity TEXT NOT NULL
+        CHECK (entity IN ('chapter', 'series', 'page', 'panel', 'region', 'note', 'patch')),
+    entity_id TEXT NOT NULL,
+    before TEXT CHECK (before IS NULL OR json_valid(before)),
+    after TEXT CHECK (after IS NULL OR json_valid(after)),
+    CHECK (before IS NOT NULL OR after IS NOT NULL),
+    UNIQUE (revision, seq)
+) STRICT;
+CREATE INDEX project_events_entity ON project_events(entity, entity_id);
+
+CREATE TABLE event_assets (
+    event_id INTEGER NOT NULL REFERENCES project_events(id),
+    page_id TEXT NOT NULL,
+    fingerprint BLOB NOT NULL,
+    PRIMARY KEY (event_id, page_id, fingerprint),
+    FOREIGN KEY (page_id, fingerprint) REFERENCES assets(page_id, fingerprint)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX event_assets_asset ON event_assets(page_id, fingerprint);
+
+CREATE TRIGGER revisions_immutable_update BEFORE UPDATE ON revisions
+BEGIN SELECT RAISE(ABORT, 'immutable'); END;
+CREATE TRIGGER revisions_immutable_delete BEFORE DELETE ON revisions
+BEGIN SELECT RAISE(ABORT, 'immutable'); END;
+CREATE TRIGGER project_events_immutable_update BEFORE UPDATE ON project_events
+BEGIN SELECT RAISE(ABORT, 'immutable'); END;
+CREATE TRIGGER project_events_immutable_delete BEFORE DELETE ON project_events
+BEGIN SELECT RAISE(ABORT, 'immutable'); END;
+CREATE TRIGGER event_assets_immutable_update BEFORE UPDATE ON event_assets
+BEGIN SELECT RAISE(ABORT, 'immutable'); END;
+CREATE TRIGGER event_assets_immutable_delete BEFORE DELETE ON event_assets
+BEGIN SELECT RAISE(ABORT, 'immutable'); END;
+CREATE TRIGGER assets_immutable_update BEFORE UPDATE ON assets
+BEGIN SELECT RAISE(ABORT, 'immutable'); END;
+CREATE TRIGGER assets_immutable_delete BEFORE DELETE ON assets
+BEGIN SELECT RAISE(ABORT, 'immutable'); END;
+CREATE TRIGGER chapter_identity BEFORE UPDATE OF id, series_id ON chapter
+WHEN NEW.id IS NOT OLD.id OR NEW.series_id IS NOT OLD.series_id
+BEGIN SELECT RAISE(ABORT, 'immutable'); END;
+"#;
+
+/// Esquema inicial de `series.sqlite`. Cada versión confirmada de la serie
+/// guarda su instantánea completa, que los capítulos copian al adoptarla.
+const SERIES_V1: &str = r#"
+PRAGMA application_id = 1297302099;
+
+CREATE TABLE series (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    id TEXT NOT NULL UNIQUE CHECK (length(id) = 26),
+    data TEXT NOT NULL CHECK (json_valid(data)),
+    version INTEGER NOT NULL CHECK (version >= 1)
+) STRICT;
+
+CREATE TABLE glossary (
+    position INTEGER PRIMARY KEY CHECK (position >= 0),
+    source TEXT NOT NULL UNIQUE,
+    target TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE characters (
+    id TEXT PRIMARY KEY NOT NULL CHECK (length(id) = 26),
+    position INTEGER NOT NULL UNIQUE CHECK (position >= 0),
+    name TEXT NOT NULL,
+    gender TEXT NOT NULL CHECK (gender IN ('f', 'm', 'otro', 'desconocido'))
+) STRICT;
+
+CREATE TABLE series_versions (
+    version INTEGER PRIMARY KEY CHECK (version >= 1),
+    parent INTEGER REFERENCES series_versions(version),
+    command TEXT NOT NULL CHECK (length(command) BETWEEN 1 AND 64),
+    created_at_ms INTEGER NOT NULL CHECK (created_at_ms >= 0),
+    snapshot TEXT NOT NULL CHECK (json_valid(snapshot)),
+    fingerprint BLOB NOT NULL CHECK (length(fingerprint) = 32),
+    CHECK ((version = 1 AND parent IS NULL) OR parent = version - 1)
+) STRICT;
+
+CREATE TRIGGER series_versions_immutable_update BEFORE UPDATE ON series_versions
+BEGIN SELECT RAISE(ABORT, 'immutable'); END;
+CREATE TRIGGER series_versions_immutable_delete BEFORE DELETE ON series_versions
+BEGIN SELECT RAISE(ABORT, 'immutable'); END;
+CREATE TRIGGER series_identity BEFORE UPDATE OF id ON series
+WHEN NEW.id IS NOT OLD.id
+BEGIN SELECT RAISE(ABORT, 'immutable'); END;
+"#;
+
+const PROJECT_MIGRATIONS: &[M<'static>] = &[M::up(PROJECT_V1)];
+const SERIES_MIGRATIONS: &[M<'static>] = &[M::up(SERIES_V1)];
+
+impl DatabaseKind {
+    const fn application_id(self) -> i32 {
+        match self {
+            Self::Project => PROJECT_APPLICATION_ID,
+            Self::Series => SERIES_APPLICATION_ID,
+        }
+    }
+
+    const fn migrations(self) -> &'static [M<'static>] {
+        match self {
+            Self::Project => PROJECT_MIGRATIONS,
+            Self::Series => SERIES_MIGRATIONS,
+        }
+    }
+
+    /// Última versión de esquema que conoce este binario.
+    pub const fn schema_version(self) -> i64 {
+        self.migrations().len() as i64
+    }
+}
+
+/// Si la apertura puede crear el archivo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OpenMode {
+    Create,
+    Existing,
+}
+
+/// Abre y migra una base, con los ajustes de §6.2 en la conexión.
+pub(crate) fn open(
+    path: &Path,
+    kind: DatabaseKind,
+    mode: OpenMode,
+) -> Result<Connection, StoreError> {
+    let exists = regular_file_or_missing(path)?;
+    match (mode, exists) {
+        (OpenMode::Create, true) => return Err(StoreError::AlreadyExists),
+        (OpenMode::Existing, false) => return Err(StoreError::NotFound { entity: "la base" }),
+        _ => {}
+    }
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut companion = path.as_os_str().to_owned();
+        companion.push(suffix);
+        regular_file_or_missing(Path::new(&companion))?;
+    }
+    let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX
+        | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+    if mode == OpenMode::Create {
+        flags |= OpenFlags::SQLITE_OPEN_CREATE;
+    }
+    let mut connection = Connection::open_with_flags(path, flags).map_err(|error| {
+        match StoreError::from(error) {
+            StoreError::Database { code } if code & 0xff == rusqlite::ffi::SQLITE_CANTOPEN => {
+                StoreError::NotFound { entity: "la base" }
+            }
+            other => other,
+        }
+    })?;
+    harden(&connection)?;
+    connection.busy_timeout(BUSY_TIMEOUT)?;
+    let version = check_identity(&connection, kind)?;
+    if version > 0 {
+        check_integrity(&connection)?;
+        check_schema(&connection, kind, version)?;
+    }
+    configure(&connection)?;
+    Migrations::from_slice(kind.migrations()).to_latest(&mut connection)?;
+    let application_id: i32 =
+        connection.pragma_query_value(None, "application_id", |row| row.get(0))?;
+    if application_id != kind.application_id() {
+        return Err(StoreError::WrongDatabase { expected: kind });
+    }
+    check_schema(&connection, kind, kind.schema_version())?;
+    Ok(connection)
+}
+
+/// Protecciones frente a un esquema o unas páginas manipulados. Se aplican
+/// antes de la primera lectura.
+fn harden(connection: &Connection) -> Result<(), StoreError> {
+    connection.pragma_update(None, "trusted_schema", false)?;
+    connection.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
+    connection.pragma_update(None, "cell_size_check", true)?;
+    Ok(())
+}
+
+fn not_a_database(kind: DatabaseKind) -> impl Fn(rusqlite::Error) -> StoreError {
+    move |error| match StoreError::from(error) {
+        StoreError::Database { code } if code & 0xff == rusqlite::ffi::SQLITE_NOTADB => {
+            StoreError::WrongDatabase { expected: kind }
+        }
+        other => other,
+    }
+}
+
+/// Comprueba la identidad y la versión antes de modificar el archivo y
+/// devuelve la versión declarada.
+fn check_identity(connection: &Connection, kind: DatabaseKind) -> Result<i64, StoreError> {
+    let version: i64 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(not_a_database(kind))?;
+    let application_id: i32 = connection
+        .pragma_query_value(None, "application_id", |row| row.get(0))
+        .map_err(not_a_database(kind))?;
+    if version == 0 {
+        // Una base sin versión solo se inicializa si está vacía.
+        let objects: i64 = connection
+            .query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))
+            .map_err(not_a_database(kind))?;
+        if objects > 0 || (application_id != 0 && application_id != kind.application_id()) {
+            return Err(StoreError::WrongDatabase { expected: kind });
+        }
+        return Ok(0);
+    }
+    if application_id != kind.application_id() {
+        return Err(StoreError::WrongDatabase { expected: kind });
+    }
+    if version > kind.schema_version() || version < 0 {
+        return Err(StoreError::SchemaTooNew {
+            found: version,
+            supported: kind.schema_version(),
+        });
+    }
+    Ok(version)
+}
+
+/// `PRAGMA quick_check`: estructura de páginas, índices y restricciones.
+pub(crate) fn check_integrity(connection: &Connection) -> Result<(), StoreError> {
+    let mut statement = connection.prepare("PRAGMA quick_check")?;
+    let results = statement
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    if results == ["ok"] {
+        Ok(())
+    } else {
+        Err(StoreError::IntegrityCheckFailed)
+    }
+}
+
+/// `PRAGMA foreign_key_check`: ningún vínculo apunta a una fila ausente.
+pub(crate) fn check_foreign_keys(connection: &Connection) -> Result<(), StoreError> {
+    let mut statement = connection.prepare("PRAGMA foreign_key_check")?;
+    let mut rows = statement.query([])?;
+    if rows.next()?.is_some() {
+        Err(StoreError::IntegrityCheckFailed)
+    } else {
+        Ok(())
+    }
+}
+
+/// Fila de `sqlite_schema`: tipo, nombre, tabla y SQL de creación.
+type SchemaRow = (String, String, String, Option<String>);
+
+fn schema_rows(connection: &Connection) -> Result<Vec<SchemaRow>, StoreError> {
+    // Solo se excluyen las tablas de estadísticas que crea `ANALYZE`, que no
+    // alteran el comportamiento. Cualquier otro objeto con un nombre
+    // reservado, por ejemplo un disparador insertado con `writable_schema`,
+    // se compara como el resto.
+    let mut statement = connection.prepare(
+        "SELECT type, name, tbl_name, sql FROM sqlite_schema
+         WHERE NOT (type = 'table' AND name IN ('sqlite_stat1', 'sqlite_stat4'))
+         ORDER BY type, name",
+    )?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// Compara tablas, índices y disparadores con los que crean las
+/// migraciones hasta `version` en una base en memoria.
+fn check_schema(
+    connection: &Connection,
+    kind: DatabaseKind,
+    version: i64,
+) -> Result<(), StoreError> {
+    let target = usize::try_from(version).map_err(|_| StoreError::Migration)?;
+    let mut reference = Connection::open_in_memory()?;
+    Migrations::from_slice(kind.migrations()).to_version(&mut reference, target)?;
+    if schema_rows(connection)? == schema_rows(&reference)? {
+        Ok(())
+    } else {
+        Err(StoreError::SchemaMismatch { expected: kind })
+    }
+}
+
+fn configure(connection: &Connection) -> Result<(), StoreError> {
+    connection.pragma_update(None, "foreign_keys", true)?;
+    let foreign_keys: bool =
+        connection.pragma_query_value(None, "foreign_keys", |row| row.get(0))?;
+    if !foreign_keys {
+        return Err(StoreError::ForeignKeysUnavailable);
+    }
+    let mode: String =
+        connection.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;
+    if !mode.eq_ignore_ascii_case("wal") {
+        return Err(StoreError::WalUnavailable);
+    }
+    connection.pragma_update(None, "synchronous", "FULL")?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn application_ids_match_the_migration_pragmas() {
+        assert!(PROJECT_V1.contains(&format!("application_id = {PROJECT_APPLICATION_ID};")));
+        assert!(SERIES_V1.contains(&format!("application_id = {SERIES_APPLICATION_ID};")));
+    }
+
+    #[test]
+    fn migrations_are_valid() {
+        Migrations::from_slice(PROJECT_MIGRATIONS)
+            .validate()
+            .unwrap();
+        Migrations::from_slice(SERIES_MIGRATIONS)
+            .validate()
+            .unwrap();
+    }
+
+    #[test]
+    fn each_connection_enables_foreign_keys_and_wal() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("project.sqlite");
+        drop(open(&path, DatabaseKind::Project, OpenMode::Create).unwrap());
+        let connection = open(&path, DatabaseKind::Project, OpenMode::Existing).unwrap();
+        let foreign_keys: bool = connection
+            .pragma_query_value(None, "foreign_keys", |row| row.get(0))
+            .unwrap();
+        let mode: String = connection
+            .pragma_query_value(None, "journal_mode", |row| row.get(0))
+            .unwrap();
+        let synchronous: i64 = connection
+            .pragma_query_value(None, "synchronous", |row| row.get(0))
+            .unwrap();
+        let trusted: bool = connection
+            .pragma_query_value(None, "trusted_schema", |row| row.get(0))
+            .unwrap();
+        let cell_size_check: bool = connection
+            .pragma_query_value(None, "cell_size_check", |row| row.get(0))
+            .unwrap();
+        assert!(foreign_keys);
+        assert_eq!(mode, "wal");
+        assert_eq!(synchronous, 2);
+        assert!(!trusted);
+        assert!(cell_size_check);
+        assert!(
+            connection
+                .db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE)
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn a_tampered_schema_is_rejected_on_open() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("project.sqlite");
+        drop(open(&path, DatabaseKind::Project, OpenMode::Create).unwrap());
+        let original: String = {
+            let raw = Connection::open(&path).unwrap();
+            let sql = raw
+                .query_row(
+                    "SELECT sql FROM sqlite_schema WHERE name = 'assets_immutable_delete'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            raw.execute_batch("DROP TRIGGER assets_immutable_delete;")
+                .unwrap();
+            sql
+        };
+        assert_eq!(
+            open(&path, DatabaseKind::Project, OpenMode::Existing).err(),
+            Some(StoreError::SchemaMismatch {
+                expected: DatabaseKind::Project
+            })
+        );
+        {
+            let raw = Connection::open(&path).unwrap();
+            raw.execute_batch(
+                "CREATE TRIGGER assets_immutable_delete BEFORE DELETE ON assets
+                 BEGIN SELECT RAISE(ABORT, 'immutable'); END;
+                 CREATE VIEW extra AS SELECT 1;",
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            open(&path, DatabaseKind::Project, OpenMode::Existing).err(),
+            Some(StoreError::SchemaMismatch {
+                expected: DatabaseKind::Project
+            })
+        );
+        {
+            // Restaurada byte a byte, la base vuelve a abrir; las tablas de
+            // estadísticas de `ANALYZE` no la alteran.
+            let raw = Connection::open(&path).unwrap();
+            raw.execute_batch("DROP VIEW extra; DROP TRIGGER assets_immutable_delete;")
+                .unwrap();
+            raw.execute_batch(&original).unwrap();
+            raw.execute_batch("ANALYZE;").unwrap();
+        }
+        drop(open(&path, DatabaseKind::Project, OpenMode::Existing).unwrap());
+        {
+            // Un disparador con nombre reservado insertado a mano.
+            let raw = Connection::open(&path).unwrap();
+            raw.execute_batch(
+                "PRAGMA writable_schema = ON;
+                 INSERT INTO sqlite_schema(type, name, tbl_name, rootpage, sql)
+                 VALUES ('trigger', 'sqlite_stat9', 'assets', 0,
+                         'CREATE TRIGGER sqlite_stat9 BEFORE INSERT ON assets
+                          BEGIN SELECT 1; END');
+                 PRAGMA writable_schema = OFF;",
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            open(&path, DatabaseKind::Project, OpenMode::Existing).err(),
+            Some(StoreError::SchemaMismatch {
+                expected: DatabaseKind::Project
+            })
+        );
+    }
+
+    #[test]
+    fn creating_over_an_existing_file_or_opening_a_missing_one_fails() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("series.sqlite");
+        assert_eq!(
+            open(&path, DatabaseKind::Series, OpenMode::Existing).err(),
+            Some(StoreError::NotFound { entity: "la base" })
+        );
+        drop(open(&path, DatabaseKind::Series, OpenMode::Create).unwrap());
+        assert_eq!(
+            open(&path, DatabaseKind::Series, OpenMode::Create).err(),
+            Some(StoreError::AlreadyExists)
+        );
+        assert_eq!(
+            open(directory.path(), DatabaseKind::Series, OpenMode::Existing).err(),
+            Some(StoreError::UnsafePath)
+        );
+    }
+}

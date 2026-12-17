@@ -1,0 +1,23 @@
+[package]
+name = "musubi-store"
+description = "Bases SQLite y recursos inmutables de los proyectos y series de Musubi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+getrandom.workspace = true
+musubi-domain.workspace = true
+rusqlite.workspace = true
+rusqlite_migration.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+# Las pruebas construyen capítulos con IDs deterministas. `tempfile` y
+# `rusqlite` ya son dependencias normales y las pruebas las usan también.
+musubi-domain = { workspace = true, features = ["test-util"] }
+proptest.workspace = true

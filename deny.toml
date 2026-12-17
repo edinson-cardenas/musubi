@@ -45,3 +45,9 @@ allow = ["Unicode-3.0"]
 name = "libloading"
 version = "=0.9.1"
 allow = ["ISC"]
+
+# Tabla hash utilizada por las dependencias de SQLite.
+[[licenses.exceptions]]
+name = "foldhash"
+version = "=0.2.0"
+allow = ["Zlib"]

@@ -4,6 +4,7 @@ members = [
     "crates/musubi-domain",
     "crates/musubi-ingest",
     "crates/musubi-pipeline",
+    "crates/musubi-store",
     "crates/musubi-typeset",
     "crates/musubi-vision",
 ]
@@ -18,15 +19,19 @@ license = "MIT OR Apache-2.0"
 [workspace.dependencies]
 anyhow = "1.0"
 clap = "4"
+getrandom = "0.4"
 lopdf = { version = "0.47", default-features = false }
 libloading = "0.9"
 musubi-ingest = { path = "crates/musubi-ingest" }
+musubi-domain = { path = "crates/musubi-domain" }
 musubi-pipeline = { path = "crates/musubi-pipeline" }
 musubi-typeset = { path = "crates/musubi-typeset" }
 natord = "1.0.9"
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["api-31", "alternative-backend", "std"] }
 png = "0.18"
 proptest = { version = "1.12", default-features = false, features = ["std"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+rusqlite_migration = "2.9"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
