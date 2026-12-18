@@ -405,6 +405,126 @@ proptest! {
         let content = &chapter.pages[0];
         check_required("panel.geometry", panel_before.geometry(), content.panels[0].geometry(), &geometry(30.0 + f32::from(last)))?;
         check_optional("page.note_band", page_before.note_band(), content.page.note_band(), &NoteBandPosition::Bottom)?;
+        // Las operaciones automáticas preservan el estado protegido de cada entidad.
+        prop_assert!(region_before.preserves_human_decisions(region));
+        prop_assert!(note_before.preserves_human_decisions(&note));
+        prop_assert!(panel_before.preserves_human_decisions(&content.panels[0]));
+        prop_assert!(page_before.preserves_human_decisions(&content.page));
+    }
+
+    /// Las operaciones del pipeline (`propose`, `retract_proposal`) nunca
+    /// alteran el estado protegido desde ningún estado previo.
+    #[test]
+    fn automatic_operations_preserve_the_protected_decision(
+        setup in prop::collection::vec(action(), 0..30),
+        value: u8,
+        provenance in provenance(),
+    ) {
+        let mut field = OptionalField::unset();
+        for action in setup {
+            match action {
+                Action::Propose(v, p) => {
+                    let _ = field.propose(Proposal::new(v, p));
+                }
+                Action::SetByHuman(v) => field.set_by_human(v, Some(INPUTS)),
+                Action::ClearByHuman => field.clear_by_human(Some(INPUTS)),
+                Action::Reenable => {
+                    let _ = field.reenable_proposals();
+                }
+                Action::Confirm => {
+                    let _ = field.confirm_by_human(Some(INPUTS));
+                }
+            }
+        }
+        let before = field.clone();
+        let _ = field.propose(Proposal::new(value, provenance));
+        prop_assert!(before.preserves_human_decision(&field));
+        let before = field.clone();
+        let _ = field.retract_proposal();
+        prop_assert!(before.preserves_human_decision(&field));
+    }
+
+    /// Las acciones editoriales solo preservan el estado protegido si no
+    /// cambian nada; crear, despejar, confirmar o reactivar se detecta.
+    #[test]
+    fn human_actions_on_optional_fields_are_detected(
+        setup in prop::collection::vec(action(), 0..30),
+        value: u8,
+        input: u8,
+    ) {
+        let mut field = OptionalField::unset();
+        for action in setup {
+            match action {
+                Action::Propose(v, p) => {
+                    let _ = field.propose(Proposal::new(v, p));
+                }
+                Action::SetByHuman(v) => field.set_by_human(v, Some(INPUTS)),
+                Action::ClearByHuman => field.clear_by_human(Some(INPUTS)),
+                Action::Reenable => {
+                    let _ = field.reenable_proposals();
+                }
+                Action::Confirm => {
+                    let _ = field.confirm_by_human(Some(INPUTS));
+                }
+            }
+        }
+        let before = field.clone();
+        let mut set = before.clone();
+        set.set_by_human(value, Some(hash(input)));
+        prop_assert_eq!(before.preserves_human_decision(&set), before == set);
+        let mut cleared = before.clone();
+        cleared.clear_by_human(Some(hash(input)));
+        prop_assert_eq!(
+            before.preserves_human_decision(&cleared),
+            before == cleared
+        );
+        let mut confirmed = before.clone();
+        let _ = confirmed.confirm_by_human(Some(hash(input)));
+        prop_assert_eq!(
+            before.preserves_human_decision(&confirmed),
+            before == confirmed
+        );
+        let mut reenabled = before.clone();
+        let _ = reenabled.reenable_proposals();
+        prop_assert_eq!(
+            before.preserves_human_decision(&reenabled),
+            before == reenabled
+        );
+    }
+
+    /// Lo mismo en campos obligatorios: una propuesta siempre preserva y
+    /// cualquier acción editorial que cambie algo se detecta.
+    #[test]
+    fn human_actions_on_required_fields_are_detected(
+        human in any::<bool>(),
+        released in any::<bool>(),
+        before_value: u8,
+        value: u8,
+        provenance in provenance(),
+    ) {
+        let mut before = tracked(human, before_value);
+        if human && released {
+            let _ = before.reenable_proposals();
+        }
+        let mut proposed = before.clone();
+        let _ = proposed.propose(Proposal::new(value, provenance));
+        prop_assert!(before.preserves_human_decision(&proposed));
+
+        let mut confirmed = before.clone();
+        confirmed.confirm_by_human(Some(INPUTS));
+        prop_assert_eq!(
+            before.preserves_human_decision(&confirmed),
+            before == confirmed
+        );
+        let mut set = before.clone();
+        set.set_by_human(value, Some(INPUTS));
+        prop_assert_eq!(before.preserves_human_decision(&set), before == set);
+        let mut reenabled = before.clone();
+        let _ = reenabled.reenable_proposals();
+        prop_assert_eq!(
+            before.preserves_human_decision(&reenabled),
+            before == reenabled
+        );
     }
 }
 
@@ -721,4 +841,44 @@ fn unset_proposed_and_cleared_are_distinct_states() {
     assert!(proposed.accepts_proposals());
     assert!(!cleared.accepts_proposals());
     assert!(cleared.is_human_decision());
+}
+
+#[test]
+fn pure_proposal_distinguishes_human_states_and_review() {
+    let mut field = OptionalField::unset();
+    assert!(field.is_pure_proposal());
+    let _ = field.propose(Proposal::new(1_u8, AutomaticProvenance::Model));
+    assert!(field.is_pure_proposal());
+    field.set_by_human(2, None);
+    assert!(!field.is_pure_proposal());
+    let _ = field.reenable_proposals();
+    assert!(!field.is_pure_proposal());
+    field.clear_by_human(None);
+    assert!(!field.is_pure_proposal());
+
+    let automatic = Tracked::from_proposal(auto(1_u8));
+    assert!(automatic.is_pure_proposal());
+    let mut human = Tracked::human(2_u8, None);
+    assert!(!human.is_pure_proposal());
+    let _ = human.reenable_proposals();
+    assert!(!human.is_pure_proposal());
+
+    assert!(fresh_region().is_pure_proposal());
+    let mut approved = fresh_region();
+    approved.approve(hash(1), hash(1)).unwrap();
+    assert!(!approved.is_pure_proposal());
+    let mut cleared = fresh_region();
+    cleared.background_mut().clear_by_human(None);
+    assert!(!cleared.is_pure_proposal());
+    let mut released = fresh_region();
+    released.register_mut().set_by_human(Register::Tu, None);
+    let _ = released.register_mut().reenable_proposals();
+    assert!(!released.is_pure_proposal());
+
+    assert!(fresh_note().is_pure_proposal());
+    let mut excluded = fresh_note();
+    excluded
+        .disposition_mut()
+        .set_by_human(NoteDisposition::Excluded, None);
+    assert!(!excluded.is_pure_proposal());
 }

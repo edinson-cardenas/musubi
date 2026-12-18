@@ -566,6 +566,7 @@ Sin dependencias de E/S. El dominio contiene las reglas puras de edición, recon
 * Orquesta las etapas del §5 y gestiona la caché, la reanudación, los eventos de progreso y la cancelación.
 * Expone la misma API de procesamiento, revisión y exportación a la CLI y al Desktop. Aprobar requiere una acción editorial sobre la revisión vista. El pipeline valida el comando y el estado de exportación.
 * No contiene lógica de visión, traducción ni layout.
+* **Notas de implementación de S1.4 (2026-12-18).** La confirmación por unidad usa `Precondition::Pipeline`: comprueba las revisiones de los alcances declarados, limita las escrituras a ellos y aplica las reglas de propuesta automática del §4.4. Los alcances de revisión de una unidad son las dependencias efectivas de su huella; por ello las etapas que leen el guion de todo el capítulo declaran todas las páginas y el capítulo. La parte variable de `translate`, `budget` y `sfx_anchor` incluye la clasificación efectiva, y el presupuesto de `translate` incluye dimensiones y número de página sin la imagen de origen cuando `remote_images` está desactivado. El intento incierto se persiste antes de despachar la unidad remota y se conserva aunque cambien las entradas, para evitar dobles cargos. La retirada de aprobaciones afectadas al invalidar queda diferida a S1.5/S6.4/S6.6, cuando exista la revisión de región/nota y la compuerta de exportación final. `Ingest` no se planifica hasta S2.1 y `Export` no se despacha como etapa genérica hasta S1.5/S6.6.
 
 ### 6.8 `musubi-cli` (`clap`)
 ```text

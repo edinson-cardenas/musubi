@@ -338,6 +338,52 @@ impl TextRegion {
         &mut self.issues
     }
 
+    /// Comprueba que el paso de `self` (antes) a `after` (después) no altera
+    /// el estado reservado al editor (§4.4): identidad y página, decisiones
+    /// humanas de sus campos (protegidas o despejadas) y su revisión o
+    /// aprobación. El ordinal derivado y las incidencias pueden cambiar.
+    pub fn preserves_human_decisions(&self, after: &Self) -> bool {
+        self.id == after.id
+            && self.page_id == after.page_id
+            && self.geometry.preserves_human_decision(&after.geometry)
+            && self.kind.preserves_human_decision(&after.kind)
+            && self.panel_id.preserves_human_decision(&after.panel_id)
+            && self.background.preserves_human_decision(&after.background)
+            && self.text_mask.preserves_human_decision(&after.text_mask)
+            && self
+                .bubble_mask
+                .preserves_human_decision(&after.bubble_mask)
+            && self
+                .source_text
+                .preserves_human_decision(&after.source_text)
+            && self
+                .translation
+                .preserves_human_decision(&after.translation)
+            && self.speaker.preserves_human_decision(&after.speaker)
+            && self.register.preserves_human_decision(&after.register)
+            && self.sfx_anchor.preserves_human_decision(&after.sfx_anchor)
+            && self.review == after.review
+    }
+
+    /// Comprueba que la región solo contiene valores propuestos por etapas
+    /// automáticas, sin decisiones humanas, descartes, revisión ni `Ignore`
+    /// (§4.4, §5). Es la condición para crearla en modo pipeline.
+    pub fn is_pure_proposal(&self) -> bool {
+        *self.kind.value() != RegionKind::Ignore
+            && self.geometry.is_pure_proposal()
+            && self.kind.is_pure_proposal()
+            && self.panel_id.is_pure_proposal()
+            && self.background.is_pure_proposal()
+            && self.text_mask.is_pure_proposal()
+            && self.bubble_mask.is_pure_proposal()
+            && self.source_text.is_pure_proposal()
+            && self.translation.is_pure_proposal()
+            && self.speaker.is_pure_proposal()
+            && self.register.is_pure_proposal()
+            && self.sfx_anchor.is_pure_proposal()
+            && self.review == Review::pending()
+    }
+
     /// Algún campo contiene una decisión humana protegida: un valor `Human`
     /// no liberado (incluida una posición fijada) o un descarte. No incluye
     /// aprobaciones ni notas, que se evalúan aparte.

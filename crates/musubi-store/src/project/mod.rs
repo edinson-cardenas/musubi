@@ -591,11 +591,26 @@ impl Project {
     }
 
     /// Confirma un comando o una unidad del pipeline en una transacción
-    /// corta. Comprueba antes las revisiones de partida de
-    /// `precondition`: un alcance que cambió desde la lectura devuelve
-    /// [`StoreError::ScopeConflict`] sin ejecutar `apply`. Si `apply` no
-    /// cambia nada no se crea una revisión. Si cambia algo, la revisión nueva
-    /// pasa a ser la de cada alcance cambiado.
+    /// corta. Comprueba antes las revisiones de partida de `precondition`:
+    /// con [`Precondition::Expected`] y [`Precondition::Pipeline`], un alcance
+    /// que cambió desde la lectura devuelve [`StoreError::ScopeConflict`] sin
+    /// ejecutar `apply`; con [`Precondition::CheckedByCaller`] no se comparan
+    /// revisiones. Si `apply` no cambia nada no se crea una revisión. Si
+    /// cambia algo, la revisión nueva pasa a ser la de cada alcance cambiado.
+    ///
+    /// Con `Expected` el cierre puede aplicar acciones editoriales en los
+    /// alcances declarados y no puede escribir fuera de ellos. Con `Pipeline`
+    /// o `CheckedByCaller` rige el modo pipeline del [`ChapterWriter`]: no
+    /// admite sustituciones o borrados de entidades existentes, ni cambios
+    /// humanos en `update_*`, ni creaciones con decisiones editoriales, pero
+    /// sí propuestas, retiros, unidades y recursos confirmados. Además,
+    /// `Pipeline` declara los alcances que el cierre puede tocar: verifica sus
+    /// revisiones antes de ejecutar el cierre y `touch` rechaza con
+    /// [`StoreError::UnguardedWrite`] cualquier escritura en un alcance no
+    /// declarado (salvo páginas nuevas creadas en la misma confirmación).
+    /// `CheckedByCaller` no restringe los alcances escritos. En todos los
+    /// modos el contador global y la revisión de cada alcance cambiado
+    /// avanzan al confirmar.
     pub fn commit<T>(
         &mut self,
         precondition: Precondition,
@@ -606,35 +621,28 @@ impl Project {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let row = read_chapter(&transaction)?;
-        let guarded: Option<BTreeSet<RevisionScope>> = match precondition {
+        let (guarded, pipeline): (Option<BTreeSet<RevisionScope>>, bool) = match precondition {
             Precondition::Expected(expected) => {
-                for (scope, revision) in &expected {
-                    let current = match scope {
-                        RevisionScope::Chapter => row.settings_revision,
-                        RevisionScope::Page(page) => {
-                            read_page_revision(&transaction, *page, row.revision)?.ok_or(
-                                StoreError::NotFound {
-                                    entity: "la página",
-                                },
-                            )?
-                        }
-                    };
-                    if current != *revision {
-                        return Err(StoreError::ScopeConflict {
-                            scope: *scope,
-                            expected: revision.get(),
-                            current: current.get(),
-                        });
-                    }
-                }
-                Some(expected.into_keys().collect())
+                verify_expected_scopes(&transaction, &row, &expected)?;
+                (Some(expected.into_keys().collect()), false)
             }
-            Precondition::CheckedByCaller => None,
+            Precondition::Pipeline(expected) => {
+                verify_expected_scopes(&transaction, &row, &expected)?;
+                (Some(expected.into_keys().collect()), true)
+            }
+            Precondition::CheckedByCaller => (None, true),
         };
         let current = row.revision;
         let next = current.next()?;
         insert_revision(&transaction, next, Some(current), command)?;
-        let mut writer = ChapterWriter::new(&transaction, &self.assets, next, row.chapter, guarded);
+        let mut writer = ChapterWriter::new(
+            &transaction,
+            &self.assets,
+            next,
+            row.chapter,
+            guarded,
+            pipeline,
+        );
         let value = apply(&mut writer)?;
         if writer.writes == 0 {
             return Ok(Committed {
@@ -749,6 +757,31 @@ impl Project {
     }
 }
 
+/// Comprueba las revisiones de partida de los alcances esperados.
+fn verify_expected_scopes(
+    connection: &Connection,
+    row: &ChapterRow,
+    expected: &BTreeMap<RevisionScope, ProjectRevision>,
+) -> Result<(), StoreError> {
+    for (scope, revision) in expected {
+        let current = match scope {
+            RevisionScope::Chapter => row.settings_revision,
+            RevisionScope::Page(page) => read_page_revision(connection, *page, row.revision)?
+                .ok_or(StoreError::NotFound {
+                    entity: "la página",
+                })?,
+        };
+        if current != *revision {
+            return Err(StoreError::ScopeConflict {
+                scope: *scope,
+                expected: revision.get(),
+                current: current.get(),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Crea la estructura y la base de un proyecto nuevo en `root`, que está
 /// vacío, y cierra la conexión.
 fn initialize(root: &Path, chapter: &Chapter, series: &SeriesSnapshot) -> Result<(), StoreError> {
@@ -786,11 +819,12 @@ fn initialize(root: &Path, chapter: &Chapter, series: &SeriesSnapshot) -> Result
             series.fingerprint().as_bytes().as_slice(),
         ],
     )?;
-    ChapterWriter::new(&transaction, &assets, revision, chapter.clone(), None).record_creation(
-        &chapter_json,
-        &series.series().id.to_string(),
-        &snapshot_json,
-    )?;
+    ChapterWriter::new(&transaction, &assets, revision, chapter.clone(), None, true)
+        .record_creation(
+            &chapter_json,
+            &series.series().id.to_string(),
+            &snapshot_json,
+        )?;
     transaction.commit()?;
     drop(connection);
     Ok(())

@@ -277,6 +277,32 @@ impl<T> Tracked<T> {
         !self.is_protected()
     }
 
+    /// Valor propuesto por una etapa automática: no tiene procedencia humana,
+    /// ni protegida ni liberada. Es la condición para crear una entidad en
+    /// modo pipeline (§4.4, §5).
+    pub fn is_pure_proposal(&self) -> bool {
+        !self.has_human_provenance()
+    }
+
+    /// Comprueba que el paso de `self` (antes) a `after` (después) no altera
+    /// una decisión humana ni crea una (§4.4). Una decisión humana protegida
+    /// debe conservarse idéntica; un valor humano liberado puede recibir una
+    /// propuesta automática, pero no convertirse en una decisión protegida ni
+    /// en otro valor humano. Desde un valor automático no se puede
+    /// promocionar a `Human`.
+    pub fn preserves_human_decision(&self, after: &Self) -> bool
+    where
+        T: PartialEq,
+    {
+        if self.is_protected() {
+            self == after
+        } else if self.has_human_provenance() {
+            !after.has_human_provenance() || self == after
+        } else {
+            !after.has_human_provenance()
+        }
+    }
+
     /// Aplica una propuesta salvo que el valor sea una decisión protegida.
     pub fn propose(&mut self, proposal: Proposal<T>) -> ProposalOutcome {
         if self.is_protected() {
@@ -425,6 +451,43 @@ impl<T> OptionalField<T> {
 
     pub fn accepts_proposals(&self) -> bool {
         !self.is_human_decision()
+    }
+
+    /// Estado de propuesta pura: `Unset` o un valor automático, sin valor
+    /// humano (protegido o liberado) ni descarte del editor. Es la condición
+    /// para crear una entidad en modo pipeline (§4.4, §5).
+    pub fn is_pure_proposal(&self) -> bool {
+        match &self.0 {
+            Slot::Unset => true,
+            Slot::Set(tracked) => !tracked.has_human_provenance(),
+            Slot::Cleared { .. } => false,
+        }
+    }
+
+    /// Comprueba que el paso de `self` (antes) a `after` (después) no altera
+    /// una decisión humana ni crea una (§4.4). Un descarte del editor y un
+    /// valor humano protegido deben conservarse idénticos. Un campo `Unset`,
+    /// automático o con un valor humano liberado puede recibir propuestas o
+    /// retirarse, pero no convertirse en un valor humano protegido ni en un
+    /// descarte.
+    pub fn preserves_human_decision(&self, after: &Self) -> bool
+    where
+        T: PartialEq,
+    {
+        match self.state() {
+            FieldState::ClearedByHuman { .. } => self == after,
+            FieldState::Set(tracked) if tracked.is_protected() => self == after,
+            FieldState::Set(tracked) => match after.state() {
+                FieldState::Set(next) => tracked.preserves_human_decision(next),
+                FieldState::ClearedByHuman { .. } => false,
+                FieldState::Unset => true,
+            },
+            FieldState::Unset => match after.state() {
+                FieldState::Set(next) => !next.has_human_provenance(),
+                FieldState::ClearedByHuman { .. } => false,
+                FieldState::Unset => true,
+            },
+        }
     }
 
     /// Aplica una propuesta automática si el campo está `Unset` o contiene un

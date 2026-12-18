@@ -38,6 +38,38 @@ use crate::series::{SeriesSnapshot, position_sql};
 /// partida de los alcances afectados ([`RevisionScope`]); `put_chapter` y
 /// `adopt_series`, la del capítulo.
 ///
+/// **Invariante de los `update_*` (§4.4, §5).** Con
+/// [`crate::Precondition::CheckedByCaller`] o
+/// [`crate::Precondition::Pipeline`] (modo pipeline, `pipeline = true`) el
+/// cierre recibe la copia de la entidad leída dentro de la transacción, pero
+/// solo puede proponer o retirar propuestas y cambiar campos automáticos o
+/// derivados. Antes de escribir se compara el estado anterior y el posterior
+/// con las reglas del dominio: si el cierre cambió una decisión humana
+/// protegida o despejada, una revisión o aprobación, una secuencia manual, la
+/// banda de notas humana, la identidad o la página/capítulo, devuelve
+/// [`StoreError::UnguardedWrite`] y la transacción se revierte sin historial
+/// ni revisión. Un valor humano liberado no es una decisión protegida y
+/// admite propuestas. Con [`crate::Precondition::Expected`] (comandos
+/// editoriales) el cierre sí puede aplicar acciones del editor.
+///
+/// **Alcances declarados.** Con [`crate::Precondition::Expected`] y
+/// [`crate::Precondition::Pipeline`] el cierre solo puede escribir en los
+/// alcances cuya revisión de partida se declaró; `touch` rechaza con
+/// [`StoreError::UnguardedWrite`] cualquier otro, salvo una página nueva
+/// creada en la misma confirmación. Con
+/// [`crate::Precondition::CheckedByCaller`] no hay conjunto declarado: el
+/// llamante asume la responsabilidad de los alcances que toca.
+///
+/// **Invariante de las creaciones (§4.4, §5).** En modo pipeline una entidad
+/// nueva solo puede contener estado de propuesta automática
+/// ([`TextRegion::is_pure_proposal`], [`Panel::is_pure_proposal`],
+/// [`Page::is_pure_proposal`], [`CulturalNote::is_pure_proposal`]): sin
+/// valores humanos ni liberados, sin descartes, sin revisión distinta de
+/// `Pending`, sin secuencias manuales ni confirmación «sin rotulación», y sin
+/// `Ignore` ni `Excluded`. Un [`CleanPatch`] es siempre una edición humana,
+/// así que el pipeline no crea parches. Con
+/// [`crate::Precondition::Expected`] la creación editorial sigue permitida.
+///
 /// Cada escritura registra los alcances que cambia. Al confirmar, su
 /// revisión pasa a ser la de la confirmación (§6.2).
 pub struct ChapterWriter<'a> {
@@ -45,9 +77,17 @@ pub struct ChapterWriter<'a> {
     assets: &'a AssetStore,
     revision: ProjectRevision,
     chapter: Chapter,
-    /// Alcances cuya revisión de partida comprobó la confirmación. `None`
-    /// con [`crate::Precondition::CheckedByCaller`].
+    /// Alcances cuya revisión de partida comprobó la confirmación. `Some` con
+    /// [`crate::Precondition::Expected`] y
+    /// [`crate::Precondition::Pipeline`]; `None` con
+    /// [`crate::Precondition::CheckedByCaller`], donde no hay alcances
+    /// declarados que restringir.
     guarded: Option<BTreeSet<RevisionScope>>,
+    /// Modo pipeline: `true` con [`crate::Precondition::CheckedByCaller`] y
+    /// [`crate::Precondition::Pipeline`], `false` con
+    /// [`crate::Precondition::Expected`]. Activa las reglas de propuestas
+    /// puras y el rechazo de sustituciones, borrados, archivados y planes.
+    pipeline: bool,
     /// Páginas creadas en esta confirmación: no tenían revisión que
     /// declarar.
     created_pages: BTreeSet<PageId>,
@@ -64,6 +104,7 @@ impl fmt::Debug for ChapterWriter<'_> {
         f.debug_struct("ChapterWriter")
             .field("revision", &self.revision)
             .field("guarded", &self.guarded.as_ref().map(BTreeSet::len))
+            .field("pipeline", &self.pipeline)
             .field("writes", &self.writes)
             .finish_non_exhaustive()
     }
@@ -116,6 +157,7 @@ impl<'a> ChapterWriter<'a> {
         revision: ProjectRevision,
         chapter: Chapter,
         guarded: Option<BTreeSet<RevisionScope>>,
+        pipeline: bool,
     ) -> Self {
         Self {
             connection,
@@ -123,6 +165,7 @@ impl<'a> ChapterWriter<'a> {
             revision,
             chapter,
             guarded,
+            pipeline,
             created_pages: BTreeSet::new(),
             next_seq: 0,
             writes: 0,
@@ -141,12 +184,15 @@ impl<'a> ChapterWriter<'a> {
         &self.chapter
     }
 
-    /// Exige que la confirmación haya comprobado la revisión de todos los
-    /// alcances indicados.
+    /// Exige que la confirmación no esté en modo pipeline y haya comprobado
+    /// la revisión de todos los alcances indicados.
     fn require_guard(
         &self,
         scopes: impl IntoIterator<Item = RevisionScope>,
     ) -> Result<(), StoreError> {
+        if self.pipeline {
+            return Err(StoreError::UnguardedWrite);
+        }
         let Some(guarded) = &self.guarded else {
             return Err(StoreError::UnguardedWrite);
         };
@@ -158,11 +204,14 @@ impl<'a> ChapterWriter<'a> {
         }
     }
 
-    /// Registra que la confirmación cambia `scope`. Con revisiones de
-    /// partida, el alcance debe estar declarado, salvo una página creada en
-    /// esta confirmación; si no, [`StoreError::UnguardedWrite`]. Con
-    /// [`crate::Precondition::CheckedByCaller`] rigen solo las reglas de
-    /// cada escritura.
+    /// Registra que la confirmación cambia `scope`. Con alcances declarados
+    /// ([`crate::Precondition::Expected`] y
+    /// [`crate::Precondition::Pipeline`]) el alcance debe estar entre ellos,
+    /// salvo una página creada en esta confirmación; si no,
+    /// [`StoreError::UnguardedWrite`]. Con
+    /// [`crate::Precondition::CheckedByCaller`] no hay alcances declarados y
+    /// rigen solo las reglas de cada escritura. En todos los casos el alcance
+    /// queda registrado para actualizar su revisión al confirmar.
     fn touch(&mut self, scope: RevisionScope) -> Result<(), StoreError> {
         if let Some(guarded) = &self.guarded {
             let created =
@@ -183,6 +232,35 @@ impl<'a> ChapterWriter<'a> {
             self.touch(scope)?;
         }
         Ok(())
+    }
+
+    /// En modo pipeline (`pipeline = true`:
+    /// [`crate::Precondition::CheckedByCaller`] o
+    /// [`crate::Precondition::Pipeline`]), rechaza un cierre de `update_*`
+    /// que haya cambiado una decisión humana, una aprobación o un campo de
+    /// solo editor. `preserved` es el resultado de comparar el estado anterior
+    /// y el posterior con las reglas del dominio (§4.4).
+    fn guard_protected_edit(&self, preserved: bool) -> Result<(), StoreError> {
+        if self.pipeline && !preserved {
+            Err(StoreError::UnguardedWrite)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// En modo pipeline (`pipeline = true`), rechaza una creación que no sea
+    /// una propuesta pura: cualquier decisión humana, descarte, revisión o
+    /// campo de solo editor debe llegar con [`crate::Precondition::Expected`]
+    /// (§4.4, §5). `pure` es el resultado de
+    /// [`TextRegion::is_pure_proposal`], [`Panel::is_pure_proposal`],
+    /// [`Page::is_pure_proposal`], [`CulturalNote::is_pure_proposal`] o
+    /// [`CleanPatch::is_pure_proposal`].
+    fn guard_new_entity(&self, pure: bool) -> Result<(), StoreError> {
+        if self.pipeline && !pure {
+            Err(StoreError::UnguardedWrite)
+        } else {
+            Ok(())
+        }
     }
 
     /// Alcances de una nota: las páginas de su región de origen y de su
@@ -352,6 +430,11 @@ impl<'a> ChapterWriter<'a> {
 
     /// Crea una página con sus viñetas y regiones en el orden que exigen las
     /// claves foráneas. Se admite con cualquier condición: no sustituye nada.
+    ///
+    /// En modo pipeline (`CheckedByCaller` o `Pipeline`) la página, sus
+    /// viñetas y sus regiones deben ser propuestas puras; si alguna contiene
+    /// decisiones humanas, descartes, revisión o campos de solo editor,
+    /// devuelve [`StoreError::UnguardedWrite`] sin escribir nada.
     pub fn insert_page_content(&mut self, content: &PageContent) -> Result<(), StoreError> {
         let page_id = content.page.id();
         if self.page(page_id)?.is_some() {
@@ -359,6 +442,13 @@ impl<'a> ChapterWriter<'a> {
                 constraint: ConstraintKind::Unique,
             });
         }
+        let pure = content.page.is_pure_proposal()
+            && content.panels.iter().all(|panel| panel.is_pure_proposal())
+            && content
+                .regions
+                .iter()
+                .all(|region| region.is_pure_proposal());
+        self.guard_new_entity(pure)?;
         let data = codec::canonical(&codec::page(content.page.clone()));
         self.write_page_row(&content.page, &data, false)?;
         // El historial sigue el orden de dependencias: página, viñetas y
@@ -380,16 +470,25 @@ impl<'a> ChapterWriter<'a> {
     }
 
     /// Crea una página o, con revisión de partida, la sustituye, incluidas
-    /// sus secuencias fijadas.
+    /// sus secuencias fijadas. En modo pipeline una página nueva debe ser una
+    /// propuesta pura; sustituir una existente exige revisión de partida.
     pub fn put_page(&mut self, page: &Page) -> Result<(), StoreError> {
         let before = load_page(self.connection, page.id())?;
-        if before.is_some() {
-            self.require_guard([RevisionScope::Page(page.id())])?;
+        match &before {
+            Some(_) => self.require_guard([RevisionScope::Page(page.id())])?,
+            None => self.guard_new_entity(page.is_pure_proposal())?,
         }
         self.write_page(page, before)
     }
 
     /// Modifica una página existente sobre su estado en esta transacción.
+    ///
+    /// Con [`crate::Precondition::CheckedByCaller`] o
+    /// [`crate::Precondition::Pipeline`], el cierre no puede cambiar las
+    /// secuencias manuales, la banda de notas humana o despejada, la
+    /// confirmación «sin rotulación» ni la identidad o los metadatos de la
+    /// página; si lo hace, devuelve [`StoreError::UnguardedWrite`] sin
+    /// escribir.
     pub fn update_page(
         &mut self,
         page_id: PageId,
@@ -400,6 +499,7 @@ impl<'a> ChapterWriter<'a> {
         })?;
         let mut page = before.clone();
         update(&mut page)?;
+        self.guard_protected_edit(before.preserves_human_decisions(&page))?;
         if page.id() != page_id {
             return Err(StoreError::IdentityMismatch);
         }
@@ -489,18 +589,27 @@ impl<'a> ChapterWriter<'a> {
 
     // -- Viñetas -------------------------------------------------------------
 
-    /// Crea una viñeta o, con revisión de partida, la sustituye.
+    /// Crea una viñeta o, con revisión de partida, la sustituye. En modo
+    /// pipeline una viñeta nueva debe ser una propuesta pura; sustituir una
+    /// existente exige revisión de partida.
     pub fn put_panel(&mut self, panel: &Panel) -> Result<(), StoreError> {
         let id = panel.id().to_string();
         self.reject_archived(ArchivableTable::Panels, &id, "la viñeta")?;
         let before = load_panel(self.connection, &id)?;
-        if let Some(before) = &before {
-            self.require_guard([RevisionScope::Page(before.page_id())])?;
+        match &before {
+            Some(before) => self.require_guard([RevisionScope::Page(before.page_id())])?,
+            None => self.guard_new_entity(panel.is_pure_proposal())?,
         }
         self.write_panel(panel, before)
     }
 
     /// Modifica una viñeta existente sobre su estado en esta transacción.
+    ///
+    /// Con [`crate::Precondition::CheckedByCaller`] o
+    /// [`crate::Precondition::Pipeline`], el cierre no puede cambiar una
+    /// geometría humana protegida o liberada, la identidad ni la página; si lo
+    /// hace, devuelve [`StoreError::UnguardedWrite`] sin escribir. El ordinal
+    /// derivado puede cambiar.
     pub fn update_panel(
         &mut self,
         panel_id: PanelId,
@@ -512,6 +621,7 @@ impl<'a> ChapterWriter<'a> {
         })?;
         let mut panel = before.clone();
         update(&mut panel)?;
+        self.guard_protected_edit(before.preserves_human_decisions(&panel))?;
         if panel.id() != panel_id {
             return Err(StoreError::IdentityMismatch);
         }
@@ -617,13 +727,16 @@ impl<'a> ChapterWriter<'a> {
 
     // -- Regiones ------------------------------------------------------------
 
-    /// Crea una región o, con revisión de partida, la sustituye.
+    /// Crea una región o, con revisión de partida, la sustituye. En modo
+    /// pipeline una región nueva debe ser una propuesta pura; sustituir una
+    /// existente exige revisión de partida.
     pub fn put_region(&mut self, region: &TextRegion) -> Result<(), StoreError> {
         let id = region.id().to_string();
         self.reject_archived(ArchivableTable::Regions, &id, "la región")?;
         let before = load_region(self.connection, &id)?;
-        if let Some(before) = &before {
-            self.require_guard([RevisionScope::Page(before.page_id())])?;
+        match &before {
+            Some(before) => self.require_guard([RevisionScope::Page(before.page_id())])?,
+            None => self.guard_new_entity(region.is_pure_proposal())?,
         }
         self.write_region(region, before)
     }
@@ -631,6 +744,14 @@ impl<'a> ChapterWriter<'a> {
     /// Modifica una región existente sobre su estado en esta transacción. Es
     /// la vía del pipeline para proponer valores: las protecciones del
     /// dominio (§4.3) se aplican sobre el estado confirmado vigente.
+    ///
+    /// Con [`crate::Precondition::CheckedByCaller`] o
+    /// [`crate::Precondition::Pipeline`], el cierre no puede cambiar ninguna
+    /// decisión humana protegida o despejada, crear una decisión humana desde
+    /// un campo automático, ni cambiar la revisión o aprobación, la identidad
+    /// o la página; si lo hace, devuelve [`StoreError::UnguardedWrite`] sin
+    /// escribir. `propose`, `retract_proposal` y los cambios de campos
+    /// automáticos o derivados siguen permitidos.
     pub fn update_region(
         &mut self,
         region_id: RegionId,
@@ -646,6 +767,7 @@ impl<'a> ChapterWriter<'a> {
         })?;
         let mut region = before.clone();
         update(&mut region)?;
+        self.guard_protected_edit(before.preserves_human_decisions(&region))?;
         if region.id() != region_id {
             return Err(StoreError::IdentityMismatch);
         }
@@ -788,7 +910,9 @@ impl<'a> ChapterWriter<'a> {
 
     // -- Notas ---------------------------------------------------------------
 
-    /// Crea una nota o, con revisión de partida, la sustituye.
+    /// Crea una nota o, con revisión de partida, la sustituye. En modo
+    /// pipeline una nota nueva debe ser una propuesta pura; sustituir una
+    /// existente exige revisión de partida.
     pub fn put_note(&mut self, note: &CulturalNote) -> Result<(), StoreError> {
         let id = note.id().to_string();
         self.reject_archived(ArchivableTable::Notes, &id, "la nota")?;
@@ -797,11 +921,20 @@ impl<'a> ChapterWriter<'a> {
             let mut scopes = self.note_scopes(before)?;
             scopes.extend(self.note_scopes(note)?);
             self.require_guard(scopes)?;
+        } else {
+            self.guard_new_entity(note.is_pure_proposal())?;
         }
         self.write_note(note, before)
     }
 
     /// Modifica una nota existente sobre su estado en esta transacción.
+    ///
+    /// Con [`crate::Precondition::CheckedByCaller`] o
+    /// [`crate::Precondition::Pipeline`], el cierre no puede cambiar ninguna
+    /// decisión humana protegida o despejada, crear una decisión humana desde
+    /// un campo automático, ni cambiar la revisión o aprobación, la identidad,
+    /// el capítulo o la región de origen; si lo hace, devuelve
+    /// [`StoreError::UnguardedWrite`] sin escribir.
     pub fn update_note(
         &mut self,
         note_id: NoteId,
@@ -813,6 +946,7 @@ impl<'a> ChapterWriter<'a> {
             .ok_or(StoreError::NotFound { entity: "la nota" })?;
         let mut note = before.clone();
         update(&mut note)?;
+        self.guard_protected_edit(before.preserves_human_decisions(&note))?;
         if note.id() != note_id {
             return Err(StoreError::IdentityMismatch);
         }
@@ -961,15 +1095,25 @@ impl<'a> ChapterWriter<'a> {
     /// Crea un parche o, con revisión de partida, lo sustituye. Un parche
     /// nuevo se aplica después de los existentes: su orden es el de los
     /// comandos persistidos (§4.4).
+    ///
+    /// Un parche de limpieza es una edición humana: en modo pipeline ni
+    /// siquiera la creación está permitida y devuelve
+    /// [`StoreError::UnguardedWrite`]. Crear o sustituir un parche exige
+    /// [`crate::Precondition::Expected`].
     pub fn put_patch(&mut self, patch: &CleanPatch) -> Result<(), StoreError> {
         let before = load_patch(self.connection, &patch.id.to_string())?;
-        if let Some(before) = &before {
-            self.require_guard([RevisionScope::Page(before.page_id)])?;
+        match &before {
+            Some(before) => self.require_guard([RevisionScope::Page(before.page_id)])?,
+            None => self.guard_new_entity(patch.is_pure_proposal())?,
         }
         self.write_patch(patch, before)
     }
 
-    /// Modifica un parche existente sobre su estado en esta transacción.
+    /// Modifica un parche existente sobre su estado en esta transacción. Todos
+    /// sus campos son editoriales o de identidad (§4.4 «Limpieza»), así que
+    /// con [`crate::Precondition::CheckedByCaller`] o
+    /// [`crate::Precondition::Pipeline`] cualquier cambio devuelve
+    /// [`StoreError::UnguardedWrite`] sin escribir.
     pub fn update_patch(
         &mut self,
         patch_id: PatchId,
@@ -980,6 +1124,7 @@ impl<'a> ChapterWriter<'a> {
         })?;
         let mut patch = before;
         update(&mut patch)?;
+        self.guard_protected_edit(before.preserves_human_decisions(&patch))?;
         if patch.id != patch_id {
             return Err(StoreError::IdentityMismatch);
         }

@@ -1,0 +1,194 @@
+//! Contrato de los ejecutores de etapa y su registro (§3.1, §5, §6.7).
+//!
+//! Las etapas reales de visión, agentes y composición se conectan en S2, S3 y
+//! S5. El pipeline les pasa datos del dominio, coordina la ejecución fuera de
+//! transacción y confirma su resultado en una transacción corta. Los
+//! ejecutores no acceden al [`musubi_store::Project`]: solo calculan y
+//! devuelven propuestas y recursos; el pipeline publica los recursos y aplica
+//! los cambios con [`musubi_store::ChapterWriter`].
+//!
+//! Una salida de etapa es siempre una propuesta automática: la aplicación
+//! debe usar los editores de campos del dominio (`*_mut().propose(..)`),
+//! que rechazan sobrescribir decisiones humanas o descartes. El pipeline
+//! nunca modifica aprobaciones ni revisiones al confirmar una unidad.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::Arc;
+
+use musubi_domain::stages::AdapterFailure;
+use musubi_domain::stages::translation::RemoteAuthorization;
+use musubi_domain::{AssetRole, ChapterContent, Fingerprint, PageId, StageKind};
+use musubi_store::{ChapterWriter, PageConflicts, PublishedAsset, SeriesSnapshot, StoreError};
+
+use crate::cancel::CancellationToken;
+use crate::config::PipelineConfig;
+use crate::unit::UnitKey;
+
+/// Error de ejecución de una etapa. `Debug` y `Display` no incluyen rutas,
+/// texto editorial ni secretos.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum StageError {
+    /// Corte controlado solicitado por el ejecutor o por la orquestación.
+    /// La unidad no se marca como fallida.
+    #[error("interrupción controlada de la ejecución")]
+    Interrupted,
+    /// Fallo técnico del adaptador.
+    #[error("falló el adaptador de la etapa: {0:?}")]
+    Adapter(AdapterFailure),
+    /// La unidad no puede ejecutarse con las entradas actuales.
+    #[error("la etapa rechazó la unidad")]
+    Rejected,
+    /// El ejecutor terminó con un pánico; el hilo trabajador lo captura para
+    /// que la orquestación no se bloquee.
+    #[error("la etapa terminó con un pánico")]
+    Panicked,
+}
+
+/// Recurso producido por una etapa, pendiente de publicación inmutable por
+/// el pipeline antes de confirmar la unidad.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ProducedAsset {
+    pub page_id: PageId,
+    pub role: AssetRole,
+    pub bytes: Vec<u8>,
+}
+
+impl fmt::Debug for ProducedAsset {
+    /// No muestra los bytes del recurso.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProducedAsset")
+            .field("page_id", &self.page_id)
+            .field("role", &self.role)
+            .field("bytes", &self.bytes.len())
+            .finish()
+    }
+}
+
+/// Resultado de una unidad listo para confirmarse.
+///
+/// `apply` se ejecuta dentro de la transacción de confirmación, después de
+/// publicar y confirmar los recursos producidos. Debe aplicar solo propuestas
+/// de dominio mediante los editores de campo; los campos protegidos y las
+/// aprobaciones no se tocan.
+pub trait StageOutcome: Send {
+    /// Recursos que el pipeline publicará antes de abrir la transacción de
+    /// confirmación. Se publican en el orden devuelto y se pasan a `apply`.
+    ///
+    /// El orquestador no captura pánicos en este método: los pánicos de
+    /// `produced_assets` o `apply` son errores internos del ejecutor y no se
+    /// convierten en [`StageError::Panicked`].
+    fn produced_assets(&self) -> Vec<ProducedAsset> {
+        Vec::new()
+    }
+
+    /// Aplica los cambios de dominio dentro de la transacción. El pipeline
+    /// confirma los recursos y guarda el estado y la huella de la unidad en
+    /// la misma transacción.
+    ///
+    /// Como en [`StageOutcome::produced_assets`], un pánico en `apply` no se
+    /// captura como [`StageError::Panicked`]; debe devolverse un
+    /// [`StoreError`] para revertir la transacción.
+    fn apply(
+        &self,
+        writer: &mut ChapterWriter<'_>,
+        published: &[PublishedAsset],
+    ) -> Result<(), StoreError>;
+}
+
+/// Resultado sin cambios de dominio ni recursos.
+pub struct NoopOutcome;
+
+impl StageOutcome for NoopOutcome {
+    fn apply(
+        &self,
+        _writer: &mut ChapterWriter<'_>,
+        _published: &[PublishedAsset],
+    ) -> Result<(), StoreError> {
+        Ok(())
+    }
+}
+
+/// Datos del dominio que recibe un ejecutor fuera de toda transacción.
+///
+/// No incluye el almacén ni los bytes de los recursos: los adaptadores de
+/// S2/S3/S5 recibirán un lector de recursos controlado cuando se conecten.
+/// `cancel` permite a un ejecutor largo detenerse antes de terminar.
+pub struct StageInput<'a> {
+    pub unit: &'a UnitKey,
+    pub input_key: Fingerprint,
+    pub chapter: &'a ChapterContent,
+    /// Conflictos de reconciliación persistidos por página. La etapa de
+    /// detección debe pasarlos a `reconcile_regions` y `reconcile_panels`
+    /// para conservar los IDs reservados y registrar los conflictos
+    /// resultantes en la misma confirmación (§4.4, S1.3).
+    pub conflicts: &'a BTreeMap<PageId, PageConflicts>,
+    pub series: &'a SeriesSnapshot,
+    pub config: &'a PipelineConfig,
+    pub cancel: &'a CancellationToken,
+    /// Autorización remota vigente. Es `None` en toda etapa local y en las
+    /// remotas sin consentimiento válido para el destino y las modalidades
+    /// efectivas de [`PipelineConfig`].
+    pub authorization: Option<&'a RemoteAuthorization>,
+}
+
+/// Ejecutor de una etapa.
+///
+/// `StageKind::is_remote` es la única fuente de verdad sobre qué etapas
+/// requieren consentimiento y registro previo del intento incierto.
+pub trait StageDriver: Send + Sync {
+    fn stage(&self) -> StageKind;
+
+    /// Ejecuta una unidad fuera de transacción. Puede devolver recursos en
+    /// [`StageOutcome::produced_assets`] y propuestas que se aplican después.
+    ///
+    /// Contrato de pánicos: el hilo trabajador captura con
+    /// `catch_unwind` un pánico lanzado por `execute` y lo convierte en
+    /// [`StageError::Panicked`], que se trata como fallo técnico de la etapa
+    /// (la unidad local queda `Failed` o la remota `Uncertain`). Los pánicos
+    /// en [`StageOutcome::produced_assets`] o [`StageOutcome::apply`] no se
+    /// capturan.
+    fn execute(&self, input: &StageInput<'_>) -> Result<Box<dyn StageOutcome>, StageError>;
+}
+
+/// Registro de ejecutores por etapa. Se comparte mediante `Arc`.
+#[derive(Clone, Default)]
+pub struct StageRegistry {
+    drivers: BTreeMap<StageKind, Arc<dyn StageDriver>>,
+}
+
+impl StageRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register<D>(&mut self, driver: D) -> &mut Self
+    where
+        D: StageDriver + 'static,
+    {
+        let stage = driver.stage();
+        let driver: Arc<dyn StageDriver> = Arc::new(driver);
+        self.drivers.insert(stage, driver);
+        self
+    }
+
+    pub fn register_shared(&mut self, driver: Arc<dyn StageDriver>) -> &mut Self {
+        let stage = driver.stage();
+        self.drivers.insert(stage, driver);
+        self
+    }
+
+    pub fn driver(&self, stage: StageKind) -> Option<&Arc<dyn StageDriver>> {
+        self.drivers.get(&stage)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.drivers.is_empty()
+    }
+}
+
+impl fmt::Debug for StageRegistry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.drivers.keys()).finish()
+    }
+}

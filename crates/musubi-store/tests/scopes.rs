@@ -100,7 +100,16 @@ fn a_command_on_page_a_ignores_commits_on_page_b_but_not_on_page_a() {
         .commit(
             Precondition::CheckedByCaller,
             &command("pipeline.translate"),
-            |writer| writer.update_region(region_b, set_translation("Festival")),
+            |writer| {
+                writer.update_region(region_b, |region| {
+                    let outcome = region.translation_mut().propose(Proposal::new(
+                        EditorialText::new("Festival"),
+                        AutomaticProvenance::Llm,
+                    ));
+                    assert!(outcome.is_applied());
+                    Ok(())
+                })
+            },
         )
         .unwrap();
     assert!(on_b.changed);
@@ -301,13 +310,23 @@ fn replacements_need_the_revision_of_their_own_scope() {
     assert_eq!(after.page(fixture.page_id(1)), Some(committed.version));
     assert_eq!(after.page(page_a), revisions.page(page_a));
 
-    // `CheckedByCaller` conserva sus reglas: `update_*` en cualquier página.
+    // `CheckedByCaller` conserva sus reglas: `update_*` en cualquier página
+    // con propuestas automáticas que no tocan decisiones humanas.
     let checked = fixture
         .project
         .commit(
             Precondition::CheckedByCaller,
             &command("pipeline.translate"),
-            |writer| writer.update_region(region_b.id(), set_translation("Feria")),
+            |writer| {
+                writer.update_region(region_b.id(), |region| {
+                    let outcome = region.background_mut().propose(Proposal::new(
+                        musubi_domain::BackgroundTreatment::Label,
+                        AutomaticProvenance::Heuristic,
+                    ));
+                    assert!(outcome.is_applied());
+                    Ok(())
+                })
+            },
         )
         .unwrap();
     assert!(checked.changed);

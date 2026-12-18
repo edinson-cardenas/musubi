@@ -7,6 +7,15 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+musubi-domain.workspace = true
 musubi-ingest.workspace = true
+musubi-store.workspace = true
 musubi-typeset.workspace = true
 thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "sync"] }
+tracing.workspace = true
+
+[dev-dependencies]
+musubi-domain = { workspace = true, features = ["test-util"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "time"] }

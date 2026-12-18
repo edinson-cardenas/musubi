@@ -104,17 +104,21 @@ fn scene() -> Scene {
         panels: vec![kept_panel.clone(), vanished_panel.clone()],
         regions: vec![matched.clone(), vanished.clone(), approved.clone()],
     };
+    // La página trae una región aprobada y una secuencia manual: es una
+    // creación editorial y declara la revisión del capítulo.
+    let base = fixture
+        .project
+        .revisions()
+        .unwrap()
+        .expect([RevisionScope::Chapter])
+        .unwrap();
     let committed = fixture
         .project
-        .commit(
-            Precondition::CheckedByCaller,
-            &command("chapter.add-page"),
-            |writer| {
-                writer.confirm_asset(&source)?;
-                writer.insert_page_content(&content)?;
-                writer.put_note(&candidate)
-            },
-        )
+        .commit(base, &command("chapter.add-page"), |writer| {
+            writer.confirm_asset(&source)?;
+            writer.insert_page_content(&content)?;
+            writer.put_note(&candidate)
+        })
         .unwrap();
     assert!(committed.changed);
     Scene {
@@ -430,21 +434,18 @@ fn a_plan_over_an_outdated_reading_is_rejected() {
     .unwrap();
     let base = revisions.expect([RevisionScope::Page(scene.page)]).unwrap();
 
-    // El editor aprueba la región que el plan archivaría.
+    // El editor aprueba la región que el plan archivaría. Es un comando
+    // editorial: declara la revisión de partida de la página.
     let vanished = scene.vanished;
     scene
         .fixture
         .project
-        .commit(
-            Precondition::CheckedByCaller,
-            &command("region.approve"),
-            |writer| {
-                writer.update_region(vanished, |region| {
-                    region.approve(hash(91), hash(91)).unwrap();
-                    Ok(())
-                })
-            },
-        )
+        .commit(base.clone(), &command("region.approve"), |writer| {
+            writer.update_region(vanished, |region| {
+                region.approve(hash(91), hash(91)).unwrap();
+                Ok(())
+            })
+        })
         .unwrap();
     // Con la revisión leída choca con la página.
     assert!(matches!(
@@ -1060,16 +1061,20 @@ fn panel_conflicts_persist_round_trip_and_purge_on_remove_or_archive() {
     );
     let first_id = first.id();
     let second_id = second.id();
+    // `first` lleva geometría humana: la creación es editorial y declara la
+    // revisión de su página.
+    let base = fixture
+        .project
+        .revisions()
+        .unwrap()
+        .expect([RevisionScope::Page(page)])
+        .unwrap();
     fixture
         .project
-        .commit(
-            Precondition::CheckedByCaller,
-            &command("panel.add"),
-            |writer| {
-                writer.put_panel(&first)?;
-                writer.put_panel(&second)
-            },
-        )
+        .commit(base, &command("panel.add"), |writer| {
+            writer.put_panel(&first)?;
+            writer.put_panel(&second)
+        })
         .unwrap();
     let (content, revisions) = fixture.project.page(page).unwrap();
     let detection = vec![PanelDetection {

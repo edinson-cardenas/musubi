@@ -262,6 +262,41 @@ impl CulturalNote {
         self.collision = collision;
     }
 
+    /// Comprueba que el paso de `self` (antes) a `after` (después) no altera
+    /// el estado reservado al editor (§4.4): identidad y región de origen,
+    /// decisiones humanas de sus campos (protegidas o despejadas) y su
+    /// revisión o aprobación. Las marcas de composición pueden cambiar.
+    pub fn preserves_human_decisions(&self, after: &Self) -> bool {
+        self.id == after.id
+            && self.chapter_id == after.chapter_id
+            && self.origin_region_id == after.origin_region_id
+            && self.term.preserves_human_decision(&after.term)
+            && self
+                .explanation
+                .preserves_human_decision(&after.explanation)
+            && self.anchor.preserves_human_decision(&after.anchor)
+            && self
+                .disposition
+                .preserves_human_decision(&after.disposition)
+            && self
+                .destination_override
+                .preserves_human_decision(&after.destination_override)
+            && self.review == after.review
+    }
+
+    /// Comprueba que la nota solo contiene valores propuestos por etapas
+    /// automáticas, sin decisiones humanas, descartes, revisión ni
+    /// `Excluded` (§4.4, §5). Es la condición para crearla en modo pipeline.
+    pub fn is_pure_proposal(&self) -> bool {
+        *self.disposition.value() != NoteDisposition::Excluded
+            && self.term.is_pure_proposal()
+            && self.explanation.is_pure_proposal()
+            && self.anchor.is_pure_proposal()
+            && self.disposition.is_pure_proposal()
+            && self.destination_override.is_pure_proposal()
+            && self.review == Review::pending()
+    }
+
     /// Algún campo contiene una decisión humana protegida.
     pub fn has_human_field(&self) -> bool {
         self.term.is_protected()
