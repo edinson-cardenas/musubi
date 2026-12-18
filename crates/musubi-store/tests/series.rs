@@ -7,8 +7,8 @@ use common::{command, fixture, series_snapshot};
 use musubi_domain::stages::translation::{Gender, GlossaryEntry, KnownCharacter};
 use musubi_domain::{CharacterId, EditorialText, SequentialIdGenerator, TargetLanguage};
 use musubi_store::{
-    ConstraintKind, DatabaseKind, EntityKind, EntitySnapshot, Precondition, Project, SeriesStore,
-    SeriesVersion, StoreError,
+    ConstraintKind, DatabaseKind, EntityKind, EntitySnapshot, Project, SeriesStore, SeriesVersion,
+    StoreError,
 };
 
 fn entry(source: &str, target: &str) -> GlossaryEntry {
@@ -132,7 +132,7 @@ fn the_chapter_keeps_the_applied_series_version_in_its_own_database() {
 
     let applied = fixture.project.applied_series().unwrap();
     assert_eq!(applied, fixture.series);
-    let base = Precondition::Revision(fixture.project.revision().unwrap());
+    let base = fixture.project.revisions().unwrap().expect_all();
     fixture
         .project
         .commit(base, &command("chapter.adopt-series"), |writer| {
@@ -160,7 +160,7 @@ fn the_chapter_keeps_the_applied_series_version_in_its_own_database() {
     );
     drop(project);
     let (mut project, _) = Project::open(&root).unwrap();
-    let base = Precondition::Revision(project.revision().unwrap());
+    let base = project.revisions().unwrap().expect_all();
     assert_eq!(
         project
             .commit(base, &command("chapter.adopt-series"), |writer| {

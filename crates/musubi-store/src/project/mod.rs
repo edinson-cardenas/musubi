@@ -13,12 +13,14 @@
 //! el bloqueo entre aperturas (véase `lock`).
 //!
 //! Toda modificación pasa por [`Project::commit`]: una transacción
-//! `IMMEDIATE` comprueba la revisión de partida, aplica las escrituras del
+//! `IMMEDIATE` comprueba las revisiones de partida de los alcances que toca
+//! el comando ([`crate::RevisionScope`]), aplica las escrituras del
 //! [`ChapterWriter`], registra cada cambio de entidad en `project_events` con
 //! su estado anterior y posterior, valida con el dominio las páginas, notas y
-//! parches afectados y confirma la revisión nueva. Si algo falla no queda
-//! nada escrito. Las lecturas públicas usan una transacción de lectura, de
-//! modo que todo lo que devuelve un método procede de la misma instantánea.
+//! parches afectados y confirma la revisión nueva, que pasa a ser la de cada
+//! alcance cambiado. Si algo falla no queda nada escrito. Las lecturas
+//! públicas usan una transacción de lectura, de modo que todo lo que devuelve
+//! un método, incluidas sus revisiones, procede de la misma instantánea.
 //! Las operaciones son bloqueantes: el pipeline las ejecuta fuera de los
 //! trabajadores asíncronos (§3.2).
 
@@ -26,13 +28,15 @@ mod read;
 mod units;
 mod writer;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use musubi_domain::{
-    AssetRef, Chapter, ChapterContent, CleanPatch, CulturalNote, Page, PageContent, PageId, Panel,
-    TextRegion, UnitState,
+    AssetRef, Chapter, ChapterContent, CleanPatch, CulturalNote, Page, PageContent, PageId,
+    PageNote, Panel, PanelConflictRecord, ReconciliationPlan, RegionConflictRecord, TextRegion,
+    UnitState,
 };
 use rusqlite::{Connection, TransactionBehavior, params};
 
@@ -41,13 +45,17 @@ use crate::codec::{self, wire_names};
 use crate::error::{DatabaseKind, StoreError};
 use crate::lock::{LOCK_FILE, ProjectLock};
 use crate::paths::{self, DirectoryState};
-use crate::revision::{CommandKind, Committed, Precondition, ProjectRevision};
+use crate::revision::{
+    CommandKind, Committed, Precondition, ProjectRevision, RevisionScope, Revisions,
+};
 use crate::schema::{self, OpenMode};
 use crate::series::SeriesSnapshot;
 
 use read::{
-    insert_revision, load_chapter_content, load_page_content, read_applied_series, read_chapter,
-    read_history, read_in_use, read_protected, read_registered, registered_len,
+    ChapterRow, ConflictElement, insert_revision, load_chapter_content, load_page_content,
+    page_notes, read_all_revisions, read_applied_series, read_archived_notes, read_archived_panels,
+    read_archived_regions, read_chapter, read_conflicts, read_history, read_in_use,
+    read_page_revision, read_protected, read_registered, registered_len,
 };
 use units::read_units;
 pub use writer::ChapterWriter;
@@ -102,6 +110,14 @@ impl EntityKind {
             Self::Chapter | Self::Series | Self::Page => false,
         }
     }
+
+    /// Entidades que se pueden archivar (§4.4).
+    const fn archivable(self) -> bool {
+        match self {
+            Self::Panel | Self::Region | Self::Note => true,
+            Self::Chapter | Self::Series | Self::Page | Self::Patch => false,
+        }
+    }
 }
 
 /// Estado completo de una entidad en un punto del historial.
@@ -117,8 +133,10 @@ pub enum EntitySnapshot {
 }
 
 /// Cambio de una entidad dentro de una revisión. `before` es `None` en una
-/// creación y `after` es `None` en un borrado. Con las posiciones basta para
-/// deshacer o rehacer el cambio en otra sesión (S1.5).
+/// creación y `after` es `None` en un borrado. Un archivado o una
+/// restauración guardan el mismo estado antes y después y cambian solo
+/// `before_archived` y `after_archived`. Con las posiciones y esas marcas
+/// basta para deshacer o rehacer el cambio en otra sesión (S1.5).
 #[derive(Debug, Clone, PartialEq)]
 pub struct EntityChange {
     pub entity: EntityKind,
@@ -129,8 +147,64 @@ pub struct EntityChange {
     /// `apply_order` de parches) antes y después del cambio.
     pub before_position: Option<u64>,
     pub after_position: Option<u64>,
+    /// La viñeta, región o nota estaba archivada antes o después del cambio.
+    pub before_archived: bool,
+    pub after_archived: bool,
     /// Recursos que usan el estado anterior o el posterior.
     pub assets: Vec<AssetKey>,
+}
+
+/// Alcances cuya revisión debe declarar la confirmación de un plan de
+/// reconciliación: las páginas de [`ReconciliationPlan::required_pages`].
+pub trait RequiredScopes {
+    fn required_scopes(&self) -> BTreeSet<RevisionScope>;
+}
+
+impl<Id: Copy + Ord, D: Clone + PartialEq> RequiredScopes for ReconciliationPlan<Id, D> {
+    fn required_scopes(&self) -> BTreeSet<RevisionScope> {
+        self.required_pages()
+            .iter()
+            .map(|page| RevisionScope::Page(*page))
+            .collect()
+    }
+}
+
+/// Viñeta, región o nota archivada con su ID, consultable y restaurable.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Archived<T> {
+    pub value: T,
+    /// Confirmación que la archivó.
+    pub archived_in: ProjectRevision,
+}
+
+/// Conflictos de reconciliación pendientes de una página (§4.4).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PageConflicts {
+    pub regions: Vec<RegionConflictRecord>,
+    pub panels: Vec<PanelConflictRecord>,
+}
+
+impl PageConflicts {
+    pub fn is_empty(&self) -> bool {
+        self.regions.is_empty() && self.panels.is_empty()
+    }
+}
+
+/// Conflictos guardados de una página.
+pub(crate) fn decode_page_conflicts(
+    connection: &Connection,
+    page_id: PageId,
+) -> Result<PageConflicts, StoreError> {
+    let mut conflicts = PageConflicts::default();
+    if let Some(text) = read_conflicts(connection, page_id, ConflictElement::Region)? {
+        conflicts.regions =
+            read::decode_json("reconciliation", &text, codec::decode_region_conflicts)?;
+    }
+    if let Some(text) = read_conflicts(connection, page_id, ConflictElement::Panel)? {
+        conflicts.panels =
+            read::decode_json("reconciliation", &text, codec::decode_panel_conflicts)?;
+    }
+    Ok(conflicts)
 }
 
 /// Revisión confirmada con el comando que la produjo y sus cambios.
@@ -171,11 +245,11 @@ pub enum AssetProblemKind {
 pub struct AssetProblem {
     pub asset: AssetKey,
     pub kind: AssetProblemKind,
-    /// `true` si lo referencia el estado vigente: una página, una región, un
-    /// parche o la salida de una unidad de trabajo. `false` si solo lo
-    /// referencian el historial o el registro de recursos (por ejemplo, la
-    /// máscara anterior a una corrección); no impide trabajar, pero impide
-    /// restaurar ese estado.
+    /// `true` si lo referencia el estado vigente: una página, una región
+    /// activa, un parche o la salida de una unidad de trabajo. `false` si
+    /// solo lo referencian el historial, el registro de recursos o una
+    /// región archivada (por ejemplo, la máscara anterior a una corrección);
+    /// no impide trabajar, pero impide restaurar ese estado.
     pub in_use: bool,
 }
 
@@ -350,64 +424,166 @@ impl Project {
         self.root.join(EXPORTS_DIRECTORY)
     }
 
-    /// Ejecuta lecturas en una transacción de lectura y devuelve también la
-    /// revisión de esa misma instantánea.
+    /// Ejecuta lecturas en una transacción de lectura: todo lo que devuelve
+    /// procede de la misma instantánea.
     fn read<T>(
         &self,
-        read: impl FnOnce(&Connection) -> Result<T, StoreError>,
-    ) -> Result<(T, ProjectRevision), StoreError> {
+        read: impl FnOnce(&Connection, &ChapterRow) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
         let transaction = self.connection.unchecked_transaction()?;
-        let revision = read_chapter(&transaction)?.revision;
-        let value = read(&transaction)?;
-        Ok((value, revision))
+        let row = read_chapter(&transaction)?;
+        read(&transaction, &row)
     }
 
+    /// Revisión del alcance de una página en la instantánea.
+    fn page_revisions(
+        connection: &Connection,
+        row: &ChapterRow,
+        page_id: PageId,
+    ) -> Result<Revisions, StoreError> {
+        let page =
+            read_page_revision(connection, page_id, row.revision)?.ok_or(StoreError::NotFound {
+                entity: "la página",
+            })?;
+        Ok(Revisions::new(
+            row.revision,
+            BTreeMap::from([(RevisionScope::Page(page_id), page)]),
+        ))
+    }
+
+    /// Última confirmación del proyecto (contador global del historial).
     pub fn revision(&self) -> Result<ProjectRevision, StoreError> {
-        Ok(self.read(|_| Ok(()))?.1)
+        self.read(|_, row| Ok(row.revision))
+    }
+
+    /// Revisiones del capítulo y de todas las páginas.
+    pub fn revisions(&self) -> Result<Revisions, StoreError> {
+        self.read(|connection, row| {
+            Ok(Revisions::new(
+                row.revision,
+                read_all_revisions(connection, row)?,
+            ))
+        })
     }
 
     pub fn chapter(&self) -> Result<Chapter, StoreError> {
-        Ok(self
-            .read(|connection| Ok(read_chapter(connection)?.chapter))?
-            .0)
+        self.read(|_, row| Ok(row.chapter.clone()))
     }
 
     /// Versión de la serie aplicada al capítulo y sus datos.
     pub fn applied_series(&self) -> Result<SeriesSnapshot, StoreError> {
-        Ok(self.read(read_applied_series)?.0)
+        self.read(|connection, _| read_applied_series(connection))
     }
 
-    /// Capítulo completo, validado con el dominio, y la revisión a la que
-    /// corresponde.
-    pub fn load(&self) -> Result<(ChapterContent, ProjectRevision), StoreError> {
-        let (content, revision) = self.read(load_chapter_content)?;
-        content.validate()?;
-        Ok((content, revision))
-    }
-
-    /// Página con sus viñetas y regiones y la revisión a la que corresponde.
-    pub fn page(&self, page_id: PageId) -> Result<(PageContent, ProjectRevision), StoreError> {
-        let (page, revision) = self.read(|connection| load_page_content(connection, page_id))?;
-        let page = page.ok_or(StoreError::NotFound {
-            entity: "la página",
+    /// Capítulo completo, validado con el dominio, y las revisiones del
+    /// capítulo y de todas las páginas en la misma instantánea.
+    pub fn load(&self) -> Result<(ChapterContent, Revisions), StoreError> {
+        let (content, revisions) = self.read(|connection, row| {
+            Ok((
+                load_chapter_content(connection)?,
+                Revisions::new(row.revision, read_all_revisions(connection, row)?),
+            ))
         })?;
-        Ok((page, revision))
+        content.validate()?;
+        Ok((content, revisions))
+    }
+
+    /// Página activa con sus viñetas y regiones y la revisión de su alcance
+    /// en la misma instantánea.
+    pub fn page(&self, page_id: PageId) -> Result<(PageContent, Revisions), StoreError> {
+        self.read(|connection, row| {
+            let page = load_page_content(connection, page_id)?.ok_or(StoreError::NotFound {
+                entity: "la página",
+            })?;
+            Ok((page, Self::page_revisions(connection, row, page_id)?))
+        })
+    }
+
+    /// Página activa, notas activas que originan o anclan alguna de sus
+    /// regiones, con las páginas de esas regiones, y las revisiones de la
+    /// página y de esas otras páginas, en la misma instantánea. Es la entrada
+    /// de la reconciliación (§4.4): el plan se calcula con esta lectura y con
+    /// los conflictos persistidos ([`Self::conflicts`]) para conservar los
+    /// IDs reservados de las propuestas, se confirma declarando
+    /// [`RequiredScopes::required_scopes`] con estas revisiones
+    /// ([`Revisions::expect`]) y se aplica con
+    /// [`ChapterWriter::apply_region_plan`].
+    pub fn page_with_notes(
+        &self,
+        page_id: PageId,
+    ) -> Result<(PageContent, Vec<PageNote>, Revisions), StoreError> {
+        self.read(|connection, row| {
+            let page = load_page_content(connection, page_id)?.ok_or(StoreError::NotFound {
+                entity: "la página",
+            })?;
+            let notes = page_notes(connection, page_id)?;
+            let mut scopes = BTreeMap::new();
+            let pages = notes
+                .iter()
+                .flat_map(|note| [note.origin_page, note.anchor_page])
+                .chain([page_id]);
+            for page in pages {
+                let revision = read_page_revision(connection, page, row.revision)?.ok_or(
+                    StoreError::NotFound {
+                        entity: "la página",
+                    },
+                )?;
+                scopes.insert(RevisionScope::Page(page), revision);
+            }
+            Ok((page, notes, Revisions::new(row.revision, scopes)))
+        })
+    }
+
+    /// Regiones archivadas de una página y la revisión de su alcance.
+    pub fn archived_regions(
+        &self,
+        page_id: PageId,
+    ) -> Result<(Vec<Archived<TextRegion>>, Revisions), StoreError> {
+        self.read(|connection, row| {
+            let revisions = Self::page_revisions(connection, row, page_id)?;
+            Ok((read_archived_regions(connection, page_id)?, revisions))
+        })
+    }
+
+    /// Viñetas archivadas de una página y la revisión de su alcance.
+    pub fn archived_panels(
+        &self,
+        page_id: PageId,
+    ) -> Result<(Vec<Archived<Panel>>, Revisions), StoreError> {
+        self.read(|connection, row| {
+            let revisions = Self::page_revisions(connection, row, page_id)?;
+            Ok((read_archived_panels(connection, page_id)?, revisions))
+        })
+    }
+
+    /// Notas archivadas del capítulo.
+    pub fn archived_notes(&self) -> Result<Vec<Archived<CulturalNote>>, StoreError> {
+        self.read(|connection, _| read_archived_notes(connection))
+    }
+
+    /// Conflictos de reconciliación pendientes de una página y la revisión
+    /// de su alcance.
+    pub fn conflicts(&self, page_id: PageId) -> Result<(PageConflicts, Revisions), StoreError> {
+        self.read(|connection, row| {
+            let revisions = Self::page_revisions(connection, row, page_id)?;
+            Ok((decode_page_conflicts(connection, page_id)?, revisions))
+        })
     }
 
     pub fn unit_states(&self) -> Result<Vec<StoredUnit>, StoreError> {
-        Ok(self.read(|connection| read_units(connection, None))?.0)
+        self.read(|connection, _| read_units(connection, None))
     }
 
     /// Historial completo en orden de revisión.
     pub fn history(&self) -> Result<Vec<RevisionRecord>, StoreError> {
-        Ok(self.read(read_history)?.0)
+        self.read(|connection, _| read_history(connection))
     }
 
     /// Lee un recurso confirmado, acotado a su tamaño registrado y
     /// comprobando su huella.
     pub fn read_asset(&self, asset: &AssetRef) -> Result<Vec<u8>, StoreError> {
-        let (length, _) =
-            self.read(|connection| registered_len(connection, AssetKey::from(*asset)))?;
+        let length =
+            self.read(|connection, _| registered_len(connection, AssetKey::from(*asset)))?;
         let length = length.ok_or(StoreError::NotFound {
             entity: "el recurso",
         })?;
@@ -415,7 +591,11 @@ impl Project {
     }
 
     /// Confirma un comando o una unidad del pipeline en una transacción
-    /// corta. Si `apply` no cambia nada no se crea una revisión.
+    /// corta. Comprueba antes las revisiones de partida de
+    /// `precondition`: un alcance que cambió desde la lectura devuelve
+    /// [`StoreError::ScopeConflict`] sin ejecutar `apply`. Si `apply` no
+    /// cambia nada no se crea una revisión. Si cambia algo, la revisión nueva
+    /// pasa a ser la de cada alcance cambiado.
     pub fn commit<T>(
         &mut self,
         precondition: Precondition,
@@ -426,32 +606,63 @@ impl Project {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let row = read_chapter(&transaction)?;
-        let guarded = match precondition {
-            Precondition::Revision(expected) if expected != row.revision => {
-                return Err(StoreError::RevisionConflict {
-                    expected: expected.get(),
-                    current: row.revision.get(),
-                });
+        let guarded: Option<BTreeSet<RevisionScope>> = match precondition {
+            Precondition::Expected(expected) => {
+                for (scope, revision) in &expected {
+                    let current = match scope {
+                        RevisionScope::Chapter => row.settings_revision,
+                        RevisionScope::Page(page) => {
+                            read_page_revision(&transaction, *page, row.revision)?.ok_or(
+                                StoreError::NotFound {
+                                    entity: "la página",
+                                },
+                            )?
+                        }
+                    };
+                    if current != *revision {
+                        return Err(StoreError::ScopeConflict {
+                            scope: *scope,
+                            expected: revision.get(),
+                            current: current.get(),
+                        });
+                    }
+                }
+                Some(expected.into_keys().collect())
             }
-            Precondition::Revision(_) => true,
-            Precondition::CheckedByCaller => false,
+            Precondition::CheckedByCaller => None,
         };
-        let next = row.revision.next()?;
-        insert_revision(&transaction, next, Some(row.revision), command)?;
+        let current = row.revision;
+        let next = current.next()?;
+        insert_revision(&transaction, next, Some(current), command)?;
         let mut writer = ChapterWriter::new(&transaction, &self.assets, next, row.chapter, guarded);
         let value = apply(&mut writer)?;
         if writer.writes == 0 {
             return Ok(Committed {
-                version: row.revision,
+                version: current,
                 changed: false,
                 value,
             });
         }
         writer.validate()?;
+        let touched = std::mem::take(&mut writer.touched);
+        drop(writer);
+        let next_sql = next.to_sql()?;
         transaction.execute(
             "UPDATE chapter SET revision = ?1 WHERE singleton = 1",
-            [next.to_sql()?],
+            [next_sql],
         )?;
+        for scope in touched {
+            match scope {
+                RevisionScope::Chapter => transaction.execute(
+                    "UPDATE chapter SET settings_revision = ?1 WHERE singleton = 1",
+                    [next_sql],
+                )?,
+                RevisionScope::Page(page) => transaction.execute(
+                    "UPDATE pages SET revision = ?1 WHERE id = ?2",
+                    params![next_sql, page.to_string()],
+                )?,
+            };
+        }
         transaction.commit()?;
         Ok(Committed {
             version: next,
@@ -462,7 +673,7 @@ impl Project {
 
     /// Comprueba los recursos registrados y busca huérfanos sin borrar nada.
     pub fn check_assets(&self, depth: CheckDepth) -> Result<AssetReport, StoreError> {
-        let ((registered, in_use, protected), _) = self.read(|connection| {
+        let (registered, in_use, protected) = self.read(|connection, _| {
             Ok((
                 read_registered(connection)?,
                 read_in_use(connection)?,
@@ -562,9 +773,9 @@ fn initialize(root: &Path, chapter: &Chapter, series: &SeriesSnapshot) -> Result
     let chapter_json = codec::canonical(&codec::chapter(chapter));
     let snapshot_json = series.canonical();
     transaction.execute(
-        "INSERT INTO chapter(singleton, id, series_id, data, revision, series_version,
-                             series_snapshot, series_fingerprint)
-         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO chapter(singleton, id, series_id, data, revision, settings_revision,
+                             series_version, series_snapshot, series_fingerprint)
+         VALUES (1, ?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7)",
         params![
             chapter.id.to_string(),
             chapter.series_id.to_string(),
@@ -575,7 +786,7 @@ fn initialize(root: &Path, chapter: &Chapter, series: &SeriesSnapshot) -> Result
             series.fingerprint().as_bytes().as_slice(),
         ],
     )?;
-    ChapterWriter::new(&transaction, &assets, revision, chapter.clone(), true).record_creation(
+    ChapterWriter::new(&transaction, &assets, revision, chapter.clone(), None).record_creation(
         &chapter_json,
         &series.series().id.to_string(),
         &snapshot_json,

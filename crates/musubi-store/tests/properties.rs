@@ -253,7 +253,7 @@ proptest! {
         for (field, action) in steps {
             apply(&mut region, &values, field, action);
         }
-        let base = Precondition::Revision(fixture.project.revision().unwrap());
+        let base = fixture.project.revisions().unwrap().expect_all();
         let original = fixture.content.pages[0].regions[0].clone();
         let committed = fixture
             .project
@@ -302,7 +302,7 @@ proptest! {
         let mut fixture = fixture();
         let values = Values::new(&fixture);
         // El pipeline lee la región antes de que el editor la cambie.
-        let (read, read_revision) = fixture.project.load().unwrap();
+        let (read, read_revisions) = fixture.project.load().unwrap();
         let stale = read.pages[0].regions[1].clone();
         let region_id = stale.id();
 
@@ -313,7 +313,7 @@ proptest! {
         let human = fixture
             .project
             .commit(
-                Precondition::Revision(read_revision),
+                read_revisions.expect_all(),
                 &common::command("region.edit"),
                 |writer| writer.put_region(&edited),
             )
@@ -352,7 +352,8 @@ proptest! {
             )
             .unwrap();
         prop_assert_eq!(&committed.value, &expected_outcomes);
-        let (loaded, revision) = fixture.project.load().unwrap();
+        let (loaded, revisions) = fixture.project.load().unwrap();
+        let revision = revisions.commit();
         let stored = &loaded.pages[0].regions[1];
         prop_assert_eq!(stored, &expected);
         let protected = decisions(&edited);

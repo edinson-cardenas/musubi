@@ -1,5 +1,5 @@
-//! Dominio de Musubi: tipos del modelo de datos, reglas puras de edición y
-//! revisión, y contratos de las etapas (§4, §6.1).
+//! Dominio de Musubi: tipos del modelo de datos, reglas puras de edición,
+//! revisión, reconciliación y orden, y contratos de las etapas (§4, §6.1).
 //!
 //! El crate no hace E/S ni depende de otros crates de Musubi (§3.1). No lee
 //! relojes ni fuentes de aleatoriedad: los ULID nuevos se obtienen de un
@@ -36,10 +36,12 @@ pub mod image;
 pub mod issue;
 pub mod language;
 pub mod note;
+pub mod order;
 pub mod page;
 pub mod patch;
 pub mod progress;
 pub mod project;
+pub mod reconcile;
 pub mod region;
 pub mod review;
 pub mod stages;
@@ -70,6 +72,13 @@ pub use page::{
 pub use patch::{CleanPatch, PatchAction, PatchApplicability};
 pub use progress::{RegionUnits, Stage, StageKind, UnitScope, UnitState, UnitStatus};
 pub use project::{Chapter, ChapterContent, Series};
+pub use reconcile::{
+    CONTAINMENT_THRESHOLD, ConflictReason, DetectionOutcome, ExistingOutcome, IOU_THRESHOLD,
+    Intervention, PageNote, PanelChanges, PanelConflictRecord, PanelDetection, PanelPlan,
+    PendingProposal, PlannedDetection, ReconcileError, ReconciliationConflict, ReconciliationPlan,
+    RegionChanges, RegionConflictRecord, RegionDetection, RegionPlan, note_has_intervention,
+    panel_intervention, reconcile_panels, reconcile_regions, region_intervention,
+};
 pub use region::{BackgroundTreatment, RegionKind, Register, TextRegion, TextRegionParts};
 pub use review::{Review, ReviewError, ReviewStatus};
 pub use style::{ChapterStyle, NOTE_PREFIX, NoteTextError, StyleGuide, StyleGuideError};

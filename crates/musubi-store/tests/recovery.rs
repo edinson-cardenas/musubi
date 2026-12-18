@@ -18,7 +18,8 @@ use musubi_domain::{
     AssetRole, MaskExtent, MaskQuality, PageId, StageKind, UnitScope, UnitState, UnitStatus,
 };
 use musubi_store::{
-    AssetProblem, AssetProblemKind, CheckDepth, PROJECT_DATABASE, Precondition, Project, StoreError,
+    AssetProblem, AssetProblemKind, CheckDepth, PROJECT_DATABASE, Precondition, Project,
+    RevisionScope, StoreError,
 };
 
 const CHILD_ROOT: &str = "MUSUBI_STORE_TEST_CRASH_ROOT";
@@ -186,7 +187,7 @@ fn replace_bubble_mask(fixture: &mut Fixture) -> musubi_store::PublishedAsset {
         ),
         Some(hash(80)),
     );
-    let base = Precondition::Revision(fixture.project.revision().unwrap());
+    let base = fixture.project.revisions().unwrap().expect_all();
     fixture
         .project
         .commit(base, &command("region.set-bubble-mask"), |writer| {
@@ -255,6 +256,46 @@ fn a_missing_asset_used_only_by_history_is_not_in_use() {
         report.problems,
         vec![AssetProblem {
             asset: old_mask.key(),
+            kind: AssetProblemKind::Missing,
+            in_use: false,
+        }]
+    );
+    assert!(report.orphans.is_empty());
+}
+
+#[test]
+fn an_asset_used_only_by_an_archived_region_is_not_in_use() {
+    let mut fixture = fixture();
+    let page = fixture.page_id(1);
+    let region = fixture.content.pages[1].regions[0].id();
+    let note = fixture
+        .content
+        .notes
+        .iter()
+        .find(|note| note.origin_region_id() == region)
+        .unwrap()
+        .id();
+    let (_, revisions) = fixture.project.page(page).unwrap();
+    fixture
+        .project
+        .commit(
+            revisions.expect([RevisionScope::Page(page)]).unwrap(),
+            &command("region.archive"),
+            |writer| {
+                writer.archive_note(note)?;
+                writer.archive_region(region)
+            },
+        )
+        .unwrap();
+    let mask = fixture.asset("text-mask-2");
+    let path = asset_path(&fixture.root, &mask);
+    make_writable(&path);
+    std::fs::remove_file(&path).unwrap();
+    let report = fixture.project.check_assets(CheckDepth::Quick).unwrap();
+    assert_eq!(
+        report.problems,
+        vec![AssetProblem {
+            asset: mask.key(),
             kind: AssetProblemKind::Missing,
             in_use: false,
         }]

@@ -4,7 +4,7 @@
 |-------|--------|------------------------------------|
 | S1.1 | Verificada en Windows | `musubi-domain` con tipos, protección de ediciones humanas por tipos y contratos de etapa. 99 pruebas del dominio |
 | S1.2 | Verificada en Windows | `musubi-store` con migraciones de `project.sqlite` y `series.sqlite`, historial, recursos inmutables por huella y recuperación. 76 pruebas del almacén |
-| S1.3 | Pendiente | Reconciliación y orden editorial |
+| S1.3 | Verificada en Windows | Reconciliación con fusiones, divisiones, conflictos y orden persistido, revisión por página y capítulo. 282 pruebas (1 ignorada) |
 | S1.4 | Pendiente | Orquestación, caché y reanudación |
 | S1.5 | Pendiente | Comandos editoriales e historial |
 | S1.6 | Pendiente | Creación, reanudación e inspección en CLI |
@@ -124,7 +124,7 @@ La salida de cada ronda, con el código de salida de cada orden, se conservó en
 - una copia de `AssetStore` no llevaba bloqueo.
 
 **Pendiente.**
-- Antes de S1.4 hay que decidir si la revisión de partida es global o por entidad. Con el contador global, una confirmación del pipeline que archive o borre regiones (§4.4, S1.3) choca con cualquier edición concurrente del editor.
+- La revisión de partida global o por entidad se resolvió en S1.3 (2026-12-18): cada página y el capítulo tienen su revisión; el contador global solo ordena el historial (§6.2).
 - S1.4:
   - Valida el contrato de `CheckedByCaller` y no deja que un cierre de `update_*` cambie campos humanos ni aprobaciones.
   - Retira las aprobaciones afectadas antes de la exportación final, porque el almacén conserva su registro aunque haya perdido vigencia.
@@ -141,4 +141,50 @@ La salida de cada ronda, con el código de salida de cada orden, se conservó en
   - la propiedad varía solo regiones;
   - el bloqueo exclusivo espera, en lugar de devolver `ProjectInUse` de inmediato, si otra apertura lo acaba de tomar.
 
-La siguiente tarea planificada es [S1.3, reconciliación y orden editorial](../../plan-de-trabajo.md#s13-reconciliación-y-orden-editorial).
+## S1.3 Reconciliación y orden editorial
+
+Verificación del 2026-12-18 en Windows x64 con Rust 1.100.0 (`0ef1bc386`). El SHA-256 del lockfile probado es `83C2F0F266843506A7938146FDBF866914F1584A2D845066D41D36247BC64B76`. Implementó `domain-store` en `crates/musubi-domain/` (`order.rs`, `reconcile/` y `tracked.rs`) y `crates/musubi-store/` (migración, códec, revisiones por alcance, archivo, conflictos y comandos). El coordinador completó las correcciones de formato y Clippy de las pruebas, reparó la codificación UTF-8 de `crates/musubi-domain/tests/reconciliation.rs`, añadió el caso de umbral de cobertura con IoU < 0,5 y ejecutó las mutaciones.
+
+| Comprobación | Resultado |
+|--------------|-----------|
+| `cargo fmt --all -- --check` | Aprobada |
+| `cargo check --locked --workspace` | Aprobada |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings`, también con `--all-features` | Aprobada |
+| `cargo test --locked --workspace` | Aprobada. 282 pruebas superadas y 1 ignorada, el proceso hijo de la prueba de interrupción. Dominio: 64 unitarias, 8 de protección humana, 51 de reconciliación, 23 de referencias y 13 de contratos de etapa. Almacén: 30 unitarias, 3 de concurrencia, 2 de propiedades, 13 de reconciliación, 10 de recuperación (1 ignorada), 18 de referencias, 9 de ida y vuelta, 9 de alcances y 5 de serie |
+| `cargo deny --locked check` | Avisos de seguridad, dependencias prohibidas, licencias y orígenes aprobados con `cargo-deny` 0.22.2. Solo quedan los avisos de crates duplicados que ya estaban en `main` |
+| `cargo metadata --locked --format-version 1 --no-deps` | `musubi-domain` solo depende de `thiserror` y `ulid`; `musubi-store` solo depende internamente de `musubi-domain`; ningún crate de `crates/*` depende de Tauri, como exige §3.1 |
+
+La salida final, con los códigos de salida, está en `target/s1-3/comprobaciones-r12.txt`, con `r10.txt` y `r11.txt` como ejecuciones previas y `comprobaciones-r2.txt` a `r7.txt` conservando las rondas intermedias. Las mutaciones de la ronda 3 quedaron en `target/s1-3/mutaciones-r3-ejecutadas.txt`: 10 de 10 detectadas y cada archivo restaurado con su SHA-256 idéntico; la mutación del umbral de `IgnoreOverlap` sobrevivió la primera vez y se añadió el caso de cobertura exactamente 0,5 con IoU 0,333 que ahora la detecta.
+
+**Criterio de cierre.**
+- Las pruebas de propiedades cubren regiones y viñetas con un oráculo independiente, un generador equilibrado (50 % sin intervención, 10 % `Ignore`, 40 % intervenidas) y casos de fusión, división, empate, desaparición, nueva detección, `IgnoreOverlap` y orden editorial.
+- El reprocesado conserva el trabajo editorial y los IDs: las propiedades comprueban invariantes por pasada (campos protegidos, `Ignore`, revisión, secuencia manual, ordinales contiguos, notas), determinismo con cualquier orden de entrada, punto fijo al redetectar las cajas vigentes, idempotencia cuando `apply` no cambia el estado, convergencia acotada cuando actualiza geometría o tipo automáticos y reaplicación del mismo plan (`StalePlan` si cambió el conjunto de elementos).
+- Una inserción nueva entre regiones o viñetas fijadas no altera su orden relativo; la secuencia manual y los ordinales derivados se persisten y se reabren.
+
+**Diseño.**
+- **Reconciliación (§4.4).** `reconcile_regions` y `reconcile_panels` son funciones puras sobre el estado de la página, las detecciones y los conflictos persistidos. Orden canónico de detecciones y elementos; fases: regiones `Ignore`, divisiones, fusiones, emparejamiento uno a uno por IoU, y elementos sin pareja con agrupación de conflictos. Los umbrales de IoU y cobertura (0,5) son inclusivos. Los conflictos que comparten elemento o detección se agrupan; las detecciones pendientes conservan un ULID reservado y no crean regiones.
+- **Intervención editorial.** Campo humano o despejado, posición fijada en la secuencia, revisión distinta de `Pending`, nota editada o revisada, y en viñetas asociación humana de región. Un valor humano liberado no cuenta. Una propuesta automática nunca cambia un campo protegido ni `Ignore`.
+- **Idempotencia de conflictos.** Los planes reciben los conflictos anteriores y reutilizan el ULID de una propuesta con la detección completa igual; el almacén compara el JSON canónico y no escribe ni crea revisión si no cambia (`Committed.changed == false`).
+- **Archivado y restauración.** Viñetas, regiones y notas archivadas conservan su fila, ID y posición con `archived_revision`; las notas sin intervención se archivan con su región y las intervenidas bloquean el archivado. Los conflictos viven en `reconciliation_conflicts` por página y elemento y se purgan al archivar o borrar.
+- **Revisión por alcance (§6.2).** `chapter.settings_revision` y `pages.revision` guardan la última confirmación de cada alcance; `RevisionScope`, `Revisions` y `Precondition::Expected` validan solo los alcances que toca cada comando. Las notas avanzan la revisión de las páginas de su región de origen y de su anclaje; los parches, la de su página; la versión de serie y los ajustes del capítulo, la del capítulo; los estados de unidad y la confirmación de recursos solo avanzan el contador global.
+- **Orden editorial.** `merge_order` conserva la secuencia manual y coloca cada elemento nuevo tras el elemento fijado que lo precede en el orden automático; `provisional_order` ordena de arriba abajo y de derecha a izquierda hasta que S3.4 calcule el orden de lectura; `derive_ordinals` unifica la derivación en regiones, viñetas y `renumber`.
+- **Migración.** Se modificó la v1 de `project.sqlite` porque S1.2 aún no estaba integrada en `main` y no había bases publicadas (decisión del usuario del 2026-12-18). A partir de la integración, todo cambio va en una migración nueva.
+
+**Decisiones del usuario (2026-12-18).**
+
+| Asunto | Decisión |
+|--------|----------|
+| Cobertura de fusión y división | Umbral 0,5 inclusivo y provisional, calibrado en el Sprint 3 con el corpus anotado |
+| Intervención editorial | Campo humano o despejado, posición fijada, revisión distinta de `Pending` (aunque la aprobación esté obsoleta), nota editada o revisada y asociación humana de viñeta; un valor liberado no cuenta |
+| Absorción por `Ignore` | IoU ≥ 0,5 o al menos la mitad del área de la detección dentro de la región; una detección que la envuelve y desborda no se absorbe; `Ignore` que abarca otra región es conflicto |
+| Revisión de partida | Por página y capítulo; el contador global solo ordena el historial |
+| Conflictos e historial | Propios de la reconciliación; si entran en deshacer/rehacer se decide en S1.5 |
+
+**Revisiones.** Tres rondas. En la primera, `spec-conformance`, `rust-quality` y `test-qa` no aprobaron por la absorción silenciosa en `Ignore`, los alcances de revisión y la debilidad de las propiedades. En la segunda, no aprobaron por la excepción de «pareja inequívoca» frente a §4.4, el `IgnoreOverlap` entre regiones `Ignore`, la idempotencia con propuestas pendientes, el oráculo que reutilizaba código y huecos de pruebas y calidad. En la tercera aprobaron las tres: se eliminó la excepción de pareja inequívoca, `IgnoreOverlap` incluye regiones `Ignore`, se agrupan división y fusión concurrentes, el oráculo es independiente y las propiedades siguen la definición acordada con `test-qa`. `security-privacy` no aplica: S1.3 no toca agentes, logs, credenciales, ingesta, dependencias ni exportación. Observaciones no bloqueantes atendidas: codificación UTF-8 de las pruebas y caso de umbral de cobertura con IoU menor que 0,5. Quedan como deuda menor los `assert_eq!`/`.expect()` sobre invariantes internos de `ReconciliationPlan::assemble` y que el oráculo completo se evalúa en la pasada inicial y no en cada pasada de convergencia.
+
+**Pendiente.**
+- S1.4 debe pasar a `reconcile_regions` y `reconcile_panels` los conflictos persistidos leídos con `Project::conflicts` (la API del almacén ya los expone) para conservar los IDs reservados y registrar los conflictos resultantes en la misma confirmación.
+- Añadir la cobertura de la mutación de fusión/división y de alcances en el flujo de integración del pipeline cuando exista (S1.4).
+- Los pendientes generales de S1.2 y del Sprint 1 siguen vigentes: validar `CheckedByCaller`, retirar aprobaciones obsoletas, compactación de recursos y coste de `quick_check` en S1.4; deshacer y rehacer en S1.5; CI multiplataforma antes de cerrar la Fase 1.
+
+La siguiente tarea planificada es [S1.4, orquestación, caché y reanudación](../../plan-de-trabajo.md#s14-orquestación-caché-y-reanudación).

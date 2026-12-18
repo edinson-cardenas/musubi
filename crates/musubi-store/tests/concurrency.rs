@@ -5,7 +5,7 @@ mod common;
 
 use common::{Fixture, asset_path, command, fixture};
 use musubi_domain::{AssetRole, EditorialText};
-use musubi_store::{CheckDepth, Precondition, Project, StoreError};
+use musubi_store::{CheckDepth, Project, RevisionScope, StoreError};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -23,6 +23,7 @@ fn reads_return_content_and_revision_from_the_same_snapshot() {
         ..
     } = fixture();
     let region_id = content.pages[1].regions[0].id();
+    let page_id = content.pages[1].page.id();
     let writer_root = root.clone();
     // Última revisión que el lector ha visto. El escritor no confirma la
     // siguiente hasta que el lector ve la anterior, de modo que las lecturas
@@ -33,7 +34,8 @@ fn reads_return_content_and_revision_from_the_same_snapshot() {
     let writer = std::thread::spawn(move || {
         let (mut project, _) = Project::open(&writer_root).unwrap();
         for _ in 0..COMMITS {
-            let current = project.revision().unwrap();
+            let (_, revisions) = project.page(page_id).unwrap();
+            let current = revisions.commit();
             let deadline = Instant::now() + Duration::from_secs(30);
             while writer_seen.load(Ordering::Acquire) < current.get() {
                 assert!(Instant::now() < deadline, "el lector no avanzó");
@@ -41,7 +43,7 @@ fn reads_return_content_and_revision_from_the_same_snapshot() {
             }
             project
                 .commit(
-                    Precondition::Revision(current),
+                    revisions.expect([RevisionScope::Page(page_id)]).unwrap(),
                     &command("region.edit"),
                     |writer| {
                         let text = format!("rev {}", writer.revision());
@@ -59,16 +61,22 @@ fn reads_return_content_and_revision_from_the_same_snapshot() {
 
     let mut observed = BTreeSet::new();
     while !writer.is_finished() {
-        let (loaded, revision) = project.load().unwrap();
+        let (loaded, revisions) = project.load().unwrap();
+        let revision = revisions.commit();
         let translation = loaded.pages[1].regions[0]
             .translation()
             .value()
             .map(|text| text.as_str().to_owned());
         if revision.get() > 2 {
             assert_eq!(translation, Some(format!("rev {revision}")));
+            // Cada confirmación cambia solo la página 2.
+            assert_eq!(revisions.page(page_id), Some(revision));
+            assert!(revisions.page(content.pages[0].page.id()) < Some(revision));
         }
         observed.insert(revision.get());
-        let (page, page_revision) = project.page(content.pages[1].page.id()).unwrap();
+        let (page, page_revisions) = project.page(page_id).unwrap();
+        let page_revision = page_revisions.page(page_id).unwrap();
+        assert_eq!(page_revisions.scopes().len(), 1);
         if page_revision.get() > 2 {
             assert_eq!(
                 page.regions[0]
@@ -113,7 +121,7 @@ fn cleanup_waits_for_other_openings_with_pending_publications() {
     );
     assert!(asset_path(&root, &pending).is_file());
 
-    let base = Precondition::Revision(project.revision().unwrap());
+    let base = project.revisions().unwrap().expect_all();
     project
         .commit(base, &command("pipeline.clean"), |writer| {
             writer.confirm_asset(&pending)?;

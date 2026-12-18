@@ -8,6 +8,12 @@
 //!   y [`sha256`] y [`FingerprintHasher`] calculan las huellas que el
 //!   dominio solo compara.
 //!
+//! Las revisiones de partida son por página y del capítulo
+//! ([`RevisionScope`]): un comando comprueba solo las de los alcances que
+//! toca. Los planes de reconciliación del dominio se aplican con
+//! [`ChapterWriter::apply_region_plan`] y [`ChapterWriter::apply_panel_plan`],
+//! que archivan viñetas, regiones y notas conservando su ID y su historial.
+//!
 //! El almacén reconstruye las entidades del dominio exclusivamente con sus
 //! `from_persisted` y las guarda con `into_parts`, así que un estado
 //! persistido incoherente se rechaza con [`StoreError::InvalidState`]. Las
@@ -41,9 +47,11 @@ pub use error::{ConstraintKind, DatabaseKind, StoreError};
 pub use fingerprint::{FingerprintHasher, sha256, sha256_reader};
 pub use ids::SystemIdGenerator;
 pub use project::{
-    AssetProblem, AssetProblemKind, AssetReport, CACHE_DIRECTORY, ChapterWriter, CleanupReport,
-    EXPORTS_DIRECTORY, EntityChange, EntityKind, EntitySnapshot, PROJECT_DATABASE, Project,
-    RevisionRecord, StoredUnit,
+    Archived, AssetProblem, AssetProblemKind, AssetReport, CACHE_DIRECTORY, ChapterWriter,
+    CleanupReport, EXPORTS_DIRECTORY, EntityChange, EntityKind, EntitySnapshot, PROJECT_DATABASE,
+    PageConflicts, Project, RequiredScopes, RevisionRecord, StoredUnit,
 };
-pub use revision::{CommandKind, Committed, Precondition, ProjectRevision, SeriesVersion};
+pub use revision::{
+    CommandKind, Committed, Precondition, ProjectRevision, RevisionScope, Revisions, SeriesVersion,
+};
 pub use series::{SeriesDraft, SeriesSnapshot, SeriesStore, SeriesWriter};

@@ -20,12 +20,14 @@ use musubi_domain::style::{
     QuoteStyle, TypographyGuide,
 };
 use musubi_domain::{
-    AssetRef, AssetRole, BackgroundTreatment, Chapter, ChapterStyle, CleanPatch, Confidence,
-    CulturalNote, CulturalNoteParts, EditorialText, Fingerprint, Issue, LlmFlag, MaskExtent,
-    MaskQuality, MaskRef, NoteAnchor, NoteBandPosition, NoteDestination, NoteDisposition,
-    OptionalField, Page, PageDimensions, PageParts, Panel, PanelParts, PatchAction, PersistedField,
-    PersistedTracked, PhysicalSize, PixelPoint, PixelRect, PixelSize, Point, Polygon, Provenance,
-    Rect, RegionGeometry, RegionKind, Register, ResolutionOrigin, Review, ReviewStatus, Series,
+    AssetRef, AssetRole, AutomaticProvenance, BackgroundTreatment, Chapter, ChapterStyle,
+    CleanPatch, Confidence, ConflictReason, CulturalNote, CulturalNoteParts, EditorialText,
+    Fingerprint, Issue, LlmFlag, MaskExtent, MaskQuality, MaskRef, NoteAnchor, NoteBandPosition,
+    NoteDestination, NoteDisposition, OptionalField, Page, PageDimensions, PageParts, Panel,
+    PanelConflictRecord, PanelDetection, PanelParts, PatchAction, PendingProposal, PersistedField,
+    PersistedTracked, PhysicalSize, PixelPoint, PixelRect, PixelSize, Point, Polygon, Proposal,
+    Provenance, ReconciliationConflict, Rect, RegionConflictRecord, RegionDetection,
+    RegionGeometry, RegionKind, Register, ResolutionOrigin, Review, ReviewStatus, Series,
     SourceLanguage, StateError, StyleGuide, TargetLanguage, TextRegion, TextRegionParts, Tracked,
 };
 use serde_json::{Map, Value, json};
@@ -999,6 +1001,135 @@ pub(crate) fn decode_character(value: &Value) -> Decoded<KnownCharacter> {
     })
 }
 
+// ---------------------------------------------------------------------------
+// Conflictos de reconciliación
+
+fn proposal<T>(value: Proposal<T>, encode: impl FnOnce(T) -> Value) -> Value {
+    json!({
+        "v": encode(value.value),
+        "p": name_value(provenance_name(value.provenance.into())),
+        "c": value.confidence.map_or(Value::Null, |c| f32_json(c.value())),
+        "h": optional_fingerprint(value.input_hash),
+    })
+}
+
+/// Una propuesta nunca tiene procedencia humana.
+fn decode_proposal<T>(
+    value: &Value,
+    decode: impl FnOnce(&Value) -> Decoded<T>,
+) -> Decoded<Proposal<T>> {
+    let provenance = match named(get(value, "p")?, provenance_from_name)? {
+        Provenance::Model => AutomaticProvenance::Model,
+        Provenance::Heuristic => AutomaticProvenance::Heuristic,
+        Provenance::Llm => AutomaticProvenance::Llm,
+        Provenance::Human => return Err(DecodeError::Malformed),
+    };
+    let mut proposal = Proposal::new(decode(get(value, "v")?)?, provenance);
+    proposal.confidence = optional(get(value, "c")?, |c| {
+        Confidence::new(float(c)?).map_err(|_| DecodeError::Malformed)
+    })?;
+    proposal.input_hash = optional(get(value, "h")?, decode_fingerprint)?;
+    Ok(proposal)
+}
+
+wire_names!(ConflictReason, reason_name, reason_from_name, {
+    ConflictReason::Merge => "merge",
+    ConflictReason::Split => "split",
+    ConflictReason::IgnoreOverlap => "ignore_overlap",
+    ConflictReason::Disappeared => "disappeared",
+});
+
+fn conflicts<Id: Copy + ToString, D: Clone>(
+    list: &[ReconciliationConflict<Id, D>],
+    detection: impl Fn(D) -> Value,
+) -> Value {
+    Value::Array(
+        list.iter()
+            .map(|conflict| {
+                json!({
+                    "reasons": conflict
+                        .reasons
+                        .iter()
+                        .map(|reason| name_value(reason_name(*reason)))
+                        .collect::<Vec<_>>(),
+                    "existing": conflict.existing.iter().copied().map(id).collect::<Vec<_>>(),
+                    "proposals": conflict
+                        .proposals
+                        .iter()
+                        .map(|pending| json!({
+                            "id": id(pending.id),
+                            "detection": detection(pending.detection.clone()),
+                        }))
+                        .collect::<Vec<_>>(),
+                })
+            })
+            .collect(),
+    )
+}
+
+fn decode_conflicts<Id: FromStr, D>(
+    value: &Value,
+    detection: impl Fn(&Value) -> Decoded<D>,
+) -> Decoded<Vec<ReconciliationConflict<Id, D>>> {
+    list(value, |conflict| {
+        let names = array(get(conflict, "reasons")?)?;
+        let reasons: BTreeSet<ConflictReason> = names
+            .iter()
+            .map(|name| named(name, reason_from_name))
+            .collect::<Decoded<_>>()?;
+        if reasons.len() != names.len() {
+            return Err(DecodeError::Malformed);
+        }
+        Ok(ReconciliationConflict {
+            reasons,
+            existing: list(get(conflict, "existing")?, parsed)?,
+            proposals: list(get(conflict, "proposals")?, |pending| {
+                Ok(PendingProposal {
+                    id: parsed(get(pending, "id")?)?,
+                    detection: detection(get(pending, "detection")?)?,
+                })
+            })?,
+        })
+    })
+}
+
+pub(crate) fn region_conflicts(list: &[RegionConflictRecord]) -> Value {
+    conflicts(list, |detection: RegionDetection| {
+        json!({
+            "geometry": proposal(detection.geometry, geometry),
+            "kind": proposal(detection.kind, kind),
+        })
+    })
+}
+
+pub(crate) fn decode_region_conflicts(value: &Value) -> Decoded<Vec<RegionConflictRecord>> {
+    decode_conflicts(value, |detection| {
+        let kind = decode_proposal(get(detection, "kind")?, decode_kind)?;
+        if kind.value == RegionKind::Ignore {
+            return Err(DecodeError::State(StateError::EditorOnlyValue));
+        }
+        Ok(RegionDetection {
+            geometry: decode_proposal(get(detection, "geometry")?, decode_geometry)?,
+            kind,
+        })
+    })
+}
+
+pub(crate) fn panel_conflicts(list: &[PanelConflictRecord]) -> Value {
+    conflicts(
+        list,
+        |detection: PanelDetection| json!({ "geometry": proposal(detection.geometry, geometry) }),
+    )
+}
+
+pub(crate) fn decode_panel_conflicts(value: &Value) -> Decoded<Vec<PanelConflictRecord>> {
+    decode_conflicts(value, |detection| {
+        Ok(PanelDetection {
+            geometry: decode_proposal(get(detection, "geometry")?, decode_geometry)?,
+        })
+    })
+}
+
 pub(crate) fn decode_list<T>(
     value: &Value,
     decode: impl Fn(&Value) -> Decoded<T>,
@@ -1103,6 +1234,33 @@ mod tests {
             decode_issues(&json!(["overflow", "overflow"])),
             Err(DecodeError::Malformed)
         );
+    }
+
+    #[test]
+    fn panel_conflicts_round_trip_with_proposals() {
+        use musubi_domain::PanelId;
+        let mut ids = SequentialIdGenerator::new(11);
+        let panel_id = PanelId::generate(&mut ids);
+        let detection = PanelDetection {
+            geometry: Proposal::new(
+                RegionGeometry::from_bbox(Rect::new(10.0, 20.0, 300.0, 200.0).unwrap()),
+                AutomaticProvenance::Heuristic,
+            )
+            .with_confidence(Confidence::new(0.8).unwrap())
+            .with_input_hash(Fingerprint::from_bytes([7; 32])),
+        };
+        let record = PanelConflictRecord {
+            reasons: BTreeSet::from([ConflictReason::Merge, ConflictReason::Split]),
+            existing: vec![panel_id],
+            proposals: vec![PendingProposal {
+                id: PanelId::generate(&mut ids),
+                detection: detection.clone(),
+            }],
+        };
+        let encoded = panel_conflicts(std::slice::from_ref(&record));
+        let text = canonical(&encoded);
+        let decoded = decode_panel_conflicts(&parse(&text).unwrap()).unwrap();
+        assert_eq!(decoded, vec![record]);
     }
 
     #[test]

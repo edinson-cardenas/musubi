@@ -107,6 +107,9 @@ impl<T> Proposal<T> {
 pub enum ProposalOutcome {
     /// El campo aceptaba propuestas y ahora contiene el valor propuesto.
     Applied,
+    /// La operación no tenía nada que retirar o proponer: el campo ya estaba
+    /// en el estado destino. No es un cambio.
+    Unchanged,
     /// El campo contiene un valor humano protegido y no cambia.
     RejectedHumanValue,
     /// El editor despejó el campo y no cambia.
@@ -116,8 +119,14 @@ pub enum ProposalOutcome {
 }
 
 impl ProposalOutcome {
+    /// `true` solo si el campo cambió de estado.
     pub const fn is_applied(self) -> bool {
         matches!(self, Self::Applied)
+    }
+
+    /// `true` si no había nada que cambiar.
+    pub const fn is_unchanged(self) -> bool {
+        matches!(self, Self::Unchanged)
     }
 }
 
@@ -431,6 +440,24 @@ impl<T> OptionalField<T> {
         }
     }
 
+    /// Una etapa retira un valor que no protege una decisión humana y el
+    /// campo vuelve a `Unset`, por ejemplo cuando la reconciliación archiva
+    /// la viñeta a la que apuntaba (§4.4). Retira valores automáticos y
+    /// valores humanos liberados, que ya aceptan que una etapa los
+    /// reemplace. Nunca toca un valor humano protegido ni un descarte. Un
+    /// campo `Unset` no cambia. El historial conserva el valor retirado.
+    pub fn retract_proposal(&mut self) -> ProposalOutcome {
+        match &self.0 {
+            Slot::Cleared { .. } => ProposalOutcome::RejectedClearedByHuman,
+            Slot::Set(tracked) if tracked.is_protected() => ProposalOutcome::RejectedHumanValue,
+            Slot::Set(_) => {
+                self.0 = Slot::Unset;
+                ProposalOutcome::Applied
+            }
+            Slot::Unset => ProposalOutcome::Unchanged,
+        }
+    }
+
     /// Edición del editor.
     pub fn set_by_human(&mut self, value: T, input_hash: Option<Fingerprint>) {
         self.0 = Slot::Set(Tracked::human(value, input_hash));
@@ -504,6 +531,11 @@ impl<'a, T> FieldEditor<'a, T> {
 
     pub fn propose(&mut self, proposal: Proposal<T>) -> ProposalOutcome {
         self.field.propose(proposal)
+    }
+
+    /// Véase [`OptionalField::retract_proposal`].
+    pub fn retract_proposal(&mut self) -> ProposalOutcome {
+        self.field.retract_proposal()
     }
 
     pub fn set_by_human(&mut self, value: T, input_hash: Option<Fingerprint>) {
@@ -778,5 +810,34 @@ mod tests {
         assert_eq!(*kind.value(), 1);
         RequiredFieldEditor::with_editor_only(&mut kind, |value| *value == 0).set_by_human(0, None);
         assert_eq!(*kind.value(), 0);
+    }
+
+    #[test]
+    fn retracting_only_removes_values_that_do_not_protect_a_human_decision() {
+        let mut automatic = OptionalField::unset();
+        assert!(automatic.propose(proposal("auto")).is_applied());
+        assert_eq!(automatic.retract_proposal(), ProposalOutcome::Applied);
+        assert!(automatic.is_unset());
+        assert_eq!(automatic.retract_proposal(), ProposalOutcome::Unchanged);
+
+        let mut human = OptionalField::unset();
+        human.set_by_human("editor".to_owned(), None);
+        assert_eq!(
+            human.retract_proposal(),
+            ProposalOutcome::RejectedHumanValue
+        );
+        assert_eq!(human.value().map(String::as_str), Some("editor"));
+        // Un valor humano liberado ya acepta que una etapa lo reemplace.
+        let _ = human.reenable_proposals();
+        assert_eq!(human.retract_proposal(), ProposalOutcome::Applied);
+        assert!(human.is_unset());
+
+        let mut cleared: OptionalField<String> = OptionalField::unset();
+        cleared.clear_by_human(None);
+        assert_eq!(
+            cleared.retract_proposal(),
+            ProposalOutcome::RejectedClearedByHuman
+        );
+        assert!(cleared.is_cleared_by_human());
     }
 }

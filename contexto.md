@@ -297,6 +297,19 @@ El progreso `Stage` es una vista de las salidas vigentes y no se guarda en la re
 
 El mismo criterio se aplica a las viñetas.
 
+Hay división cuando dos o más detecciones tienen al menos la mitad de su área dentro de una región intervenida, y fusión cuando una detección cubre al menos la mitad de dos o más regiones, alguna de ellas intervenida. Sin intervención se aplica el emparejamiento ordinario. Este umbral de cobertura (0.5) es provisional y se calibra en el Sprint 3 con el corpus anotado. Cuentan como intervención:
+* un campo humano o despejado;
+* una posición fijada en la secuencia;
+* una revisión distinta de `Pending`, aunque la aprobación esté obsoleta;
+* una nota editada o revisada;
+* en las viñetas, una región asociada por el editor.
+
+Un valor humano liberado para aceptar propuestas no cuenta. Decisión del usuario del 2026-12-18.
+
+Los umbrales son inclusivos. Una región `Ignore` absorbe una detección con IoU de al menos 0.5 o que tiene al menos la mitad de su área dentro de la región descartada. Una detección que envuelve la región descartada y la desborda no se absorbe. La reconciliación no cambia la revisión de una región emparejada: la vigencia de su aprobación la decide la invalidación de §5.1.
+
+Precisiones de implementación de S1.3: como `Panel` no tiene `Review` ni `Issue` en §4.3, la intervención de una viñeta son su geometría humana, su posición fijada y una asociación humana de región. Una detección libre que solapa una región conservada en conflicto o una detección pendiente de un conflicto se une a ese conflicto como propuesta pendiente, en lugar de crear un duplicado, y hereda sus motivos al agruparse. Una región cuyo tipo visible es `Ignore` sigue siendo un descarte aunque se hayan reactivado propuestas en ese campo; el descarte solo deja de aplicar si una propuesta o el editor cambian el tipo.
+
 **Notas.** Para deduplicar se usa una clave de término normalizada (Unicode NFC, comparación sin distinción de mayúsculas y espacios unificados). Si el resultado automático es inequívoco, el pipeline activa una sola nota en la primera aparición elegible y conserva las alternativas como candidatas. La exclusión editorial se guarda por capítulo y término normalizado y evita que un lote posterior vuelva a incluir la nota con otro ID. Se conservan el contenido, anclaje y selección que el editor haya fijado. Un anclaje incompatible con el texto vigente, una disputa sobre la primera aparición o dos notas humanas incompatibles requieren resolver `NoteConflict`. El editor puede elegir, reubicar, excluir o restaurar una nota conservando el historial.
 
 **Limpieza.** La imagen limpia es un derivado regenerable. El orden de aplicación de los `CleanPatch` es el de sus comandos persistidos. `Restore` recupera píxeles de la imagen de origen. Si cambia esa imagen o su sistema de coordenadas, los parches se conservan y se marcan para revisión en lugar de aplicar coordenadas antiguas.
@@ -379,7 +392,12 @@ Sin dependencias de E/S. El dominio contiene las reglas puras de edición, recon
 ### 6.2 `musubi-store`
 * `rusqlite` con la *feature* `bundled`. Se descarta `sqlx`: no hace falta un acceso asíncrono a una base local de un solo usuario.
 * Migraciones versionadas con `rusqlite_migration`.
-* Activar `PRAGMA journal_mode=WAL` en cada base y `foreign_keys=ON` en cada conexión. Los comandos validan su revisión de partida y actualizan estado, referencias e historial en una transacción corta.
+* Activar `PRAGMA journal_mode=WAL` en cada base y `foreign_keys=ON` en cada conexión. Los comandos validan su revisión de partida y actualizan estado, referencias e historial en una transacción corta. La revisión de partida es por página, y el capítulo tiene otra para sus ajustes globales, como la versión de serie, la guía de estilo o el modo y destino de las notas (D5). Un comando comprueba solo las revisiones del alcance que toca. El contador global de confirmaciones se conserva para ordenar el historial. Decisión del usuario del 2026-12-18.
+* Alcance de cada escritura:
+  * una nota avanza la revisión de las páginas de su región de origen y de su anclaje;
+  * un parche avanza la de su página;
+  * la versión de serie y los ajustes avanzan la del capítulo;
+  * los estados de unidad y la confirmación de recursos solo avanzan el contador global.
 * El historial `project_events` cubre regiones, páginas, viñetas, notas, parches y aprobaciones. Se usa para auditoría y para deshacer y rehacer entre sesiones. Deshacer o rehacer es otro comando que pasa por la invalidación y la revisión actuales.
 * Importación y exportación del glosario en CSV/TSV.
 

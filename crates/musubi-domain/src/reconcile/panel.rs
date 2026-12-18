@@ -1,0 +1,220 @@
+//! Reconciliación de viñetas con el mismo criterio que las regiones (§4.4).
+//!
+//! Se aplica el criterio implementado para regiones: geometría humana,
+//! secuencia fijada de viñetas y asociación humana de una región cuentan
+//! como intervención. `Panel` no tiene `Review` ni `Issue` en §4.3, así que
+//! no se añade aprobación ni incidencia a las viñetas; su conflicto queda en
+//! el registro de conflictos de la página.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::geometry::RegionGeometry;
+use crate::id::{IdGenerator, PanelId};
+use crate::order::derive_ordinals;
+use crate::page::{PageContent, Panel};
+use crate::region::TextRegion;
+use crate::tracked::{Proposal, Tracked};
+
+use super::matching::{self, Candidate};
+use super::{
+    ExistingOutcome, Intervention, ReconcileError, ReconciliationConflict, ReconciliationPlan,
+    cmp_geometry_proposal,
+};
+
+/// Viñeta detectada.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PanelDetection {
+    pub geometry: Proposal<RegionGeometry>,
+}
+
+pub type PanelPlan = ReconciliationPlan<PanelId, PanelDetection>;
+pub type PanelConflictRecord = ReconciliationConflict<PanelId, PanelDetection>;
+
+/// Estado resultante de aplicar un [`PanelPlan`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct PanelChanges {
+    /// Viñetas existentes que cambian por una propuesta o por el ordinal.
+    pub updated: Vec<Panel>,
+    pub created: Vec<Panel>,
+    pub archived: Vec<PanelId>,
+    /// Regiones cuyo `panel_id` automático o humano liberado apuntaba a una
+    /// viñeta archivada. El valor se retira y el campo vuelve a `Unset`.
+    pub updated_regions: Vec<TextRegion>,
+    /// Conflictos de viñetas de la página tras la reconciliación.
+    pub conflicts: Vec<PanelConflictRecord>,
+}
+
+/// Motivos por los que una viñeta cuenta como intervenida (véase el módulo).
+pub fn panel_intervention(panel: &Panel, content: &PageContent) -> BTreeSet<Intervention> {
+    let id = panel.id();
+    let mut reasons = BTreeSet::new();
+    if panel.geometry().is_protected() {
+        reasons.insert(Intervention::HumanField);
+    }
+    if content.page.panel_sequence().contains(&id) {
+        reasons.insert(Intervention::FixedPosition);
+    }
+    // Solo una asociación humana protegida: un valor liberado ya acepta que
+    // una propuesta lo reemplace.
+    let associated = content.regions.iter().any(|region| {
+        region
+            .panel_id()
+            .tracked()
+            .is_some_and(|tracked| *tracked.value() == id && tracked.is_protected())
+    });
+    if associated {
+        reasons.insert(Intervention::HumanAssociation);
+    }
+    reasons
+}
+
+/// Calcula el plan de reconciliación de las viñetas de una página.
+/// `previous` son los conflictos de viñetas persistidos de la página: una
+/// detección pendiente que coincide con una propuesta anterior conserva su
+/// ID reservado.
+pub fn reconcile_panels(
+    content: &PageContent,
+    mut detections: Vec<PanelDetection>,
+    previous: &[PanelConflictRecord],
+    ids: &mut (impl IdGenerator + ?Sized),
+) -> Result<PanelPlan, ReconcileError> {
+    let dimensions = content.page.dimensions();
+    if detections
+        .iter()
+        .any(|detection| !dimensions.contains_geometry(&detection.geometry.value))
+    {
+        return Err(ReconcileError::DetectionOutsidePage);
+    }
+    detections.sort_by(|a, b| cmp_geometry_proposal(&a.geometry, &b.geometry));
+    let mut candidates: Vec<Candidate<PanelId>> = content
+        .panels
+        .iter()
+        .map(|panel| Candidate {
+            id: panel.id(),
+            bbox: panel.geometry().value().bbox(),
+            intervened: !panel_intervention(panel, content).is_empty(),
+            ignore: false,
+        })
+        .collect();
+    candidates.sort_by_key(|candidate| candidate.id);
+    let boxes: Vec<_> = detections
+        .iter()
+        .map(|detection| detection.geometry.value.bbox())
+        .collect();
+    let core = matching::reconcile(&candidates, &boxes);
+    Ok(PanelPlan::assemble(
+        content.page.id(),
+        BTreeSet::from([content.page.id()]),
+        core,
+        detections,
+        previous,
+        || PanelId::generate(ids),
+    ))
+}
+
+impl ReconciliationPlan<PanelId, PanelDetection> {
+    /// Estado resultante de aplicar el plan a `content`, que debe ser el
+    /// estado sobre el que se calculó. Falla con
+    /// [`ReconcileError::StalePlan`] si las viñetas no son las del plan o si
+    /// una que se archivaría tiene intervención entretanto (geometría
+    /// humana, posición fijada o asociación humana de una región). Falla con
+    /// [`ReconcileError::InvalidDetection`] si una detección del plan no cabe
+    /// en las dimensiones vigentes de la página.
+    pub fn apply(&self, content: &PageContent) -> Result<PanelChanges, ReconcileError> {
+        if content.page.id() != self.page_id() {
+            return Err(ReconcileError::WrongPage);
+        }
+        let current: BTreeSet<PanelId> = content.panels.iter().map(Panel::id).collect();
+        if current.len() != content.panels.len() || !current.iter().eq(self.existing().keys()) {
+            return Err(ReconcileError::StalePlan);
+        }
+        let dimensions = content.page.dimensions();
+
+        let matched = self.matched_by_id();
+        let mut result = Vec::with_capacity(content.panels.len());
+        let mut archived = Vec::new();
+        for panel in &content.panels {
+            let outcome = self.outcome(panel.id()).ok_or(ReconcileError::StalePlan)?;
+            let mut next = panel.clone();
+            match outcome {
+                ExistingOutcome::Matched { .. } => {
+                    let detection = matched.get(&panel.id()).ok_or(ReconcileError::StalePlan)?;
+                    if !dimensions.contains_geometry(&detection.geometry.value) {
+                        return Err(ReconcileError::InvalidDetection);
+                    }
+                    let _ = next.geometry_mut().propose(detection.geometry.clone());
+                }
+                ExistingOutcome::Conflict => {}
+                // Las viñetas no tienen `Ignore`.
+                ExistingOutcome::Kept => return Err(ReconcileError::StalePlan),
+                ExistingOutcome::Archived => {
+                    if !panel_intervention(panel, content).is_empty() {
+                        return Err(ReconcileError::StalePlan);
+                    }
+                    archived.push(panel.id());
+                    continue;
+                }
+            }
+            result.push(next);
+        }
+
+        let created_iter = self.created();
+        let mut created = Vec::new();
+        for (id, detection) in created_iter {
+            if !dimensions.contains_geometry(&detection.geometry.value) {
+                return Err(ReconcileError::InvalidDetection);
+            }
+            created.push(Panel::new(
+                id,
+                content.page.id(),
+                Tracked::from_proposal(detection.geometry.clone()),
+                0,
+            ));
+        }
+
+        let order = derive_ordinals(
+            content.page.panel_sequence(),
+            result
+                .iter()
+                .chain(&created)
+                .map(|panel| (panel.id(), panel.geometry().value().bbox())),
+        );
+        for panel in result.iter_mut().chain(created.iter_mut()) {
+            if let Some(ordinal) = order.get(&panel.id()) {
+                panel.set_reading_order(*ordinal);
+            }
+        }
+        let originals: BTreeMap<PanelId, &Panel> = content
+            .panels
+            .iter()
+            .map(|panel| (panel.id(), panel))
+            .collect();
+        let updated = result
+            .into_iter()
+            .filter(|panel| originals.get(&panel.id()) != Some(&panel))
+            .collect();
+
+        let archived_set: BTreeSet<PanelId> = archived.iter().copied().collect();
+        let mut updated_regions = Vec::new();
+        for region in &content.regions {
+            if region
+                .panel_id()
+                .value()
+                .is_some_and(|panel| archived_set.contains(panel))
+            {
+                let mut next = region.clone();
+                if !next.panel_id_mut().retract_proposal().is_applied() {
+                    return Err(ReconcileError::StalePlan);
+                }
+                updated_regions.push(next);
+            }
+        }
+        Ok(PanelChanges {
+            updated,
+            created,
+            archived,
+            updated_regions,
+            conflicts: self.conflicts().to_vec(),
+        })
+    }
+}

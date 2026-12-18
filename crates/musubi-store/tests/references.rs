@@ -12,10 +12,12 @@ use musubi_domain::{
     ProposalOutcome, ReferenceError, RegionGeometry, RegionId, ResolutionOrigin, StageKind,
     TextRegion, Tracked, UnitScope, UnitState, UnitStatus,
 };
-use musubi_store::{ChapterWriter, ConstraintKind, Precondition, ProjectRevision, StoreError};
+use musubi_store::{
+    ChapterWriter, ConstraintKind, Precondition, ProjectRevision, RevisionScope, StoreError,
+};
 
 fn current(fixture: &Fixture) -> Precondition {
-    Precondition::Revision(fixture.project.revision().unwrap())
+    fixture.project.revisions().unwrap().expect_all()
 }
 
 /// Aplica `edit` y comprueba que falla con `expected` sin cambiar nada.
@@ -234,7 +236,8 @@ fn the_domain_rejects_what_the_schema_cannot_express() {
 #[test]
 fn a_stale_base_revision_is_rejected_without_running_the_command() {
     let mut fixture = fixture();
-    let stale = Precondition::Revision(ProjectRevision::FIRST);
+    let page = fixture.page_id(1);
+    let stale = Precondition::expected([(RevisionScope::Page(page), ProjectRevision::FIRST)]);
     let mut ran = false;
     let error = fixture
         .project
@@ -245,7 +248,8 @@ fn a_stale_base_revision_is_rejected_without_running_the_command() {
         .unwrap_err();
     assert_eq!(
         error,
-        StoreError::RevisionConflict {
+        StoreError::ScopeConflict {
+            scope: RevisionScope::Page(page),
             expected: 1,
             current: 2
         }
@@ -261,7 +265,7 @@ fn a_stale_base_revision_is_rejected_without_running_the_command() {
     let base = current(&fixture);
     fixture
         .project
-        .commit(base, &command("region.edit"), |writer| {
+        .commit(base.clone(), &command("region.edit"), |writer| {
             writer.put_region(&region)
         })
         .unwrap();
@@ -273,7 +277,8 @@ fn a_stale_base_revision_is_rejected_without_running_the_command() {
         .unwrap_err();
     assert_eq!(
         error,
-        StoreError::RevisionConflict {
+        StoreError::ScopeConflict {
+            scope: RevisionScope::Page(page),
             expected: 2,
             current: 3
         }
@@ -415,7 +420,7 @@ fn the_pipeline_precondition_cannot_overwrite_a_human_edit_made_after_its_read()
     assert!(committed.changed);
     assert!(committed.version > edited.version);
     let (loaded, revision) = fixture.project.load().unwrap();
-    assert_eq!(revision, committed.version);
+    assert_eq!(revision.commit(), committed.version);
     let stored = &loaded.pages[1].regions[0];
     assert_eq!(stored.translation(), human.translation());
     assert_eq!(stored.review(), human.review());
