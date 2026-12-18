@@ -145,13 +145,35 @@ impl Revisions {
         Precondition::Expected(self.scopes.clone())
     }
 
+    /// Condición del pipeline que comprueba todos los alcances leídos.
+    pub fn expect_all_pipeline(&self) -> Precondition {
+        Precondition::Pipeline(self.scopes.clone())
+    }
+
     /// Condición que comprueba solo `scopes`. Falla con
     /// [`StoreError::NotFound`] si alguno no se leyó en esta instantánea.
     pub fn expect(
         &self,
         scopes: impl IntoIterator<Item = RevisionScope>,
     ) -> Result<Precondition, StoreError> {
-        let expected = scopes
+        Ok(Precondition::Expected(self.collect_scopes(scopes)?))
+    }
+
+    /// Condición del pipeline que comprueba solo `scopes` como
+    /// [`Precondition::Pipeline`]. Falla con [`StoreError::NotFound`] si alguno
+    /// no se leyó en esta instantánea.
+    pub fn expect_pipeline(
+        &self,
+        scopes: impl IntoIterator<Item = RevisionScope>,
+    ) -> Result<Precondition, StoreError> {
+        Ok(Precondition::Pipeline(self.collect_scopes(scopes)?))
+    }
+
+    fn collect_scopes(
+        &self,
+        scopes: impl IntoIterator<Item = RevisionScope>,
+    ) -> Result<BTreeMap<RevisionScope, ProjectRevision>, StoreError> {
+        scopes
             .into_iter()
             .map(|scope| {
                 self.get(scope)
@@ -160,8 +182,7 @@ impl Revisions {
                         entity: "la revisión del alcance",
                     })
             })
-            .collect::<Result<_, _>>()?;
-        Ok(Precondition::Expected(expected))
+            .collect()
     }
 }
 
@@ -170,19 +191,42 @@ impl Revisions {
 pub enum Precondition {
     /// Comando editorial: se rechaza con [`StoreError::ScopeConflict`] si
     /// alguno de esos alcances ya no está en la revisión que vio quien lo
-    /// emitió. Solo esos alcances admiten sustituciones (`put_*` sobre
-    /// entidades existentes), borrados, archivados y restauraciones; en los
-    /// demás rige lo mismo que con [`Precondition::CheckedByCaller`].
+    /// emitió. Solo esos alcances admiten escrituras (salvo una página nueva
+    /// creada en la misma confirmación), sustituciones (`put_*` sobre
+    /// entidades existentes), borrados, archivados y restauraciones, y sus
+    /// creaciones pueden incluir decisiones humanas; en los demás rige lo
+    /// mismo que con [`Precondition::CheckedByCaller`].
     Expected(BTreeMap<RevisionScope, ProjectRevision>),
-    /// Confirmación del pipeline (§5 «Reanudación»). No compara revisiones:
-    /// quien llama comprueba dentro de la transacción, con las lecturas de
-    /// [`crate::ChapterWriter`], que sus entradas siguen vigentes. Para que
-    /// una copia leída antes no pise una edición humana o una aprobación
-    /// confirmada entretanto, con esta condición solo se crean entidades
-    /// nuevas o se modifican las existentes con los `update_*`, que aplican
-    /// el cambio sobre la entidad leída en la misma transacción. Los `put_*`
-    /// sobre entidades existentes, los `remove_*`, los `archive_*`, los
-    /// `restore_*` y la aplicación de un plan de reconciliación devuelven
+    /// Confirmación del pipeline con revisiones de partida (§5
+    /// «Reanudación»). Comprueba las revisiones esperadas igual que
+    /// [`Precondition::Expected`] (`ScopeConflict` si cambiaron) y aplica a la
+    /// vez las reglas de escritura de [`Precondition::CheckedByCaller`]:
+    /// `put_*` sobre entidades existentes, `remove_*`, `archive_*`,
+    /// `restore_*`, `apply_*_plan`, `put_chapter` y `adopt_series` devuelven
+    /// [`StoreError::UnguardedWrite`]; el cierre de un `update_*` no puede
+    /// cambiar decisiones humanas, revisiones, aprobaciones ni campos de solo
+    /// editor; y una creación solo admite estado de propuesta automática (sin
+    /// decisiones humanas ni descartes, revisión o campos de solo editor).
+    /// Además, solo se puede escribir en los alcances declarados (salvo una
+    /// página nueva creada en la misma confirmación): cualquier otro alcance
+    /// devuelve [`StoreError::UnguardedWrite`] sin confirmar nada. Las
+    /// propuestas, retiros, estados de unidad y recursos confirmados siguen
+    /// permitidos. Al confirmar, el contador global y la revisión de cada
+    /// alcance cambiado avanzan como con [`Precondition::Expected`].
+    Pipeline(BTreeMap<RevisionScope, ProjectRevision>),
+    /// Confirmación del pipeline sin revisión de partida (§5 «Reanudación»).
+    /// Quien llama comprueba dentro de la transacción, con las lecturas de
+    /// [`crate::ChapterWriter`], que sus entradas siguen vigentes y asume la
+    /// responsabilidad de los alcances que escribe (no hay alcances
+    /// declarados que restringir). Aplica las mismas reglas de escritura que
+    /// [`Precondition::Pipeline`]: solo se crean entidades con estado de
+    /// propuesta automática o se modifican las existentes con los `update_*`;
+    /// además, el cierre de un `update_*` no puede cambiar decisiones
+    /// humanas, revisiones, aprobaciones ni campos de solo editor (lo
+    /// comprueba el dominio y se rechaza con
+    /// [`StoreError::UnguardedWrite`] sin escribir). Los `put_*` sobre
+    /// entidades existentes, los `remove_*`, los `archive_*`, los `restore_*`
+    /// y la aplicación de un plan de reconciliación devuelven
     /// [`StoreError::UnguardedWrite`].
     CheckedByCaller,
 }

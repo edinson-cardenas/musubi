@@ -189,6 +189,35 @@ impl Page {
     pub fn is_confirmed_without_lettering(&self, current: Fingerprint) -> bool {
         self.no_lettering == Some(current)
     }
+
+    /// Comprueba que el paso de `self` (antes) a `after` (después) no altera
+    /// el estado reservado al editor (§4.4): identidad y metadatos de la
+    /// página, secuencias manuales, banda de notas humana o despejada y la
+    /// confirmación «sin rotulación». Una banda de notas automática o con un
+    /// valor humano liberado puede recibir propuestas.
+    pub fn preserves_human_decisions(&self, after: &Self) -> bool {
+        self.id == after.id
+            && self.chapter_id == after.chapter_id
+            && self.number == after.number
+            && self.dimensions == after.dimensions
+            && self.resolution == after.resolution
+            && self.source == after.source
+            && self.region_sequence == after.region_sequence
+            && self.panel_sequence == after.panel_sequence
+            && self.note_band.preserves_human_decision(&after.note_band)
+            && self.no_lettering == after.no_lettering
+    }
+
+    /// Comprueba que la página solo contiene estado de propuesta automática:
+    /// sin secuencias manuales, sin banda de notas humana o despejada y sin
+    /// confirmación «sin rotulación» (§4.4, §5). Es la condición para crearla
+    /// en modo pipeline.
+    pub fn is_pure_proposal(&self) -> bool {
+        self.region_sequence.is_empty()
+            && self.panel_sequence.is_empty()
+            && self.note_band.is_pure_proposal()
+            && self.no_lettering.is_none()
+    }
 }
 
 /// Viñeta de una página.
@@ -269,6 +298,23 @@ impl Panel {
 
     pub fn set_reading_order(&mut self, reading_order: u32) {
         self.reading_order = reading_order;
+    }
+
+    /// Comprueba que el paso de `self` (antes) a `after` (después) no altera
+    /// la identidad, la página ni la geometría humana protegida o liberada
+    /// (§4.4). El ordinal derivado puede cambiar.
+    pub fn preserves_human_decisions(&self, after: &Self) -> bool {
+        self.id == after.id
+            && self.page_id == after.page_id
+            && self.geometry.preserves_human_decision(&after.geometry)
+    }
+
+    /// Comprueba que la viñeta solo contiene una geometría propuesta por una
+    /// etapa automática (§4.4, §5). El ordinal derivado no cuenta y la viñeta
+    /// no tiene revisión propia. Es la condición para crearla en modo
+    /// pipeline.
+    pub fn is_pure_proposal(&self) -> bool {
+        self.geometry.is_pure_proposal()
     }
 }
 
