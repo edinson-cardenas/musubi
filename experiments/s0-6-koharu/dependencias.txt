@@ -1,0 +1,34 @@
+2026-12-04T13:49:41Z
+Musubi (revisión de ejecución): af4a0720ba79046b48a2eff08cad806c4f484fc0
+Python 3.13.15
+dependencias.py: SHA-256 4bb04c9ffb83caffef8b96f123c8b81c6e78a82fff75e769b8d8fa88210f4230
+Koharu 0.103.1: commit ec64191331064ba3cb76e31dac7c725086eb496d
+Cargo.lock: SHA-256 2a4d577ca28edbccb77fe433d857a70f069931a7762442221f6a305fa08d14f5, formato 4, 1309 paquetes
+== koharu-scene: 329 paquetes, incluido el propio crate (cota superior)
+   internos: ninguno
+   origen git: ninguno
+   -sys: core-foundation-sys js-sys libfuzzer-sys libsqlite3-sys linux-raw-sys web-sys windows-sys
+   notables: tokio rusqlite specta
+   sin: reqwest hf-hub keyring age libloading bindgen clang-sys tauri wgpu vello_gpu vello_cpu harfrust skrifa fontique cosmic-text krilla jieba-rs
+   tauri*: ninguno
+== koharu-renderer: 816 paquetes, incluido el propio crate (cota superior)
+   internos: koharu-bindgen koharu-config koharu-diffusion-sys koharu-llama-sys koharu-runtime koharu-scene koharu-torch-sys
+   origen git: naga naga-types pyvi wgpu wgpu-core wgpu-core-deps-apple wgpu-core-deps-emscripten wgpu-core-deps-windows-linux-android wgpu-hal wgpu-naga-bridge wgpu-types
+   -sys: aws-lc-sys clang-sys core-foundation-sys dirs-sys jni-sys js-sys koharu-diffusion-sys koharu-llama-sys koharu-torch-sys libbz2-rs-sys libfuzzer-sys libsqlite3-sys libwebp-sys linux-raw-sys ndk-sys renderdoc-sys security-framework-sys system-configuration-sys wayland-sys web-sys windows-sys yeslogic-fontconfig-sys zstd-sys
+   notables: reqwest hf-hub keyring age libloading bindgen clang-sys tokio rusqlite specta wgpu vello_gpu harfrust skrifa fontique jieba-rs
+   sin: tauri vello_cpu cosmic-text krilla
+   tauri*: ninguno
+== koharu-canvas: 906 paquetes, incluido el propio crate (cota superior)
+   internos: koharu-bindgen koharu-config koharu-diffusion-sys koharu-llama-sys koharu-renderer koharu-runtime koharu-scene koharu-torch-sys
+   origen git: imageproc naga naga-types pyvi wgpu wgpu-core wgpu-core-deps-apple wgpu-core-deps-emscripten wgpu-core-deps-windows-linux-android wgpu-hal wgpu-naga-bridge wgpu-types
+   -sys: aws-lc-sys clang-sys core-foundation-sys dirs-sys jni-sys js-sys koharu-diffusion-sys koharu-llama-sys koharu-torch-sys libbz2-rs-sys libfuzzer-sys libsqlite3-sys libwebp-sys linux-raw-sys ndk-sys objc-sys renderdoc-sys security-framework-sys system-configuration-sys wayland-sys web-sys windows-sys yeslogic-fontconfig-sys zstd-sys
+   notables: reqwest hf-hub keyring age libloading bindgen clang-sys tokio rusqlite specta wgpu vello_gpu vello_cpu harfrust skrifa fontique jieba-rs
+   sin: tauri cosmic-text krilla
+   tauri*: ninguno
+== koharu-psd: 818 paquetes, incluido el propio crate (cota superior)
+   internos: koharu-bindgen koharu-config koharu-diffusion-sys koharu-llama-sys koharu-renderer koharu-runtime koharu-scene koharu-torch-sys
+   origen git: naga naga-types photocraft-psd pyvi wgpu wgpu-core wgpu-core-deps-apple wgpu-core-deps-emscripten wgpu-core-deps-windows-linux-android wgpu-hal wgpu-naga-bridge wgpu-types
+   -sys: aws-lc-sys clang-sys core-foundation-sys dirs-sys jni-sys js-sys koharu-diffusion-sys koharu-llama-sys koharu-torch-sys libbz2-rs-sys libfuzzer-sys libsqlite3-sys libwebp-sys linux-raw-sys ndk-sys renderdoc-sys security-framework-sys system-configuration-sys wayland-sys web-sys windows-sys yeslogic-fontconfig-sys zstd-sys
+   notables: reqwest hf-hub keyring age libloading bindgen clang-sys tokio rusqlite specta wgpu vello_gpu harfrust skrifa fontique jieba-rs
+   sin: tauri vello_cpu cosmic-text krilla
+   tauri*: ninguno
