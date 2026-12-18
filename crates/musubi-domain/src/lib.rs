@@ -64,7 +64,9 @@ pub use image::{BufferError, ImageView, MaskBitmap, OwnedImage, PixelFormat};
 pub use issue::{Issue, LlmFlag};
 pub use language::{SourceLanguage, TargetLanguage};
 pub use note::{CulturalNote, CulturalNoteParts, NoteAnchor, NoteDestination, NoteDisposition};
-pub use page::{NoteBandPosition, Page, PageContent, PageParts, Panel, ResolutionOrigin};
+pub use page::{
+    NoteBandPosition, Page, PageContent, PageParts, Panel, PanelParts, ResolutionOrigin,
+};
 pub use patch::{CleanPatch, PatchAction, PatchApplicability};
 pub use progress::{RegionUnits, Stage, StageKind, UnitScope, UnitState, UnitStatus};
 pub use project::{Chapter, ChapterContent, Series};
