@@ -46,6 +46,23 @@ const SERIES_APPLICATION_ID: i32 = 0x4D53_4253; // «MSBS»
 ///   limpieza de huérfanos no puede retirar nada que use el estado vigente,
 ///   el historial o una revisión.
 /// * `revisions` y `project_events` son de solo inserción.
+/// * `revisions` es el contador global de confirmaciones, que ordena el
+///   historial. `chapter.settings_revision` y `pages.revision` guardan la
+///   última confirmación que cambió cada alcance: son las revisiones de
+///   partida que comprueban los comandos (§6.2).
+/// * Las viñetas, regiones y notas archivadas conservan su fila, su ID y su
+///   posición, con `archived_revision` igual a la confirmación que las
+///   archivó. Así las notas que las referencian y el historial siguen siendo
+///   válidos y se pueden restaurar (§4.4).
+/// * `reconciliation_conflicts` guarda por página los conflictos de
+///   reconciliación de regiones y de viñetas pendientes de resolver, con
+///   sus detecciones propuestas.
+///
+/// Excepción a la regla de no modificar una migración publicada: S1.3
+/// modificó esta v1 (revisiones por alcance, archivado y conflictos) porque
+/// S1.2, que la introdujo, aún no se había integrado en `main` y no existía
+/// ninguna base publicada (decisión del usuario del 2026-12-18). A partir
+/// de la integración en `main`, todo cambio va en una migración nueva.
 const PROJECT_V1: &str = r#"
 PRAGMA application_id = 1297302096;
 
@@ -63,6 +80,7 @@ CREATE TABLE chapter (
     series_id TEXT NOT NULL CHECK (length(series_id) = 26),
     data TEXT NOT NULL CHECK (json_valid(data)),
     revision INTEGER NOT NULL REFERENCES revisions(revision),
+    settings_revision INTEGER NOT NULL REFERENCES revisions(revision),
     series_version INTEGER NOT NULL CHECK (series_version >= 1),
     series_snapshot TEXT NOT NULL CHECK (json_valid(series_snapshot)),
     series_fingerprint BLOB NOT NULL CHECK (length(series_fingerprint) = 32)
@@ -82,6 +100,7 @@ CREATE TABLE pages (
     number INTEGER NOT NULL UNIQUE CHECK (number >= 1),
     source_page TEXT NOT NULL CHECK (source_page = id),
     source_fp BLOB NOT NULL,
+    revision INTEGER NOT NULL REFERENCES revisions(revision),
     data TEXT NOT NULL CHECK (json_valid(data)),
     FOREIGN KEY (source_page, source_fp) REFERENCES assets(page_id, fingerprint)
 ) STRICT;
@@ -90,6 +109,7 @@ CREATE TABLE panels (
     id TEXT PRIMARY KEY NOT NULL CHECK (length(id) = 26),
     page_id TEXT NOT NULL REFERENCES pages(id),
     position INTEGER NOT NULL,
+    archived_revision INTEGER REFERENCES revisions(revision),
     data TEXT NOT NULL CHECK (json_valid(data)),
     UNIQUE (id, page_id),
     UNIQUE (page_id, position)
@@ -104,6 +124,7 @@ CREATE TABLE regions (
     text_mask_fp BLOB,
     bubble_mask_page TEXT CHECK (bubble_mask_page IS NULL OR bubble_mask_page = page_id),
     bubble_mask_fp BLOB,
+    archived_revision INTEGER REFERENCES revisions(revision),
     data TEXT NOT NULL CHECK (json_valid(data)),
     UNIQUE (id, page_id),
     UNIQUE (page_id, position),
@@ -141,6 +162,7 @@ CREATE TABLE notes (
     position INTEGER NOT NULL UNIQUE,
     origin_region_id TEXT NOT NULL REFERENCES regions(id),
     anchor_region_id TEXT NOT NULL REFERENCES regions(id),
+    archived_revision INTEGER REFERENCES revisions(revision),
     data TEXT NOT NULL CHECK (json_valid(data))
 ) STRICT;
 CREATE INDEX notes_origin ON notes(origin_region_id);
@@ -160,6 +182,14 @@ CREATE TABLE patches (
     FOREIGN KEY (paint_page, paint_fp) REFERENCES assets(page_id, fingerprint)
 ) STRICT;
 CREATE INDEX patches_page ON patches(page_id);
+
+CREATE TABLE reconciliation_conflicts (
+    page_id TEXT NOT NULL REFERENCES pages(id),
+    element TEXT NOT NULL CHECK (element IN ('region', 'panel')),
+    revision INTEGER NOT NULL REFERENCES revisions(revision),
+    data TEXT NOT NULL CHECK (json_valid(data)),
+    PRIMARY KEY (page_id, element)
+) STRICT, WITHOUT ROWID;
 
 CREATE TABLE work_units (
     stage TEXT NOT NULL CHECK (stage IN (

@@ -5,42 +5,56 @@ use std::fmt;
 
 use musubi_domain::{
     AssetRef, Chapter, ChapterContent, CleanPatch, CulturalNote, NoteId, Page, PageContent, PageId,
-    Panel, PanelId, PatchId, RegionId, StageKind, TextRegion, UnitScope, UnitState,
+    Panel, PanelChanges, PanelConflictRecord, PanelId, PanelPlan, PatchId, ReconcileError,
+    ReconciliationConflict, RegionChanges, RegionConflictRecord, RegionId, RegionPlan, StageKind,
+    TextRegion, UnitScope, UnitState, order,
 };
 use rusqlite::{Connection, params};
 
 use super::read::{
-    NoteColumns, PatchColumns, RegionColumns, event_text, load_note, load_page, load_page_content,
-    load_panel, load_patch, load_region, page_assets, patch_assets, position_of,
-    read_applied_series, region_assets, region_page, registered_len,
+    ArchivableTable, ConflictElement, NoteColumns, PatchColumns, RegionColumns,
+    active_note_ids_on_page, active_notes_on_page, archived_state, event_text, load_archived_note,
+    load_archived_panel, load_archived_region, load_note, load_page, load_page_content, load_panel,
+    load_patch, load_region, page_assets, page_notes, patch_assets, position_of,
+    read_applied_series, read_conflicts, region_assets, region_page, registered_len,
 };
 use super::units::{read_units, scope_key, stage_name, status_name};
-use super::{EntityKind, StoredUnit};
+use super::{EntityKind, PageConflicts, RequiredScopes, StoredUnit, decode_page_conflicts};
 use crate::assets::{AssetKey, AssetStore, PublishedAsset};
 use crate::codec;
 use crate::error::{ConstraintKind, StoreError};
-use crate::revision::ProjectRevision;
+use crate::revision::{ProjectRevision, RevisionScope};
 use crate::series::{SeriesSnapshot, position_sql};
 
 /// Escrituras de una confirmación. Cada método registra el cambio en el
 /// historial; las lecturas ven las escrituras previas de la misma
 /// transacción.
 ///
-/// Con [`crate::Precondition::CheckedByCaller`] solo se admiten creaciones,
-/// los `update_*` (que aplican el cambio sobre la entidad leída en esta
-/// transacción), la confirmación de recursos y los estados de unidad. Los
-/// `put_*` sobre entidades existentes, los `remove_*`, `put_chapter` y
-/// `adopt_series` exigen una revisión de partida.
+/// Sin la revisión de partida de un alcance solo se admiten en él
+/// creaciones, los `update_*` (que aplican el cambio sobre la entidad leída
+/// en esta transacción), la confirmación de recursos y los estados de
+/// unidad. Los `put_*` sobre entidades existentes, los `remove_*`, los
+/// `archive_*`, los `restore_*` y `apply_*_plan` exigen la revisión de
+/// partida de los alcances afectados ([`RevisionScope`]); `put_chapter` y
+/// `adopt_series`, la del capítulo.
+///
+/// Cada escritura registra los alcances que cambia. Al confirmar, su
+/// revisión pasa a ser la de la confirmación (§6.2).
 pub struct ChapterWriter<'a> {
     connection: &'a Connection,
     assets: &'a AssetStore,
     revision: ProjectRevision,
     chapter: Chapter,
-    /// La confirmación comprobó la revisión de partida.
-    guarded: bool,
+    /// Alcances cuya revisión de partida comprobó la confirmación. `None`
+    /// con [`crate::Precondition::CheckedByCaller`].
+    guarded: Option<BTreeSet<RevisionScope>>,
+    /// Páginas creadas en esta confirmación: no tenían revisión que
+    /// declarar.
+    created_pages: BTreeSet<PageId>,
     next_seq: i64,
     pub(super) writes: usize,
-    touched_pages: BTreeSet<PageId>,
+    /// Alcances cambiados por esta confirmación.
+    pub(super) touched: BTreeSet<RevisionScope>,
     touched_notes: BTreeSet<NoteId>,
     touched_patches: BTreeSet<PatchId>,
 }
@@ -49,7 +63,7 @@ impl fmt::Debug for ChapterWriter<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ChapterWriter")
             .field("revision", &self.revision)
-            .field("guarded", &self.guarded)
+            .field("guarded", &self.guarded.as_ref().map(BTreeSet::len))
             .field("writes", &self.writes)
             .finish_non_exhaustive()
     }
@@ -63,7 +77,36 @@ struct Change<'a> {
     after: Option<String>,
     before_position: Option<i64>,
     after_position: Option<i64>,
+    before_archived: bool,
+    after_archived: bool,
     assets: BTreeSet<AssetKey>,
+}
+
+impl<'a> Change<'a> {
+    fn new(entity: EntityKind, id: &'a str, before: Option<String>, after: Option<String>) -> Self {
+        Self {
+            entity,
+            id,
+            before,
+            after,
+            before_position: None,
+            after_position: None,
+            before_archived: false,
+            after_archived: false,
+            assets: BTreeSet::new(),
+        }
+    }
+
+    fn positions(mut self, before: Option<i64>, after: Option<i64>) -> Self {
+        self.before_position = before;
+        self.after_position = after;
+        self
+    }
+
+    fn assets(mut self, assets: BTreeSet<AssetKey>) -> Self {
+        self.assets = assets;
+        self
+    }
 }
 
 impl<'a> ChapterWriter<'a> {
@@ -72,7 +115,7 @@ impl<'a> ChapterWriter<'a> {
         assets: &'a AssetStore,
         revision: ProjectRevision,
         chapter: Chapter,
-        guarded: bool,
+        guarded: Option<BTreeSet<RevisionScope>>,
     ) -> Self {
         Self {
             connection,
@@ -80,9 +123,10 @@ impl<'a> ChapterWriter<'a> {
             revision,
             chapter,
             guarded,
+            created_pages: BTreeSet::new(),
             next_seq: 0,
             writes: 0,
-            touched_pages: BTreeSet::new(),
+            touched: BTreeSet::new(),
             touched_notes: BTreeSet::new(),
             touched_patches: BTreeSet::new(),
         }
@@ -97,11 +141,72 @@ impl<'a> ChapterWriter<'a> {
         &self.chapter
     }
 
-    fn require_guard(&self) -> Result<(), StoreError> {
-        if self.guarded {
+    /// Exige que la confirmación haya comprobado la revisión de todos los
+    /// alcances indicados.
+    fn require_guard(
+        &self,
+        scopes: impl IntoIterator<Item = RevisionScope>,
+    ) -> Result<(), StoreError> {
+        let Some(guarded) = &self.guarded else {
+            return Err(StoreError::UnguardedWrite);
+        };
+        let mut scopes = scopes.into_iter();
+        if scopes.all(|scope| guarded.contains(&scope)) {
             Ok(())
         } else {
             Err(StoreError::UnguardedWrite)
+        }
+    }
+
+    /// Registra que la confirmación cambia `scope`. Con revisiones de
+    /// partida, el alcance debe estar declarado, salvo una página creada en
+    /// esta confirmación; si no, [`StoreError::UnguardedWrite`]. Con
+    /// [`crate::Precondition::CheckedByCaller`] rigen solo las reglas de
+    /// cada escritura.
+    fn touch(&mut self, scope: RevisionScope) -> Result<(), StoreError> {
+        if let Some(guarded) = &self.guarded {
+            let created =
+                matches!(scope, RevisionScope::Page(page) if self.created_pages.contains(&page));
+            if !created && !guarded.contains(&scope) {
+                return Err(StoreError::UnguardedWrite);
+            }
+        }
+        self.touched.insert(scope);
+        Ok(())
+    }
+
+    fn touch_all(
+        &mut self,
+        scopes: impl IntoIterator<Item = RevisionScope>,
+    ) -> Result<(), StoreError> {
+        for scope in scopes {
+            self.touch(scope)?;
+        }
+        Ok(())
+    }
+
+    /// Alcances de una nota: las páginas de su región de origen y de su
+    /// región de anclaje, activas o archivadas.
+    fn note_scopes(&self, note: &CulturalNote) -> Result<BTreeSet<RevisionScope>, StoreError> {
+        let mut scopes = BTreeSet::new();
+        for region in [note.origin_region_id(), note.anchor().value().region_id()] {
+            if let Some(page) = region_page(self.connection, region)? {
+                scopes.insert(RevisionScope::Page(page));
+            }
+        }
+        Ok(scopes)
+    }
+
+    /// Falla con [`StoreError::Archived`] si la entidad existe archivada.
+    fn reject_archived(
+        &self,
+        table: ArchivableTable,
+        id: &str,
+        entity: &'static str,
+    ) -> Result<(), StoreError> {
+        match archived_state(self.connection, table, id)? {
+            Some(Some(_)) => Err(StoreError::Archived { entity }),
+            _ => Ok(()),
         }
     }
 
@@ -133,6 +238,16 @@ impl<'a> ChapterWriter<'a> {
 
     pub fn applied_series(&self) -> Result<SeriesSnapshot, StoreError> {
         read_applied_series(self.connection)
+    }
+
+    /// Notas activas que originan o anclan una región de la página.
+    pub fn notes_on_page(&self, page_id: PageId) -> Result<Vec<CulturalNote>, StoreError> {
+        active_notes_on_page(self.connection, page_id)
+    }
+
+    /// Conflictos de reconciliación pendientes de la página.
+    pub fn conflicts(&self, page_id: PageId) -> Result<PageConflicts, StoreError> {
+        decode_page_conflicts(self.connection, page_id)
     }
 
     pub fn unit(
@@ -178,7 +293,7 @@ impl<'a> ChapterWriter<'a> {
 
     /// Cambia los ajustes del capítulo. Su ID y su serie son inmutables.
     pub fn put_chapter(&mut self, chapter: &Chapter) -> Result<(), StoreError> {
-        self.require_guard()?;
+        self.require_guard([RevisionScope::Chapter])?;
         if chapter.id != self.chapter.id || chapter.series_id != self.chapter.series_id {
             return Err(StoreError::IdentityMismatch);
         }
@@ -190,15 +305,13 @@ impl<'a> ChapterWriter<'a> {
         self.connection
             .execute("UPDATE chapter SET data = ?1 WHERE singleton = 1", [&after])?;
         let id = chapter.id.to_string();
-        self.record(Change {
-            entity: EntityKind::Chapter,
-            id: &id,
-            before: Some(before),
-            after: Some(after),
-            before_position: None,
-            after_position: None,
-            assets: BTreeSet::new(),
-        })?;
+        self.record(Change::new(
+            EntityKind::Chapter,
+            &id,
+            Some(before),
+            Some(after),
+        ))?;
+        self.touch(RevisionScope::Chapter)?;
         self.chapter = chapter.clone();
         Ok(())
     }
@@ -206,7 +319,7 @@ impl<'a> ChapterWriter<'a> {
     /// Adopta otra versión de la serie con sus datos (§4.5). La
     /// invalidación que provoca (§5.1) la decide el pipeline.
     pub fn adopt_series(&mut self, snapshot: &SeriesSnapshot) -> Result<(), StoreError> {
-        self.require_guard()?;
+        self.require_guard([RevisionScope::Chapter])?;
         if snapshot.series().id != self.chapter.series_id {
             return Err(StoreError::IdentityMismatch);
         }
@@ -225,15 +338,14 @@ impl<'a> ChapterWriter<'a> {
             ],
         )?;
         let id = snapshot.series().id.to_string();
-        self.record(Change {
-            entity: EntityKind::Series,
-            id: &id,
-            before: Some(before),
-            after: Some(after),
-            before_position: None,
-            after_position: None,
-            assets: BTreeSet::new(),
-        })
+        self.record(Change::new(
+            EntityKind::Series,
+            &id,
+            Some(before),
+            Some(after),
+        ))?;
+        self.touch(RevisionScope::Chapter)?;
+        Ok(())
     }
 
     // -- Páginas -------------------------------------------------------------
@@ -253,15 +365,9 @@ impl<'a> ChapterWriter<'a> {
         // regiones. Las secuencias, que referencian regiones, se escriben al
         // final de la misma transacción.
         let id = page_id.to_string();
-        self.record(Change {
-            entity: EntityKind::Page,
-            id: &id,
-            before: None,
-            after: Some(data),
-            before_position: None,
-            after_position: None,
-            assets: page_assets(&content.page),
-        })?;
+        self.record(
+            Change::new(EntityKind::Page, &id, None, Some(data)).assets(page_assets(&content.page)),
+        )?;
         for panel in &content.panels {
             self.put_panel(panel)?;
         }
@@ -269,7 +375,7 @@ impl<'a> ChapterWriter<'a> {
             self.put_region(region)?;
         }
         self.write_sequences(&content.page)?;
-        self.touched_pages.insert(page_id);
+        self.touch(RevisionScope::Page(page_id))?;
         Ok(())
     }
 
@@ -278,7 +384,7 @@ impl<'a> ChapterWriter<'a> {
     pub fn put_page(&mut self, page: &Page) -> Result<(), StoreError> {
         let before = load_page(self.connection, page.id())?;
         if before.is_some() {
-            self.require_guard()?;
+            self.require_guard([RevisionScope::Page(page.id())])?;
         }
         self.write_page(page, before)
     }
@@ -315,42 +421,48 @@ impl<'a> ChapterWriter<'a> {
         if let Some(before) = &before {
             assets.extend(page_assets(before));
         }
-        self.record(Change {
-            entity: EntityKind::Page,
-            id: &id,
-            before: before_data,
-            after: Some(data),
-            before_position: None,
-            after_position: None,
-            assets,
-        })?;
-        self.touched_pages.insert(page.id());
+        self.record(Change::new(EntityKind::Page, &id, before_data, Some(data)).assets(assets))?;
+        self.touch(RevisionScope::Page(page.id()))?;
         Ok(())
     }
 
-    fn write_page_row(&self, page: &Page, data: &str, exists: bool) -> Result<(), StoreError> {
+    fn write_page_row(&mut self, page: &Page, data: &str, exists: bool) -> Result<(), StoreError> {
         let id = page.id().to_string();
         let source = page.source();
         let fingerprint = source.fingerprint.as_bytes().as_slice();
         let number = i64::from(page.number().get());
-        let sql = if exists {
-            "UPDATE pages SET chapter_id = ?2, number = ?3, source_page = ?4, source_fp = ?5,
-                              data = ?6 WHERE id = ?1"
+        // Una página nueva nace con la revisión de esta confirmación. La de
+        // una existente se actualiza al confirmar, con la de cada alcance
+        // cambiado.
+        if exists {
+            self.connection.execute(
+                "UPDATE pages SET chapter_id = ?2, number = ?3, source_page = ?4, source_fp = ?5,
+                                  data = ?6 WHERE id = ?1",
+                params![
+                    id,
+                    page.chapter_id().to_string(),
+                    number,
+                    source.page_id.to_string(),
+                    fingerprint,
+                    data
+                ],
+            )?;
         } else {
-            "INSERT INTO pages(id, chapter_id, number, source_page, source_fp, data)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
-        };
-        self.connection.execute(
-            sql,
-            params![
-                id,
-                page.chapter_id().to_string(),
-                number,
-                source.page_id.to_string(),
-                fingerprint,
-                data
-            ],
-        )?;
+            self.created_pages.insert(page.id());
+            self.connection.execute(
+                "INSERT INTO pages(id, chapter_id, number, source_page, source_fp, data, revision)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    id,
+                    page.chapter_id().to_string(),
+                    number,
+                    source.page_id.to_string(),
+                    fingerprint,
+                    data,
+                    self.revision.to_sql()?
+                ],
+            )?;
+        }
         Ok(())
     }
 
@@ -379,9 +491,11 @@ impl<'a> ChapterWriter<'a> {
 
     /// Crea una viñeta o, con revisión de partida, la sustituye.
     pub fn put_panel(&mut self, panel: &Panel) -> Result<(), StoreError> {
-        let before = load_panel(self.connection, &panel.id().to_string())?;
-        if before.is_some() {
-            self.require_guard()?;
+        let id = panel.id().to_string();
+        self.reject_archived(ArchivableTable::Panels, &id, "la viñeta")?;
+        let before = load_panel(self.connection, &id)?;
+        if let Some(before) = &before {
+            self.require_guard([RevisionScope::Page(before.page_id())])?;
         }
         self.write_panel(panel, before)
     }
@@ -392,6 +506,7 @@ impl<'a> ChapterWriter<'a> {
         panel_id: PanelId,
         update: impl FnOnce(&mut Panel) -> Result<(), StoreError>,
     ) -> Result<(), StoreError> {
+        self.reject_archived(ArchivableTable::Panels, &panel_id.to_string(), "la viñeta")?;
         let before = self.panel(panel_id)?.ok_or(StoreError::NotFound {
             entity: "la viñeta",
         })?;
@@ -434,49 +549,81 @@ impl<'a> ChapterWriter<'a> {
                 |row| row.get(0),
             )?),
         };
-        self.record(Change {
-            entity: EntityKind::Panel,
-            id: &id,
-            before: before_data,
-            after: Some(data),
-            before_position,
-            after_position,
-            assets: BTreeSet::new(),
-        })?;
-        self.touched_pages.insert(panel.page_id());
+        self.record(
+            Change::new(EntityKind::Panel, &id, before_data, Some(data))
+                .positions(before_position, after_position),
+        )?;
+        self.touch(RevisionScope::Page(panel.page_id()))?;
         Ok(())
     }
 
     /// Borra una viñeta (exige revisión de partida). La base lo rechaza si
     /// una región o la secuencia de la página todavía la referencian.
     pub fn remove_panel(&mut self, panel_id: PanelId) -> Result<(), StoreError> {
-        self.require_guard()?;
         let id = panel_id.to_string();
+        self.reject_archived(ArchivableTable::Panels, &id, "la viñeta")?;
         let before = load_panel(self.connection, &id)?.ok_or(StoreError::NotFound {
             entity: "la viñeta",
         })?;
+        self.require_guard([RevisionScope::Page(before.page_id())])?;
         let position = position_of(self.connection, EntityKind::Panel, &id)?;
         self.connection
             .execute("DELETE FROM panels WHERE id = ?1", [&id])?;
-        self.touched_pages.insert(before.page_id());
-        self.record(Change {
-            entity: EntityKind::Panel,
-            id: &id,
-            before: Some(codec::canonical(&codec::panel(before))),
-            after: None,
-            before_position: position,
-            after_position: None,
-            assets: BTreeSet::new(),
-        })
+        self.touch(RevisionScope::Page(before.page_id()))?;
+        self.purge_panel_conflicts(before.page_id(), panel_id)?;
+        self.record(
+            Change::new(
+                EntityKind::Panel,
+                &id,
+                Some(codec::canonical(&codec::panel(before))),
+                None,
+            )
+            .positions(position, None),
+        )
+    }
+
+    /// Archiva una viñeta con su ID, su posición y su historial (§4.4).
+    /// Exige la revisión de su página. La validación rechaza la confirmación
+    /// si una región activa o la secuencia de la página la siguen
+    /// referenciando.
+    pub fn archive_panel(&mut self, panel_id: PanelId) -> Result<(), StoreError> {
+        let id = panel_id.to_string();
+        self.reject_archived(ArchivableTable::Panels, &id, "la viñeta")?;
+        let panel = load_panel(self.connection, &id)?.ok_or(StoreError::NotFound {
+            entity: "la viñeta",
+        })?;
+        let page = panel.page_id();
+        self.require_guard([RevisionScope::Page(page)])?;
+        let data = codec::canonical(&codec::panel(panel));
+        self.set_archived(ArchivableTable::Panels, &id, data, BTreeSet::new(), true)?;
+        self.touch(RevisionScope::Page(page))?;
+        self.purge_panel_conflicts(page, panel_id)
+    }
+
+    /// Restaura una viñeta archivada con su ID y su posición. No la añade a
+    /// la secuencia manual (una viñeta de la secuencia nunca se archiva) y
+    /// vuelve a derivar los ordinales de las viñetas de la página.
+    pub fn restore_panel(&mut self, panel_id: PanelId) -> Result<(), StoreError> {
+        let id = panel_id.to_string();
+        let panel = load_archived_panel(self.connection, &id)?
+            .ok_or_else(|| self.not_archived(ArchivableTable::Panels, &id, "la viñeta"))?;
+        let page = panel.page_id();
+        self.require_guard([RevisionScope::Page(page)])?;
+        let data = codec::canonical(&codec::panel(panel));
+        self.set_archived(ArchivableTable::Panels, &id, data, BTreeSet::new(), false)?;
+        self.touch(RevisionScope::Page(page))?;
+        self.renumber(page)
     }
 
     // -- Regiones ------------------------------------------------------------
 
     /// Crea una región o, con revisión de partida, la sustituye.
     pub fn put_region(&mut self, region: &TextRegion) -> Result<(), StoreError> {
-        let before = load_region(self.connection, &region.id().to_string())?;
-        if before.is_some() {
-            self.require_guard()?;
+        let id = region.id().to_string();
+        self.reject_archived(ArchivableTable::Regions, &id, "la región")?;
+        let before = load_region(self.connection, &id)?;
+        if let Some(before) = &before {
+            self.require_guard([RevisionScope::Page(before.page_id())])?;
         }
         self.write_region(region, before)
     }
@@ -489,6 +636,11 @@ impl<'a> ChapterWriter<'a> {
         region_id: RegionId,
         update: impl FnOnce(&mut TextRegion) -> Result<(), StoreError>,
     ) -> Result<(), StoreError> {
+        self.reject_archived(
+            ArchivableTable::Regions,
+            &region_id.to_string(),
+            "la región",
+        )?;
         let before = self.region(region_id)?.ok_or(StoreError::NotFound {
             entity: "la región",
         })?;
@@ -559,50 +711,92 @@ impl<'a> ChapterWriter<'a> {
         if let Some(before) = &before {
             assets.extend(region_assets(before));
         }
-        self.record(Change {
-            entity: EntityKind::Region,
-            id: &id,
-            before: before_data,
-            after: Some(data),
-            before_position,
-            after_position,
-            assets,
-        })?;
-        self.touched_pages.insert(region.page_id());
+        self.record(
+            Change::new(EntityKind::Region, &id, before_data, Some(data))
+                .positions(before_position, after_position)
+                .assets(assets),
+        )?;
+        self.touch(RevisionScope::Page(region.page_id()))?;
         Ok(())
     }
 
     /// Borra una región (exige revisión de partida). La base lo rechaza si
     /// una nota o la secuencia de la página todavía la referencian.
     pub fn remove_region(&mut self, region_id: RegionId) -> Result<(), StoreError> {
-        self.require_guard()?;
         let id = region_id.to_string();
+        self.reject_archived(ArchivableTable::Regions, &id, "la región")?;
         let before = load_region(self.connection, &id)?.ok_or(StoreError::NotFound {
             entity: "la región",
         })?;
+        self.require_guard([RevisionScope::Page(before.page_id())])?;
         let position = position_of(self.connection, EntityKind::Region, &id)?;
         self.connection
             .execute("DELETE FROM regions WHERE id = ?1", [&id])?;
-        self.touched_pages.insert(before.page_id());
+        self.touch(RevisionScope::Page(before.page_id()))?;
+        self.purge_region_conflicts(before.page_id(), region_id)?;
         let assets = region_assets(&before);
-        self.record(Change {
-            entity: EntityKind::Region,
-            id: &id,
-            before: Some(codec::canonical(&codec::region(before))),
-            after: None,
-            before_position: position,
-            after_position: None,
-            assets,
-        })
+        self.record(
+            Change::new(
+                EntityKind::Region,
+                &id,
+                Some(codec::canonical(&codec::region(before))),
+                None,
+            )
+            .positions(position, None)
+            .assets(assets),
+        )
+    }
+
+    /// Archiva una región con su ID, su posición, sus recursos y su
+    /// historial, de modo que se pueda consultar y restaurar (§4.4). Exige
+    /// la revisión de su página. La validación rechaza la confirmación si una
+    /// nota activa o la secuencia de la página la siguen referenciando: las
+    /// notas se archivan antes con [`Self::archive_note`].
+    pub fn archive_region(&mut self, region_id: RegionId) -> Result<(), StoreError> {
+        let id = region_id.to_string();
+        self.reject_archived(ArchivableTable::Regions, &id, "la región")?;
+        let region = load_region(self.connection, &id)?.ok_or(StoreError::NotFound {
+            entity: "la región",
+        })?;
+        let page = region.page_id();
+        self.require_guard([RevisionScope::Page(page)])?;
+        let assets = region_assets(&region);
+        let data = codec::canonical(&codec::region(region));
+        self.set_archived(ArchivableTable::Regions, &id, data, assets, true)?;
+        self.touch(RevisionScope::Page(page))?;
+        self.purge_region_conflicts(page, region_id)
+    }
+
+    /// Restaura una región archivada con su ID y su posición. No la añade a
+    /// la secuencia manual de su página (una región de la secuencia está
+    /// intervenida y nunca se archiva al reconciliar) y vuelve a derivar los
+    /// ordinales de las regiones de la página. Si su `panel_id` apunta a una
+    /// viñeta archivada, la validación rechaza la confirmación: la viñeta se
+    /// restaura antes, en la misma confirmación o en otra.
+    pub fn restore_region(&mut self, region_id: RegionId) -> Result<(), StoreError> {
+        let id = region_id.to_string();
+        let region = load_archived_region(self.connection, &id)?
+            .ok_or_else(|| self.not_archived(ArchivableTable::Regions, &id, "la región"))?;
+        let page = region.page_id();
+        self.require_guard([RevisionScope::Page(page)])?;
+        let assets = region_assets(&region);
+        let data = codec::canonical(&codec::region(region));
+        self.set_archived(ArchivableTable::Regions, &id, data, assets, false)?;
+        self.touch(RevisionScope::Page(page))?;
+        self.renumber(page)
     }
 
     // -- Notas ---------------------------------------------------------------
 
     /// Crea una nota o, con revisión de partida, la sustituye.
     pub fn put_note(&mut self, note: &CulturalNote) -> Result<(), StoreError> {
-        let before = load_note(self.connection, &note.id().to_string())?;
-        if before.is_some() {
-            self.require_guard()?;
+        let id = note.id().to_string();
+        self.reject_archived(ArchivableTable::Notes, &id, "la nota")?;
+        let before = load_note(self.connection, &id)?;
+        if let Some(before) = &before {
+            let mut scopes = self.note_scopes(before)?;
+            scopes.extend(self.note_scopes(note)?);
+            self.require_guard(scopes)?;
         }
         self.write_note(note, before)
     }
@@ -613,6 +807,7 @@ impl<'a> ChapterWriter<'a> {
         note_id: NoteId,
         update: impl FnOnce(&mut CulturalNote) -> Result<(), StoreError>,
     ) -> Result<(), StoreError> {
+        self.reject_archived(ArchivableTable::Notes, &note_id.to_string(), "la nota")?;
         let before = self
             .note(note_id)?
             .ok_or(StoreError::NotFound { entity: "la nota" })?;
@@ -638,6 +833,10 @@ impl<'a> ChapterWriter<'a> {
             return Ok(());
         }
         let columns = NoteColumns::of(note);
+        let mut scopes = self.note_scopes(note)?;
+        if let Some(before) = &before {
+            scopes.extend(self.note_scopes(before)?);
+        }
         let before_position = position_of(self.connection, EntityKind::Note, &id)?;
         let after_position = if before.is_some() {
             self.connection.execute(
@@ -655,37 +854,106 @@ impl<'a> ChapterWriter<'a> {
                 |row| row.get(0),
             )?)
         };
-        self.record(Change {
-            entity: EntityKind::Note,
-            id: &id,
-            before: before_data,
-            after: Some(data),
-            before_position,
-            after_position,
-            assets: BTreeSet::new(),
-        })?;
+        self.record(
+            Change::new(EntityKind::Note, &id, before_data, Some(data))
+                .positions(before_position, after_position),
+        )?;
         self.touched_notes.insert(note.id());
+        self.touch_all(scopes)?;
         Ok(())
     }
 
     /// Borra una nota (exige revisión de partida).
     pub fn remove_note(&mut self, note_id: NoteId) -> Result<(), StoreError> {
-        self.require_guard()?;
         let id = note_id.to_string();
+        self.reject_archived(ArchivableTable::Notes, &id, "la nota")?;
         let before =
             load_note(self.connection, &id)?.ok_or(StoreError::NotFound { entity: "la nota" })?;
+        let scopes = self.note_scopes(&before)?;
+        self.require_guard(scopes.iter().copied())?;
         let position = position_of(self.connection, EntityKind::Note, &id)?;
         self.connection
             .execute("DELETE FROM notes WHERE id = ?1", [&id])?;
-        self.record(Change {
-            entity: EntityKind::Note,
-            id: &id,
-            before: Some(codec::canonical(&codec::note(before))),
-            after: None,
-            before_position: position,
-            after_position: None,
-            assets: BTreeSet::new(),
-        })
+        self.touch_all(scopes)?;
+        self.record(
+            Change::new(
+                EntityKind::Note,
+                &id,
+                Some(codec::canonical(&codec::note(before))),
+                None,
+            )
+            .positions(position, None),
+        )
+    }
+
+    /// Archiva una nota con su ID, su posición y su historial. Exige la
+    /// revisión de las páginas de su origen y de su anclaje.
+    pub fn archive_note(&mut self, note_id: NoteId) -> Result<(), StoreError> {
+        let id = note_id.to_string();
+        self.reject_archived(ArchivableTable::Notes, &id, "la nota")?;
+        let note =
+            load_note(self.connection, &id)?.ok_or(StoreError::NotFound { entity: "la nota" })?;
+        let scopes = self.note_scopes(&note)?;
+        self.require_guard(scopes.iter().copied())?;
+        let data = codec::canonical(&codec::note(note));
+        self.set_archived(ArchivableTable::Notes, &id, data, BTreeSet::new(), true)?;
+        self.touch_all(scopes)?;
+        Ok(())
+    }
+
+    /// Restaura una nota archivada. La validación exige que su origen y su
+    /// anclaje sean regiones activas.
+    pub fn restore_note(&mut self, note_id: NoteId) -> Result<(), StoreError> {
+        let id = note_id.to_string();
+        let note = load_archived_note(self.connection, &id)?
+            .ok_or_else(|| self.not_archived(ArchivableTable::Notes, &id, "la nota"))?;
+        let scopes = self.note_scopes(&note)?;
+        self.require_guard(scopes.iter().copied())?;
+        let data = codec::canonical(&codec::note(note));
+        self.set_archived(ArchivableTable::Notes, &id, data, BTreeSet::new(), false)?;
+        self.touch_all(scopes)?;
+        self.touched_notes.insert(note_id);
+        Ok(())
+    }
+
+    /// Error de una restauración: la entidad no existe o no está archivada.
+    fn not_archived(&self, table: ArchivableTable, id: &str, entity: &'static str) -> StoreError {
+        match archived_state(self.connection, table, id) {
+            Ok(Some(None)) => StoreError::NotArchived { entity },
+            Ok(_) => StoreError::NotFound { entity },
+            Err(error) => error,
+        }
+    }
+
+    /// Marca una entidad como archivada o activa y registra el cambio. El
+    /// estado de la entidad no cambia: el evento guarda el mismo estado con
+    /// y sin la marca de archivado.
+    fn set_archived(
+        &mut self,
+        table: ArchivableTable,
+        id: &str,
+        data: String,
+        assets: BTreeSet<AssetKey>,
+        archived: bool,
+    ) -> Result<(), StoreError> {
+        let entity = table.entity();
+        let table = table.name();
+        let revision = if archived {
+            Some(self.revision.to_sql()?)
+        } else {
+            None
+        };
+        self.connection.execute(
+            &format!("UPDATE {table} SET archived_revision = ?2 WHERE id = ?1"),
+            params![id, revision],
+        )?;
+        let position = position_of(self.connection, entity, id)?;
+        let mut change = Change::new(entity, id, Some(data.clone()), Some(data))
+            .positions(position, position)
+            .assets(assets);
+        change.before_archived = !archived;
+        change.after_archived = archived;
+        self.record(change)
     }
 
     // -- Parches -------------------------------------------------------------
@@ -695,8 +963,8 @@ impl<'a> ChapterWriter<'a> {
     /// comandos persistidos (§4.4).
     pub fn put_patch(&mut self, patch: &CleanPatch) -> Result<(), StoreError> {
         let before = load_patch(self.connection, &patch.id.to_string())?;
-        if before.is_some() {
-            self.require_guard()?;
+        if let Some(before) = &before {
+            self.require_guard([RevisionScope::Page(before.page_id)])?;
         }
         self.write_patch(patch, before)
     }
@@ -774,40 +1042,241 @@ impl<'a> ChapterWriter<'a> {
         if let Some(before) = &before {
             assets.extend(patch_assets(before));
         }
-        self.record(Change {
-            entity: EntityKind::Patch,
-            id: &id,
-            before: before_data,
-            after: Some(data),
-            before_position,
-            after_position,
-            assets,
-        })?;
+        self.record(
+            Change::new(EntityKind::Patch, &id, before_data, Some(data))
+                .positions(before_position, after_position)
+                .assets(assets),
+        )?;
         self.touched_patches.insert(patch.id);
+        self.touch(RevisionScope::Page(patch.page_id))?;
         Ok(())
     }
 
     /// Borra un parche (exige revisión de partida).
     pub fn remove_patch(&mut self, patch_id: PatchId) -> Result<(), StoreError> {
-        self.require_guard()?;
         let id = patch_id.to_string();
         let before = load_patch(self.connection, &id)?.ok_or(StoreError::NotFound {
             entity: "el parche",
         })?;
+        self.require_guard([RevisionScope::Page(before.page_id)])?;
         let position = position_of(self.connection, EntityKind::Patch, &id)?;
         self.connection
             .execute("DELETE FROM patches WHERE id = ?1", [&id])?;
-        self.touched_pages.insert(before.page_id);
+        self.touch(RevisionScope::Page(before.page_id))?;
         let assets = patch_assets(&before);
-        self.record(Change {
-            entity: EntityKind::Patch,
-            id: &id,
-            before: Some(codec::canonical(&codec::patch(&before))),
-            after: None,
-            before_position: position,
-            after_position: None,
-            assets,
-        })
+        self.record(
+            Change::new(
+                EntityKind::Patch,
+                &id,
+                Some(codec::canonical(&codec::patch(&before))),
+                None,
+            )
+            .positions(position, None)
+            .assets(assets),
+        )
+    }
+
+    // -- Reconciliación ------------------------------------------------------
+
+    /// Aplica un plan de reconciliación de regiones (§4.4) sobre el estado
+    /// de la página en esta transacción. Exige la revisión de todas las
+    /// páginas de [`RequiredScopes::required_scopes`]: el plan se calculó
+    /// sobre la lectura que fijan esas revisiones, así que el estado es el
+    /// mismo y la aplicación no pisa ninguna edición posterior.
+    ///
+    /// Actualiza las regiones emparejadas o en conflicto, crea las nuevas,
+    /// archiva primero las notas de las regiones archivadas y después las
+    /// regiones, y sustituye los conflictos de regiones de la página.
+    pub fn apply_region_plan(&mut self, plan: &RegionPlan) -> Result<RegionChanges, StoreError> {
+        let page = plan.page_id();
+        self.require_guard(plan.required_scopes())?;
+        let content = self.page_content(page)?.ok_or(StoreError::NotFound {
+            entity: "la página",
+        })?;
+        let notes = page_notes(self.connection, page)?;
+        let changes = plan.apply(&content, &notes)?;
+        for note in &changes.archived_notes {
+            self.archive_note(*note)?;
+        }
+        for region in changes.updated.iter().chain(&changes.created) {
+            self.put_region(region)?;
+        }
+        for region in &changes.archived {
+            self.archive_region(*region)?;
+        }
+        self.write_region_conflicts(page, &changes.conflicts)?;
+        Ok(changes)
+    }
+
+    /// Aplica un plan de reconciliación de viñetas. Retira antes el
+    /// `panel_id` automático de las regiones que apuntaban a una viñeta
+    /// archivada.
+    pub fn apply_panel_plan(&mut self, plan: &PanelPlan) -> Result<PanelChanges, StoreError> {
+        let page = plan.page_id();
+        self.require_guard(plan.required_scopes())?;
+        let content = self.page_content(page)?.ok_or(StoreError::NotFound {
+            entity: "la página",
+        })?;
+        let changes = plan.apply(&content)?;
+        for region in &changes.updated_regions {
+            self.put_region(region)?;
+        }
+        for panel in changes.updated.iter().chain(&changes.created) {
+            self.put_panel(panel)?;
+        }
+        for panel in &changes.archived {
+            self.archive_panel(*panel)?;
+        }
+        self.write_panel_conflicts(page, &changes.conflicts)?;
+        Ok(changes)
+    }
+
+    fn write_region_conflicts(
+        &mut self,
+        page: PageId,
+        conflicts: &[RegionConflictRecord],
+    ) -> Result<(), StoreError> {
+        for conflict in conflicts {
+            for region in &conflict.existing {
+                if self
+                    .region(*region)?
+                    .is_none_or(|region| region.page_id() != page)
+                {
+                    return Err(ReconcileError::StalePlan.into());
+                }
+            }
+        }
+        let data =
+            (!conflicts.is_empty()).then(|| codec::canonical(&codec::region_conflicts(conflicts)));
+        self.write_conflicts(page, ConflictElement::Region, data)
+    }
+
+    fn write_panel_conflicts(
+        &mut self,
+        page: PageId,
+        conflicts: &[PanelConflictRecord],
+    ) -> Result<(), StoreError> {
+        for conflict in conflicts {
+            for panel in &conflict.existing {
+                if self
+                    .panel(*panel)?
+                    .is_none_or(|panel| panel.page_id() != page)
+                {
+                    return Err(ReconcileError::StalePlan.into());
+                }
+            }
+        }
+        let data =
+            (!conflicts.is_empty()).then(|| codec::canonical(&codec::panel_conflicts(conflicts)));
+        self.write_conflicts(page, ConflictElement::Panel, data)
+    }
+
+    /// Retira una región archivada o borrada de los conflictos de su página.
+    /// Un conflicto sin elementos conservados desaparece con sus propuestas,
+    /// que la siguiente detección volverá a calcular.
+    fn purge_region_conflicts(&mut self, page: PageId, region: RegionId) -> Result<(), StoreError> {
+        let mut conflicts = self.conflicts(page)?.regions;
+        if !purge(&mut conflicts, region) {
+            return Ok(());
+        }
+        let data =
+            (!conflicts.is_empty()).then(|| codec::canonical(&codec::region_conflicts(&conflicts)));
+        self.write_conflicts(page, ConflictElement::Region, data)
+    }
+
+    fn purge_panel_conflicts(&mut self, page: PageId, panel: PanelId) -> Result<(), StoreError> {
+        let mut conflicts = self.conflicts(page)?.panels;
+        if !purge(&mut conflicts, panel) {
+            return Ok(());
+        }
+        let data =
+            (!conflicts.is_empty()).then(|| codec::canonical(&codec::panel_conflicts(&conflicts)));
+        self.write_conflicts(page, ConflictElement::Panel, data)
+    }
+
+    /// Vuelve a derivar los ordinales de las regiones y viñetas activas de la
+    /// página y guarda las que cambian.
+    fn renumber(&mut self, page: PageId) -> Result<(), StoreError> {
+        let Some(mut content) = self.page_content(page)? else {
+            return Err(StoreError::NotFound {
+                entity: "la página",
+            });
+        };
+        let original = content.clone();
+        order::renumber(&mut content);
+        for (region, before) in content.regions.iter().zip(&original.regions) {
+            if region != before {
+                self.put_region(region)?;
+            }
+        }
+        for (panel, before) in content.panels.iter().zip(&original.panels) {
+            if panel != before {
+                self.put_panel(panel)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Sustituye el registro de conflictos de la página; `next` es `None`
+    /// cuando no quedan conflictos y se retira el registro.
+    fn write_conflicts(
+        &mut self,
+        page: PageId,
+        element: ConflictElement,
+        next: Option<String>,
+    ) -> Result<(), StoreError> {
+        let current = read_conflicts(self.connection, page, element)?;
+        if current == next {
+            return Ok(());
+        }
+        let id = page.to_string();
+        match next {
+            Some(data) => self.connection.execute(
+                "INSERT INTO reconciliation_conflicts(page_id, element, revision, data)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(page_id, element) DO UPDATE SET
+                    revision = excluded.revision, data = excluded.data",
+                params![id, element.name(), self.revision.to_sql()?, data],
+            )?,
+            None => self.connection.execute(
+                "DELETE FROM reconciliation_conflicts WHERE page_id = ?1 AND element = ?2",
+                params![id, element.name()],
+            )?,
+        };
+        self.writes += 1;
+        self.touch(RevisionScope::Page(page))?;
+        Ok(())
+    }
+
+    /// Los conflictos persistidos de la página solo referencian elementos
+    /// activos de ella.
+    fn check_conflicts(&self, page: PageId) -> Result<(), StoreError> {
+        let conflicts = self.conflicts(page)?;
+        for conflict in &conflicts.regions {
+            for region in &conflict.existing {
+                if self
+                    .region(*region)?
+                    .is_none_or(|region| region.page_id() != page)
+                {
+                    return Err(StoreError::CorruptRecord {
+                        record: "reconciliation",
+                    });
+                }
+            }
+        }
+        for conflict in &conflicts.panels {
+            for panel in &conflict.existing {
+                if self
+                    .panel(*panel)?
+                    .is_none_or(|panel| panel.page_id() != page)
+                {
+                    return Err(StoreError::CorruptRecord {
+                        record: "reconciliation",
+                    });
+                }
+            }
+        }
+        Ok(())
     }
 
     // -- Unidades de trabajo -----------------------------------------------
@@ -866,12 +1335,22 @@ impl<'a> ChapterWriter<'a> {
     // -- Historial y validación -------------------------------------------
 
     fn record(&mut self, change: Change<'_>) -> Result<(), StoreError> {
-        let before = change
-            .before
-            .map(|state| event_text(change.entity, &state, change.before_position));
-        let after = change
-            .after
-            .map(|state| event_text(change.entity, &state, change.after_position));
+        let before = change.before.map(|state| {
+            event_text(
+                change.entity,
+                &state,
+                change.before_position,
+                change.before_archived,
+            )
+        });
+        let after = change.after.map(|state| {
+            event_text(
+                change.entity,
+                &state,
+                change.after_position,
+                change.after_archived,
+            )
+        });
         self.connection.execute(
             "INSERT INTO project_events(revision, seq, entity, entity_id, before, after)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -908,38 +1387,43 @@ impl<'a> ChapterWriter<'a> {
         series: &str,
     ) -> Result<(), StoreError> {
         let id = self.chapter.id.to_string();
-        self.record(Change {
-            entity: EntityKind::Chapter,
-            id: &id,
-            before: None,
-            after: Some(chapter.to_owned()),
-            before_position: None,
-            after_position: None,
-            assets: BTreeSet::new(),
-        })?;
-        self.record(Change {
-            entity: EntityKind::Series,
-            id: series_id,
-            before: None,
-            after: Some(series.to_owned()),
-            before_position: None,
-            after_position: None,
-            assets: BTreeSet::new(),
-        })
+        self.record(Change::new(
+            EntityKind::Chapter,
+            &id,
+            None,
+            Some(chapter.to_owned()),
+        ))?;
+        self.record(Change::new(
+            EntityKind::Series,
+            series_id,
+            None,
+            Some(series.to_owned()),
+        ))
     }
 
-    /// Valida con el dominio las páginas, notas y parches afectados, junto
-    /// con las páginas de las regiones que usan esas notas.
+    /// Valida con el dominio las páginas, notas y parches afectados, las
+    /// notas activas que referencian regiones de esas páginas y las páginas
+    /// de las regiones que usan esas notas. Así una nota activa nunca queda
+    /// apuntando a una región archivada.
     pub(super) fn validate(&self) -> Result<(), StoreError> {
-        if self.touched_pages.is_empty()
-            && self.touched_notes.is_empty()
-            && self.touched_patches.is_empty()
-        {
+        let mut pages: BTreeSet<PageId> = self
+            .touched
+            .iter()
+            .filter_map(|scope| match scope {
+                RevisionScope::Page(page) => Some(*page),
+                RevisionScope::Chapter => None,
+            })
+            .collect();
+        if pages.is_empty() && self.touched_notes.is_empty() && self.touched_patches.is_empty() {
             return Ok(());
         }
-        let mut pages = self.touched_pages.clone();
+        let mut note_ids = self.touched_notes.clone();
+        for page in &pages {
+            note_ids.extend(active_note_ids_on_page(self.connection, *page)?);
+            self.check_conflicts(*page)?;
+        }
         let mut notes = Vec::new();
-        for id in &self.touched_notes {
+        for id in &note_ids {
             if let Some(note) = load_note(self.connection, &id.to_string())? {
                 for region in [note.origin_region_id(), note.anchor().value().region_id()] {
                     if let Some(page) = region_page(self.connection, region)? {
@@ -971,4 +1455,18 @@ impl<'a> ChapterWriter<'a> {
         .validate()?;
         Ok(())
     }
+}
+
+/// Retira `id` de los conflictos y descarta los que se quedan sin elementos.
+/// Devuelve si cambió algo.
+fn purge<Id: Copy + Ord, D>(conflicts: &mut Vec<ReconciliationConflict<Id, D>>, id: Id) -> bool {
+    let before = conflicts.len();
+    let mut changed = false;
+    for conflict in conflicts.iter_mut() {
+        let len = conflict.existing.len();
+        conflict.existing.retain(|existing| *existing != id);
+        changed |= conflict.existing.len() != len;
+    }
+    conflicts.retain(|conflict| !conflict.existing.is_empty());
+    changed || conflicts.len() != before
 }

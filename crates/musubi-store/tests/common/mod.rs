@@ -24,8 +24,8 @@ use musubi_domain::{
     TextRegion, Tracked,
 };
 use musubi_store::{
-    CommandKind, Precondition, Project, ProjectRevision, PublishedAsset, SeriesSnapshot,
-    SeriesStore, SeriesVersion,
+    CommandKind, Precondition, Project, ProjectRevision, PublishedAsset, RevisionScope,
+    SeriesSnapshot, SeriesStore, SeriesVersion,
 };
 
 pub fn proptest_config(file: &'static str) -> ProptestConfig {
@@ -497,7 +497,7 @@ pub fn fixture() -> Fixture {
 
     let committed = project
         .commit(
-            Precondition::Revision(ProjectRevision::FIRST),
+            Precondition::expected([(RevisionScope::Chapter, ProjectRevision::FIRST)]),
             &command("chapter.import"),
             |writer| {
                 for (_, asset) in &assets {

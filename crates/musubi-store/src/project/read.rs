@@ -3,21 +3,25 @@
 //! Cada entidad se guarda como JSON canónico en `data` y algunas
 //! proyecciones en columnas para las claves foráneas. Al leer se reconstruye
 //! con `from_persisted` y se exige que las columnas coincidan con el JSON.
+//!
+//! Las lecturas de estado vigente excluyen las viñetas, regiones y notas
+//! archivadas (`archived_revision IS NOT NULL`); las funciones `*_archived`
+//! las devuelven aparte.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use musubi_domain::{
-    Chapter, ChapterContent, CleanPatch, CulturalNote, Fingerprint, Page, PageContent, PageId,
-    Panel, PatchAction, RegionId, TextRegion,
+    Chapter, ChapterContent, CleanPatch, CulturalNote, Fingerprint, NoteId, Page, PageContent,
+    PageId, PageNote, Panel, PatchAction, RegionId, TextRegion,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
-use super::{EntityChange, EntityKind, EntitySnapshot, RevisionRecord};
+use super::{Archived, EntityChange, EntityKind, EntitySnapshot, RevisionRecord};
 use crate::assets::AssetKey;
 use crate::codec;
 use crate::error::StoreError;
-use crate::revision::{CommandKind, ProjectRevision, SeriesVersion};
+use crate::revision::{CommandKind, ProjectRevision, RevisionScope, SeriesVersion};
 use crate::series::{SeriesSnapshot, decode_error};
 use crate::time::now_ms;
 
@@ -120,7 +124,10 @@ impl PatchColumns {
 
 pub(crate) struct ChapterRow {
     pub(crate) chapter: Chapter,
+    /// Última confirmación del proyecto.
     pub(crate) revision: ProjectRevision,
+    /// Revisión del alcance [`RevisionScope::Chapter`].
+    pub(crate) settings_revision: ProjectRevision,
 }
 
 pub(crate) fn decode_json<T>(
@@ -138,11 +145,20 @@ pub(crate) fn corrupt(record: &'static str) -> StoreError {
 }
 
 pub(crate) fn read_chapter(connection: &Connection) -> Result<ChapterRow, StoreError> {
-    let (id, series_id, data, revision): (String, String, String, i64) = connection
+    let (id, series_id, data, revision, settings): (String, String, String, i64, i64) = connection
         .query_row(
-            "SELECT id, series_id, data, revision FROM chapter WHERE singleton = 1",
+            "SELECT id, series_id, data, revision, settings_revision FROM chapter
+             WHERE singleton = 1",
             [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
         )
         .optional()?
         .ok_or(StoreError::NotFound {
@@ -152,10 +168,67 @@ pub(crate) fn read_chapter(connection: &Connection) -> Result<ChapterRow, StoreE
     if chapter.id.to_string() != id || chapter.series_id.to_string() != series_id {
         return Err(corrupt("chapter"));
     }
+    let revision = ProjectRevision::from_sql(revision)?;
+    let settings_revision = ProjectRevision::from_sql(settings)?;
+    if settings_revision > revision {
+        return Err(corrupt("chapter"));
+    }
     Ok(ChapterRow {
         chapter,
-        revision: ProjectRevision::from_sql(revision)?,
+        revision,
+        settings_revision,
     })
+}
+
+fn checked_scope_revision(
+    value: i64,
+    commit: ProjectRevision,
+) -> Result<ProjectRevision, StoreError> {
+    let revision = ProjectRevision::from_sql(value)?;
+    if revision > commit {
+        return Err(corrupt("page"));
+    }
+    Ok(revision)
+}
+
+/// Revisión del alcance de una página, si existe.
+pub(crate) fn read_page_revision(
+    connection: &Connection,
+    page_id: PageId,
+    commit: ProjectRevision,
+) -> Result<Option<ProjectRevision>, StoreError> {
+    let revision: Option<i64> = connection
+        .query_row(
+            "SELECT revision FROM pages WHERE id = ?1",
+            [page_id.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    revision
+        .map(|revision| checked_scope_revision(revision, commit))
+        .transpose()
+}
+
+/// Revisiones de todos los alcances: el capítulo y cada página.
+pub(crate) fn read_all_revisions(
+    connection: &Connection,
+    row: &ChapterRow,
+) -> Result<BTreeMap<RevisionScope, ProjectRevision>, StoreError> {
+    let mut scopes = BTreeMap::from([(RevisionScope::Chapter, row.settings_revision)]);
+    let mut statement = connection.prepare("SELECT id, revision FROM pages")?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (id, revision) in rows {
+        let page: PageId = id.parse().map_err(|_| corrupt("page"))?;
+        scopes.insert(
+            RevisionScope::Page(page),
+            checked_scope_revision(revision, row.revision)?,
+        );
+    }
+    Ok(scopes)
 }
 
 pub(crate) fn read_applied_series(connection: &Connection) -> Result<SeriesSnapshot, StoreError> {
@@ -245,7 +318,7 @@ fn read_sequence(
 pub(crate) fn load_panel(connection: &Connection, id: &str) -> Result<Option<Panel>, StoreError> {
     let row: Option<(String, String)> = connection
         .query_row(
-            "SELECT data, page_id FROM panels WHERE id = ?1",
+            "SELECT data, page_id FROM panels WHERE id = ?1 AND archived_revision IS NULL",
             [id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -296,7 +369,9 @@ pub(crate) fn load_region(
 ) -> Result<Option<TextRegion>, StoreError> {
     connection
         .query_row(
-            &format!("SELECT {REGION_COLUMNS} FROM regions WHERE id = ?1"),
+            &format!(
+                "SELECT {REGION_COLUMNS} FROM regions WHERE id = ?1 AND archived_revision IS NULL"
+            ),
             [id],
             region_row,
         )
@@ -350,7 +425,9 @@ pub(crate) fn load_note(
 ) -> Result<Option<CulturalNote>, StoreError> {
     connection
         .query_row(
-            &format!("SELECT {NOTE_COLUMNS} FROM notes WHERE id = ?1"),
+            &format!(
+                "SELECT {NOTE_COLUMNS} FROM notes WHERE id = ?1 AND archived_revision IS NULL"
+            ),
             [id],
             note_row,
         )
@@ -409,7 +486,8 @@ pub(crate) fn load_page_content(
     };
     let id = page_id.to_string();
     let mut statement = connection.prepare_cached(
-        "SELECT id, data, page_id FROM panels WHERE page_id = ?1 ORDER BY position",
+        "SELECT id, data, page_id FROM panels WHERE page_id = ?1 AND archived_revision IS NULL
+         ORDER BY position",
     )?;
     let panels = statement
         .query_map([&id], |row| {
@@ -424,7 +502,8 @@ pub(crate) fn load_page_content(
         .map(|(id, data, page)| check_panel(&id, &data, &page))
         .collect::<Result<Vec<_>, _>>()?;
     let mut statement = connection.prepare_cached(&format!(
-        "SELECT {REGION_COLUMNS} FROM regions WHERE page_id = ?1 ORDER BY position"
+        "SELECT {REGION_COLUMNS} FROM regions WHERE page_id = ?1 AND archived_revision IS NULL
+         ORDER BY position"
     ))?;
     let regions = statement
         .query_map([&id], region_row)?
@@ -451,7 +530,7 @@ pub(crate) fn load_chapter_content(connection: &Connection) -> Result<ChapterCon
         pages.push(load_page_content(connection, page_id)?.ok_or(corrupt("page"))?);
     }
     let mut statement = connection.prepare(&format!(
-        "SELECT {NOTE_COLUMNS} FROM notes ORDER BY position"
+        "SELECT {NOTE_COLUMNS} FROM notes WHERE archived_revision IS NULL ORDER BY position"
     ))?;
     let notes = statement
         .query_map([], note_row)?
@@ -498,35 +577,54 @@ fn decode_state(entity: EntityKind, text: &str) -> Result<EntitySnapshot, StoreE
 }
 
 /// Texto de un evento. Las entidades con orden persistido guardan también
-/// su posición (`position` o `apply_order`) para poder restaurarlo.
-pub(crate) fn event_text(entity: EntityKind, state: &str, position: Option<i64>) -> String {
-    match (entity.ordered(), position) {
-        (true, Some(position)) => format!("{{\"position\":{position},\"state\":{state}}}"),
+/// su posición (`position` o `apply_order`) para poder restaurarlo, y las
+/// archivadas lo indican con `"archived":true`.
+pub(crate) fn event_text(
+    entity: EntityKind,
+    state: &str,
+    position: Option<i64>,
+    archived: bool,
+) -> String {
+    match (entity.ordered(), position, archived) {
+        (true, Some(position), true) => {
+            format!("{{\"archived\":true,\"position\":{position},\"state\":{state}}}")
+        }
+        (true, Some(position), false) => {
+            format!("{{\"position\":{position},\"state\":{state}}}")
+        }
         _ => state.to_owned(),
     }
 }
 
+/// Estado decodificado de un evento: entidad, posición y si estaba archivada.
+type EventState = (EntitySnapshot, Option<u64>, bool);
+
 /// Separa la posición y el estado de un evento sin volver a serializar el
 /// estado: `serde_json` no garantiza la ida y vuelta exacta de los `f64`
 /// sin `float_roundtrip`, y el estado se guarda con los bytes de `data`.
-fn decode_event(
-    entity: EntityKind,
-    text: &str,
-) -> Result<(EntitySnapshot, Option<u64>), StoreError> {
+fn decode_event(entity: EntityKind, text: &str) -> Result<EventState, StoreError> {
     if !entity.ordered() {
-        return Ok((decode_state(entity, text)?, None));
+        return Ok((decode_state(entity, text)?, None, false));
     }
-    let (position, state) = text
-        .strip_prefix("{\"position\":")
+    let (archived, rest) = match text.strip_prefix("{\"archived\":true,\"position\":") {
+        Some(rest) if entity.archivable() => (true, rest),
+        Some(_) => return Err(corrupt("event")),
+        None => (
+            false,
+            text.strip_prefix("{\"position\":")
+                .ok_or(corrupt("event"))?,
+        ),
+    };
+    let (position, state) = Some(rest)
         .and_then(|rest| rest.split_once(",\"state\":"))
         .and_then(|(position, rest)| Some((position, rest.strip_suffix('}')?)))
         .ok_or(corrupt("event"))?;
     let position: u64 = position.parse().map_err(|_| corrupt("event"))?;
     let signed = i64::try_from(position).map_err(|_| corrupt("event"))?;
-    if event_text(entity, state, Some(signed)) != text {
+    if event_text(entity, state, Some(signed), archived) != text {
         return Err(corrupt("event"));
     }
-    Ok((decode_state(entity, state)?, Some(position)))
+    Ok((decode_state(entity, state)?, Some(position), archived))
 }
 
 pub(crate) fn read_history(connection: &Connection) -> Result<Vec<RevisionRecord>, StoreError> {
@@ -592,10 +690,12 @@ fn read_changes(connection: &Connection, revision: i64) -> Result<Vec<EntityChan
         changes.push(EntityChange {
             entity,
             entity_id,
-            before_position: before.as_ref().and_then(|(_, position)| *position),
-            after_position: after.as_ref().and_then(|(_, position)| *position),
-            before: before.map(|(state, _)| state),
-            after: after.map(|(state, _)| state),
+            before_position: before.as_ref().and_then(|(_, position, _)| *position),
+            after_position: after.as_ref().and_then(|(_, position, _)| *position),
+            before_archived: before.as_ref().is_some_and(|(_, _, archived)| *archived),
+            after_archived: after.as_ref().is_some_and(|(_, _, archived)| *archived),
+            before: before.map(|(state, _, _)| state),
+            after: after.map(|(state, _, _)| state),
             assets,
         });
     }
@@ -632,12 +732,16 @@ pub(crate) fn read_registered(connection: &Connection) -> Result<Vec<(AssetKey, 
         .collect()
 }
 
-/// Referencias a recursos del estado vigente: páginas, regiones, parches y
-/// salidas de unidades de trabajo.
+/// Referencias a recursos del estado vigente: páginas, regiones activas,
+/// parches y salidas de unidades de trabajo. Las máscaras de regiones
+/// archivadas no son estado vigente; siguen protegidas por el registro de
+/// recursos y el historial.
 const CURRENT_REFERENCES: &str = "
     SELECT source_page, source_fp FROM pages
-    UNION SELECT text_mask_page, text_mask_fp FROM regions WHERE text_mask_fp IS NOT NULL
-    UNION SELECT bubble_mask_page, bubble_mask_fp FROM regions WHERE bubble_mask_fp IS NOT NULL
+    UNION SELECT text_mask_page, text_mask_fp FROM regions
+        WHERE text_mask_fp IS NOT NULL AND archived_revision IS NULL
+    UNION SELECT bubble_mask_page, bubble_mask_fp FROM regions
+        WHERE bubble_mask_fp IS NOT NULL AND archived_revision IS NULL
     UNION SELECT mask_page, mask_fp FROM patches
     UNION SELECT paint_page, paint_fp FROM patches WHERE paint_fp IS NOT NULL
     UNION SELECT page_id, fingerprint FROM work_unit_outputs";
@@ -729,4 +833,265 @@ pub(crate) fn insert_revision(
         ],
     )?;
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Archivado, notas por página y conflictos de reconciliación
+
+/// Tabla de una entidad archivable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ArchivableTable {
+    Panels,
+    Regions,
+    Notes,
+}
+
+impl ArchivableTable {
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Panels => "panels",
+            Self::Regions => "regions",
+            Self::Notes => "notes",
+        }
+    }
+
+    pub(crate) const fn entity(self) -> EntityKind {
+        match self {
+            Self::Panels => EntityKind::Panel,
+            Self::Regions => EntityKind::Region,
+            Self::Notes => EntityKind::Note,
+        }
+    }
+}
+
+/// `None` si la fila no existe; `Some(None)` si está activa y
+/// `Some(Some(revisión))` si está archivada.
+pub(crate) fn archived_state(
+    connection: &Connection,
+    table: ArchivableTable,
+    id: &str,
+) -> Result<Option<Option<ProjectRevision>>, StoreError> {
+    let state: Option<Option<i64>> = connection
+        .query_row(
+            &format!(
+                "SELECT archived_revision FROM {} WHERE id = ?1",
+                table.name()
+            ),
+            [id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    state
+        .map(|archived| archived.map(ProjectRevision::from_sql).transpose())
+        .transpose()
+}
+
+pub(crate) fn load_archived_panel(
+    connection: &Connection,
+    id: &str,
+) -> Result<Option<Panel>, StoreError> {
+    let row: Option<(String, String)> = connection
+        .query_row(
+            "SELECT data, page_id FROM panels WHERE id = ?1 AND archived_revision IS NOT NULL",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    row.map(|(data, page_id)| check_panel(id, &data, &page_id))
+        .transpose()
+}
+
+pub(crate) fn load_archived_region(
+    connection: &Connection,
+    id: &str,
+) -> Result<Option<TextRegion>, StoreError> {
+    connection
+        .query_row(
+            &format!(
+                "SELECT {REGION_COLUMNS} FROM regions WHERE id = ?1 AND archived_revision IS NOT NULL"
+            ),
+            [id],
+            region_row,
+        )
+        .optional()?
+        .map(check_region)
+        .transpose()
+}
+
+pub(crate) fn load_archived_note(
+    connection: &Connection,
+    id: &str,
+) -> Result<Option<CulturalNote>, StoreError> {
+    connection
+        .query_row(
+            &format!(
+                "SELECT {NOTE_COLUMNS} FROM notes WHERE id = ?1 AND archived_revision IS NOT NULL"
+            ),
+            [id],
+            note_row,
+        )
+        .optional()?
+        .map(check_note)
+        .transpose()
+}
+
+fn archived_revision(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<i64> {
+    row.get(index)
+}
+
+/// Viñetas archivadas de una página, en su orden persistido.
+pub(crate) fn read_archived_panels(
+    connection: &Connection,
+    page_id: PageId,
+) -> Result<Vec<Archived<Panel>>, StoreError> {
+    let id = page_id.to_string();
+    let mut statement = connection.prepare(
+        "SELECT id, data, page_id, archived_revision FROM panels
+         WHERE page_id = ?1 AND archived_revision IS NOT NULL ORDER BY position",
+    )?;
+    let rows = statement
+        .query_map([&id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                archived_revision(row, 3)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    rows.into_iter()
+        .map(|(id, data, page, revision)| {
+            Ok(Archived {
+                value: check_panel(&id, &data, &page)?,
+                archived_in: ProjectRevision::from_sql(revision)?,
+            })
+        })
+        .collect()
+}
+
+/// Regiones archivadas de una página, en su orden persistido.
+pub(crate) fn read_archived_regions(
+    connection: &Connection,
+    page_id: PageId,
+) -> Result<Vec<Archived<TextRegion>>, StoreError> {
+    let mut statement = connection.prepare(&format!(
+        "SELECT {REGION_COLUMNS}, archived_revision FROM regions
+         WHERE page_id = ?1 AND archived_revision IS NOT NULL ORDER BY position"
+    ))?;
+    let rows = statement
+        .query_map([page_id.to_string()], |row| {
+            Ok((region_row(row)?, archived_revision(row, 8)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    rows.into_iter()
+        .map(|(row, revision)| {
+            Ok(Archived {
+                value: check_region(row)?,
+                archived_in: ProjectRevision::from_sql(revision)?,
+            })
+        })
+        .collect()
+}
+
+/// Notas archivadas del capítulo, en su orden persistido.
+pub(crate) fn read_archived_notes(
+    connection: &Connection,
+) -> Result<Vec<Archived<CulturalNote>>, StoreError> {
+    let mut statement = connection.prepare(&format!(
+        "SELECT {NOTE_COLUMNS}, archived_revision FROM notes
+         WHERE archived_revision IS NOT NULL ORDER BY position"
+    ))?;
+    let rows = statement
+        .query_map([], |row| Ok((note_row(row)?, archived_revision(row, 5)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    rows.into_iter()
+        .map(|(row, revision)| {
+            Ok(Archived {
+                value: check_note(row)?,
+                archived_in: ProjectRevision::from_sql(revision)?,
+            })
+        })
+        .collect()
+}
+
+/// Notas activas cuyo origen o anclaje es una región (activa o archivada)
+/// de la página, en su orden persistido.
+pub(crate) fn active_notes_on_page(
+    connection: &Connection,
+    page_id: PageId,
+) -> Result<Vec<CulturalNote>, StoreError> {
+    let mut statement = connection.prepare_cached(&format!(
+        "SELECT {NOTE_COLUMNS} FROM notes
+         WHERE archived_revision IS NULL
+           AND (origin_region_id IN (SELECT id FROM regions WHERE page_id = ?1)
+                OR anchor_region_id IN (SELECT id FROM regions WHERE page_id = ?1))
+         ORDER BY position"
+    ))?;
+    let rows = statement
+        .query_map([page_id.to_string()], note_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+    rows.into_iter().map(check_note).collect()
+}
+
+/// Notas activas de una página con las páginas de su región de origen y de
+/// su región de anclaje, entrada de la reconciliación (§4.4).
+pub(crate) fn page_notes(
+    connection: &Connection,
+    page_id: PageId,
+) -> Result<Vec<PageNote>, StoreError> {
+    let page_of = |region: RegionId| {
+        region_page(connection, region)?.ok_or(StoreError::CorruptRecord { record: "notes" })
+    };
+    active_notes_on_page(connection, page_id)?
+        .into_iter()
+        .map(|note| {
+            Ok(PageNote {
+                origin_page: page_of(note.origin_region_id())?,
+                anchor_page: page_of(note.anchor().value().region_id())?,
+                note,
+            })
+        })
+        .collect()
+}
+
+/// IDs de las notas activas de una página (véase [`active_notes_on_page`]).
+pub(crate) fn active_note_ids_on_page(
+    connection: &Connection,
+    page_id: PageId,
+) -> Result<Vec<NoteId>, StoreError> {
+    Ok(active_notes_on_page(connection, page_id)?
+        .iter()
+        .map(CulturalNote::id)
+        .collect())
+}
+
+/// Elemento de un registro de conflictos de reconciliación.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConflictElement {
+    Region,
+    Panel,
+}
+
+impl ConflictElement {
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Region => "region",
+            Self::Panel => "panel",
+        }
+    }
+}
+
+/// JSON guardado de los conflictos de una página.
+pub(crate) fn read_conflicts(
+    connection: &Connection,
+    page_id: PageId,
+    element: ConflictElement,
+) -> Result<Option<String>, StoreError> {
+    Ok(connection
+        .query_row(
+            "SELECT data FROM reconciliation_conflicts WHERE page_id = ?1 AND element = ?2",
+            params![page_id.to_string(), element.name()],
+            |row| row.get(0),
+        )
+        .optional()?)
 }

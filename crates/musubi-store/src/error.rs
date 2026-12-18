@@ -4,8 +4,10 @@
 //! (§3.2, §6.5). Los errores de SQLite y de E/S se reducen a su código o su
 //! categoría: sus mensajes originales pueden incluir rutas o valores.
 
-use musubi_domain::{ReferenceError, StateError};
+use musubi_domain::{ReconcileError, ReferenceError, StateError};
 use rusqlite::ffi;
+
+use crate::revision::RevisionScope;
 
 /// Base de datos que se esperaba abrir.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -57,8 +59,16 @@ pub enum StoreError {
     WalUnavailable,
     #[error("la conexión no pudo activar las claves foráneas")]
     ForeignKeysUnavailable,
+    /// Versión de partida obsoleta de una serie.
     #[error("la revisión de partida {expected} ya no es la vigente ({current})")]
     RevisionConflict { expected: u64, current: u64 },
+    /// Revisión de partida obsoleta de un alcance del proyecto.
+    #[error("la revisión de partida de {scope} ({expected}) ya no es la vigente ({current})")]
+    ScopeConflict {
+        scope: RevisionScope,
+        expected: u64,
+        current: u64,
+    },
     #[error("se agotó un contador de revisiones o posiciones")]
     CounterOverflow,
     #[error("un registro persistido de {record} no es válido")]
@@ -67,6 +77,12 @@ pub enum StoreError {
     InvalidState(#[from] StateError),
     #[error("referencia inválida: {0}")]
     InvalidReference(#[from] ReferenceError),
+    #[error("reconciliación inválida: {0}")]
+    Reconcile(#[from] ReconcileError),
+    #[error("{entity} está archivada; hay que restaurarla antes de modificarla")]
+    Archived { entity: &'static str },
+    #[error("{entity} no está archivada")]
+    NotArchived { entity: &'static str },
     #[error("no existe {entity}")]
     NotFound { entity: &'static str },
     #[error("el destino ya existe y no está vacío")]

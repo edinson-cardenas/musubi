@@ -9,7 +9,8 @@ use musubi_domain::{
 };
 use musubi_store::{
     CACHE_DIRECTORY, ConstraintKind, DatabaseKind, EXPORTS_DIRECTORY, EntityKind, EntitySnapshot,
-    PAGES_DIRECTORY, PROJECT_DATABASE, Precondition, Project, ProjectRevision, StoreError,
+    PAGES_DIRECTORY, PROJECT_DATABASE, Precondition, Project, ProjectRevision, RevisionScope,
+    StoreError,
 };
 
 #[test]
@@ -46,13 +47,20 @@ fn a_two_page_chapter_survives_closing_and_reopening() {
     assert!(report.is_clean(), "{report:?}");
     assert_eq!(report.checked, 8);
 
-    let (loaded, loaded_revision) = project.load().unwrap();
+    let (loaded, loaded_revisions) = project.load().unwrap();
     assert_eq!(loaded, content);
-    assert_eq!(loaded_revision, revision(2));
+    assert_eq!(loaded_revisions.commit(), revision(2));
+    // La importación creó las páginas y no cambió los ajustes del capítulo.
+    assert_eq!(loaded_revisions.chapter(), Some(revision(1)));
+    for page in &content.pages {
+        assert_eq!(loaded_revisions.page(page.page.id()), Some(revision(2)));
+    }
+    assert_eq!(loaded_revisions, project.revisions().unwrap());
     assert_eq!(project.revision().unwrap(), revision(2));
-    let (page, page_revision) = project.page(content.pages[1].page.id()).unwrap();
+    let page_id = content.pages[1].page.id();
+    let (page, page_revisions) = project.page(page_id).unwrap();
     assert_eq!(page, content.pages[1]);
-    assert_eq!(page_revision, revision(2));
+    assert_eq!(page_revisions.page(page_id), Some(revision(2)));
     assert_eq!(project.chapter().unwrap(), content.chapter);
     assert_eq!(project.applied_series().unwrap(), series);
 
@@ -140,7 +148,7 @@ fn history_revisions_and_unit_states_are_reproduced_after_restart() {
     let committed = fixture
         .project
         .commit(
-            Precondition::Revision(revision(2)),
+            Precondition::expected([(RevisionScope::Page(page_id), revision(2))]),
             &command("region.set-translation"),
             |writer| {
                 writer.put_region(&region)?;
@@ -155,7 +163,7 @@ fn history_revisions_and_unit_states_are_reproduced_after_restart() {
     let unchanged = fixture
         .project
         .commit(
-            Precondition::Revision(committed.version),
+            Precondition::expected([(RevisionScope::Page(page_id), committed.version)]),
             &command("region.set-translation"),
             |writer| writer.put_region(&region),
         )
