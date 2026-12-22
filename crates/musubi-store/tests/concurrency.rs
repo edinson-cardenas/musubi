@@ -1,5 +1,6 @@
-//! Lecturas coherentes frente a un escritor concurrente y exclusión entre
-//! la limpieza y las publicaciones de otra apertura (S1.2, §6.2).
+//! Lecturas coherentes frente a un escritor concurrente, exclusión entre la
+//! limpieza y las publicaciones de otra apertura (S1.2, §6.2) y una sola
+//! ejecución remota por proyecto (S1.4, §6.5).
 
 mod common;
 
@@ -7,6 +8,8 @@ use common::{Fixture, asset_path, command, fixture};
 use musubi_domain::{AssetRole, EditorialText};
 use musubi_store::{CheckDepth, Project, RevisionScope, StoreError};
 use std::collections::BTreeSet;
+use std::io::{BufRead, BufReader};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -133,6 +136,7 @@ fn cleanup_waits_for_other_openings_with_pending_publications() {
                     input_key: None,
                 },
                 &[common::asset_ref(&pending, AssetRole::CleanArt)],
+                musubi_domain::UnitResult::None,
             )
         })
         .unwrap();
@@ -173,4 +177,122 @@ fn a_failed_removal_does_not_abort_the_cleanup() {
     let cleanup = project.remove_orphans().unwrap();
     assert_eq!(cleanup.removed, vec![held.key()]);
     assert!(project.check_assets(CheckDepth::Full).unwrap().is_clean());
+}
+
+#[test]
+fn a_project_admits_a_single_remote_run() {
+    let Fixture {
+        mut project,
+        root,
+        content,
+        directory,
+        ..
+    } = fixture();
+    assert!(!root.join("remote.lock").exists());
+    let guard = project.begin_remote_run().unwrap();
+    assert!(root.join("remote.lock").is_file());
+    assert_eq!(format!("{guard:?}"), "RemoteRunGuard { .. }");
+
+    // Ni esta apertura ni otra pueden empezar una segunda ejecución.
+    let (other, report) = Project::open(&root).unwrap();
+    assert!(report.is_clean(), "{report:?}");
+    for opening in [&project, &other] {
+        let error = opening.begin_remote_run().unwrap_err();
+        assert_eq!(error, StoreError::RemoteRunInProgress);
+        assert_eq!(error.origin(), musubi_store::ErrorOrigin::Conflict);
+    }
+
+    // El guardián no toma prestado el proyecto ni impide confirmar, y puede
+    // vivir en otro hilo después de cerrar la apertura que lo creó.
+    let region = content.pages[1].regions[0].id();
+    let base = project.revisions().unwrap().expect_all();
+    project
+        .commit(base, &command("region.edit"), |writer| {
+            writer.update_region(region, |region| {
+                region
+                    .translation_mut()
+                    .set_by_human(EditorialText::new("editada"), None);
+                Ok(())
+            })
+        })
+        .unwrap();
+    drop(project);
+    assert_eq!(
+        other.begin_remote_run().unwrap_err(),
+        StoreError::RemoteRunInProgress
+    );
+    std::thread::spawn(move || drop(guard)).join().unwrap();
+
+    drop(other.begin_remote_run().unwrap());
+    drop(other.begin_remote_run().unwrap());
+    drop(other);
+    drop(directory);
+}
+
+const REMOTE_CHILD_ROOT: &str = "MUSUBI_STORE_TEST_REMOTE_ROOT";
+const REMOTE_CHILD_READY: &str = "ejecución remota reservada";
+
+/// Proceso hijo: reserva la ejecución remota, avisa y espera a que el padre
+/// lo termine.
+#[test]
+#[ignore = "proceso hijo de la prueba de exclusión remota; lo lanza el padre"]
+fn remote_run_child_process() {
+    let Ok(root) = std::env::var(REMOTE_CHILD_ROOT) else {
+        return;
+    };
+    let (project, _) = Project::open(&root).unwrap();
+    let _guard = project.begin_remote_run().unwrap();
+    println!("{REMOTE_CHILD_READY}");
+    // El padre cierra la entrada estándar si falla antes de terminarlo.
+    let _ = std::io::stdin().read_line(&mut String::new());
+}
+
+#[test]
+fn a_remote_run_excludes_other_processes_and_ends_with_its_process() {
+    let Fixture {
+        project,
+        root,
+        directory,
+        ..
+    } = fixture();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "remote_run_child_process",
+            "--exact",
+            "--ignored",
+            "--test-threads=1",
+            "--nocapture",
+        ])
+        .env(REMOTE_CHILD_ROOT, &root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
+    assert!(
+        output.any(|line| line.unwrap().contains(REMOTE_CHILD_READY)),
+        "el hijo no reservó la ejecución remota"
+    );
+    assert_eq!(
+        project.begin_remote_run().unwrap_err(),
+        StoreError::RemoteRunInProgress
+    );
+
+    // El hijo muere sin soltar el guardián: lo libera el sistema, que en
+    // Windows puede tardar un poco.
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let guard = loop {
+        match project.begin_remote_run() {
+            Ok(guard) => break guard,
+            Err(StoreError::RemoteRunInProgress) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(error) => panic!("no se liberó la ejecución remota: {error}"),
+        }
+    };
+    drop(guard);
+    drop(project);
+    drop(directory);
 }

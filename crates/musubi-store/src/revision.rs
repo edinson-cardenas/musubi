@@ -209,7 +209,14 @@ pub enum Precondition {
     /// decisiones humanas ni descartes, revisión o campos de solo editor).
     /// Además, solo se puede escribir en los alcances declarados (salvo una
     /// página nueva creada en la misma confirmación): cualquier otro alcance
-    /// devuelve [`StoreError::UnguardedWrite`] sin confirmar nada. Las
+    /// devuelve [`StoreError::UnguardedWrite`] sin confirmar nada.
+    ///
+    /// Las detecciones de una página declarada se aplican con
+    /// [`crate::ChapterWriter::reconcile_regions`] y
+    /// [`crate::ChapterWriter::reconcile_panels`], que pueden sustituir y
+    /// archivar elementos sin intervención editorial porque calculan el plan
+    /// sobre el estado de la transacción. También avanzan las páginas de las
+    /// notas automáticas que archivan, aunque no se hayan declarado. Las
     /// propuestas, retiros, estados de unidad y recursos confirmados siguen
     /// permitidos. Al confirmar, el contador global y la revisión de cada
     /// alcance cambiado avanzan como con [`Precondition::Expected`].
@@ -226,8 +233,9 @@ pub enum Precondition {
     /// comprueba el dominio y se rechaza con
     /// [`StoreError::UnguardedWrite`] sin escribir). Los `put_*` sobre
     /// entidades existentes, los `remove_*`, los `archive_*`, los `restore_*`
-    /// y la aplicación de un plan de reconciliación devuelven
-    /// [`StoreError::UnguardedWrite`].
+    /// y la aplicación de un plan de reconciliación externo (`apply_*_plan`)
+    /// devuelven [`StoreError::UnguardedWrite`]; los `reconcile_*` sí se
+    /// admiten.
     CheckedByCaller,
 }
 

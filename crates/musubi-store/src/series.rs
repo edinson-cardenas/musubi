@@ -10,7 +10,9 @@ use std::fmt;
 use std::path::Path;
 
 use musubi_domain::stages::translation::{GlossaryEntry, KnownCharacter};
-use musubi_domain::{EditorialText, Fingerprint, Series, StyleGuide};
+use musubi_domain::{
+    ChapterStyle, EditorialText, Fingerprint, LinguisticGuide, Series, StyleGuide,
+};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Value, json};
 
@@ -49,6 +51,44 @@ impl fmt::Debug for SeriesSnapshot {
     }
 }
 
+/// Contenido lingüístico de una serie aplicada a un capítulo: lo que pueden
+/// usar las peticiones de la biblia y de la traducción (§6.5).
+///
+/// No incluye la versión ni el nombre de la serie, la tipografía ni el
+/// destino de las notas. Adoptar una versión que solo cambia esos datos deja
+/// igual este valor y su huella, así que no debe dejar obsoleta ninguna
+/// propuesta remota (§5.1).
+#[derive(Clone, Copy, PartialEq)]
+pub struct LinguisticContent<'a> {
+    pub glossary: &'a [GlossaryEntry],
+    pub characters: &'a [KnownCharacter],
+    /// Guía efectiva: la de la serie con los ajustes del capítulo.
+    pub guide: LinguisticGuide,
+}
+
+impl fmt::Debug for LinguisticContent<'_> {
+    /// No muestra el contenido del glosario ni los nombres.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LinguisticContent")
+            .field("glossary_entries", &self.glossary.len())
+            .field("characters", &self.characters.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl LinguisticContent<'_> {
+    /// SHA-256 de la forma canónica. Cambia si cambia cualquiera de sus
+    /// datos, incluido el orden del glosario o de los personajes.
+    pub fn fingerprint(&self) -> Fingerprint {
+        let value = json!({
+            "glossary": self.glossary.iter().map(codec::glossary_entry).collect::<Vec<_>>(),
+            "characters": self.characters.iter().map(codec::character).collect::<Vec<_>>(),
+            "guide": codec::linguistic_guide(&self.guide),
+        });
+        sha256(codec::canonical(&value).as_bytes())
+    }
+}
+
 impl SeriesSnapshot {
     pub const fn version(&self) -> SeriesVersion {
         self.version
@@ -64,6 +104,15 @@ impl SeriesSnapshot {
 
     pub fn characters(&self) -> &[KnownCharacter] {
         &self.characters
+    }
+
+    /// Contenido lingüístico de la serie con los ajustes del capítulo.
+    pub fn linguistic(&self, chapter: &ChapterStyle) -> LinguisticContent<'_> {
+        LinguisticContent {
+            glossary: &self.glossary,
+            characters: &self.characters,
+            guide: self.series.style.for_chapter(chapter).linguistic(),
+        }
     }
 
     pub(crate) fn to_json(&self) -> Value {
@@ -124,7 +173,7 @@ impl SeriesSnapshot {
 pub(crate) fn decode_error(record: &'static str, error: DecodeError) -> StoreError {
     match error {
         DecodeError::Malformed => StoreError::CorruptRecord { record },
-        DecodeError::State(state) => StoreError::InvalidState(state),
+        DecodeError::State(state) => StoreError::CorruptState(state),
     }
 }
 

@@ -4,6 +4,8 @@
 //! intento incierto) se guarda por separado. [`Stage`] no se almacena en la
 //! región: es una vista derivada de qué salidas están vigentes.
 
+use std::num::NonZeroU32;
+
 use crate::fingerprint::Fingerprint;
 use crate::id::{ChapterId, PageId, RegionId};
 
@@ -68,6 +70,33 @@ pub struct UnitState {
     pub scope: UnitScope,
     pub status: UnitStatus,
     pub input_key: Option<Fingerprint>,
+}
+
+/// Resultado de una unidad que no es un recurso ni un campo de una entidad
+/// (§5 «Caché»).
+///
+/// Se guarda junto con las salidas de la unidad. Una etapa posterior depende
+/// de las salidas y de este valor, nunca de la huella de entradas que lo
+/// produjo: si al recalcular la unidad el resultado es igual, sus
+/// consumidores siguen vigentes.
+///
+/// Como las salidas, se conserva cuando la unidad deja de estar `Current`, y
+/// una etapa posterior puede seguir leyéndolo: por ejemplo, el último
+/// `max_chars` calculado o una biblia obsoleta que aún no se ha relanzado. El
+/// valor no indica si está vigente; eso lo dice el [`UnitStatus`] que lo
+/// acompaña, y quien lo lee decide si le basta un resultado anterior.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum UnitResult {
+    /// La unidad no deja ningún valor fuera de sus salidas y de los campos de
+    /// las entidades.
+    #[default]
+    None,
+    /// `max_chars` calculado por `budget`. `None` es un resultado: el tipo de
+    /// la región no lleva presupuesto (§6.5).
+    MaxChars(Option<NonZeroU32>),
+    /// Huella de un resultado que la etapa guarda con su propio formato, por
+    /// ejemplo la biblia o la clasificación efectiva.
+    Digest(Fingerprint),
 }
 
 impl UnitStatus {

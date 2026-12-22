@@ -378,6 +378,7 @@ fn notes_change_the_pages_of_their_regions_and_units_change_no_scope() {
                         input_key: Some(hash(81)),
                     },
                     &[],
+                    musubi_domain::UnitResult::None,
                 )
             },
         )

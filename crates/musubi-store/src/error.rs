@@ -36,6 +36,25 @@ pub enum ConstraintKind {
     Other,
 }
 
+/// A qué se debe un [`StoreError`]. Quien confirma una unidad lo usa para
+/// distinguir un resultado rechazado, que solo afecta a esa unidad, de un
+/// fallo del almacén, que debe detener la ejecución.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ErrorOrigin {
+    /// Lo que se pidió o propuso no es válido: validación del dominio,
+    /// vínculo inexistente, escritura no permitida, entidad ausente o
+    /// archivada. Repetir la misma petición vuelve a fallar.
+    Content,
+    /// Otra operación cambió la revisión de partida u ocupa el proyecto. La
+    /// petición puede funcionar tras releer o esperar.
+    Conflict,
+    /// El propio cierre pidió abandonar la confirmación.
+    Abandoned,
+    /// Fallo del almacén: archivos, SQLite, esquema, datos o recursos
+    /// dañados, contadores agotados o falta de entropía.
+    Store,
+}
+
 /// Error de persistencia.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum StoreError {
@@ -73,10 +92,18 @@ pub enum StoreError {
     CounterOverflow,
     #[error("un registro persistido de {record} no es válido")]
     CorruptRecord { record: &'static str },
-    #[error("estado persistido incoherente: {0}")]
+    /// Estado que se intentaba guardar, rechazado por el dominio.
+    #[error("estado inválido: {0}")]
     InvalidState(#[from] StateError),
+    /// Estado leído de la base que el dominio rechaza.
+    #[error("estado persistido incoherente: {0}")]
+    CorruptState(StateError),
+    /// Referencia rechazada al validar una confirmación.
     #[error("referencia inválida: {0}")]
     InvalidReference(#[from] ReferenceError),
+    /// Referencia inválida en un capítulo leído de la base.
+    #[error("referencia persistida incoherente: {0}")]
+    CorruptReference(ReferenceError),
     #[error("reconciliación inválida: {0}")]
     Reconcile(#[from] ReconcileError),
     #[error("{entity} está archivada; hay que restaurarla antes de modificarla")]
@@ -97,8 +124,15 @@ pub enum StoreError {
         "una confirmación sin revisión de partida solo modifica entidades leídas en su propia transacción"
     )]
     UnguardedWrite,
+    /// Lo devuelve el cierre de [`crate::Project::commit`] para abandonar la
+    /// confirmación, por ejemplo al cancelarse la ejecución. La transacción se
+    /// revierte y no queda nada escrito.
+    #[error("la confirmación se abandonó sin escribir nada")]
+    Abandoned,
     #[error("otra conexión usa el proyecto")]
     ProjectInUse,
+    #[error("ya hay una ejecución remota en curso en el proyecto")]
+    RemoteRunInProgress,
     #[error("una ruta del proyecto no es un directorio o archivo real en su ubicación esperada")]
     UnsafePath,
     #[error("el sistema no proporcionó entropía")]
@@ -109,6 +143,64 @@ pub enum StoreError {
     CorruptAsset,
     #[error("la ruta del recurso no es un archivo regular")]
     InvalidAsset,
+}
+
+impl StoreError {
+    /// Origen del error (véase [`ErrorOrigin`]).
+    ///
+    /// Al confirmar se validan también los elementos de las páginas afectadas
+    /// que la confirmación no cambió. Un vínculo roto que ya estuviera en la
+    /// base aparecería entonces como contenido inválido.
+    pub const fn origin(&self) -> ErrorOrigin {
+        match self {
+            Self::Constraint {
+                constraint:
+                    ConstraintKind::ForeignKey
+                    | ConstraintKind::Check
+                    | ConstraintKind::Unique
+                    | ConstraintKind::NotNull
+                    | ConstraintKind::DataType,
+            }
+            | Self::InvalidState(_)
+            | Self::InvalidReference(_)
+            | Self::Reconcile(_)
+            | Self::Archived { .. }
+            | Self::NotArchived { .. }
+            | Self::NotFound { .. }
+            | Self::AlreadyExists
+            | Self::IdentityMismatch
+            | Self::InvalidCommandKind
+            | Self::UnguardedWrite => ErrorOrigin::Content,
+            Self::RevisionConflict { .. }
+            | Self::ScopeConflict { .. }
+            | Self::ProjectInUse
+            | Self::RemoteRunInProgress => ErrorOrigin::Conflict,
+            Self::Abandoned => ErrorOrigin::Abandoned,
+            // Ningún método de escritura toca un registro inmutable, así que
+            // ese rechazo no se puede atribuir al contenido.
+            Self::Constraint {
+                constraint: ConstraintKind::Immutable | ConstraintKind::Other,
+            }
+            | Self::Io { .. }
+            | Self::Database { .. }
+            | Self::Migration
+            | Self::SchemaTooNew { .. }
+            | Self::WrongDatabase { .. }
+            | Self::SchemaMismatch { .. }
+            | Self::IntegrityCheckFailed
+            | Self::WalUnavailable
+            | Self::ForeignKeysUnavailable
+            | Self::CounterOverflow
+            | Self::CorruptRecord { .. }
+            | Self::CorruptState(_)
+            | Self::CorruptReference(_)
+            | Self::UnsafePath
+            | Self::EntropyUnavailable
+            | Self::MissingAsset
+            | Self::CorruptAsset
+            | Self::InvalidAsset => ErrorOrigin::Store,
+        }
+    }
 }
 
 impl From<std::io::Error> for StoreError {
@@ -182,6 +274,48 @@ mod tests {
         assert!(!message.contains("secreto"));
         assert!(!message.contains("Usuarios"));
         assert!(message.contains("PermissionDenied"));
+    }
+
+    #[test]
+    fn the_origin_separates_content_conflicts_and_store_failures() {
+        use ErrorOrigin::{Abandoned, Conflict, Content, Store};
+        let constraint = |constraint| StoreError::Constraint { constraint };
+        for (error, origin) in [
+            (StoreError::UnguardedWrite, Content),
+            (StateError::EditorOnlyValue.into(), Content),
+            (ReconcileError::StalePlan.into(), Content),
+            (StoreError::NotFound { entity: "la nota" }, Content),
+            (constraint(ConstraintKind::ForeignKey), Content),
+            (constraint(ConstraintKind::Unique), Content),
+            (constraint(ConstraintKind::Immutable), Store),
+            (
+                StoreError::ScopeConflict {
+                    scope: RevisionScope::Chapter,
+                    expected: 1,
+                    current: 2,
+                },
+                Conflict,
+            ),
+            (StoreError::RemoteRunInProgress, Conflict),
+            (StoreError::Abandoned, Abandoned),
+            (
+                StoreError::Io {
+                    kind: std::io::ErrorKind::StorageFull,
+                },
+                Store,
+            ),
+            (
+                StoreError::Database {
+                    code: ffi::SQLITE_FULL,
+                },
+                Store,
+            ),
+            (StoreError::CorruptRecord { record: "notes" }, Store),
+            (StoreError::CorruptState(StateError::EditorOnlyValue), Store),
+            (StoreError::MissingAsset, Store),
+        ] {
+            assert_eq!(error.origin(), origin, "{error:?}");
+        }
     }
 
     #[test]

@@ -3,12 +3,18 @@
 
 mod common;
 
+use std::collections::BTreeSet;
+
 use common::{command, fixture, series_snapshot};
 use musubi_domain::stages::translation::{Gender, GlossaryEntry, KnownCharacter};
-use musubi_domain::{CharacterId, EditorialText, SequentialIdGenerator, TargetLanguage};
+use musubi_domain::style::FontSizeRange;
+use musubi_domain::{
+    ChapterStyle, CharacterId, EditorialText, NoteDestination, SequentialIdGenerator,
+    TargetLanguage,
+};
 use musubi_store::{
     ConstraintKind, DatabaseKind, EntityKind, EntitySnapshot, Project, SeriesStore, SeriesVersion,
-    StoreError,
+    SeriesWriter, StoreError,
 };
 
 fn entry(source: &str, target: &str) -> GlossaryEntry {
@@ -246,4 +252,63 @@ fn a_draft_read_inside_a_series_commit_is_not_a_confirmed_snapshot() {
     assert_eq!(committed.value.glossary(), snapshot.glossary());
     assert_eq!(committed.value.series(), snapshot.series());
     assert_eq!(committed.value.characters(), snapshot.characters());
+}
+
+#[test]
+fn the_linguistic_content_changes_only_with_what_the_prompts_use() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut ids = SequentialIdGenerator::new(7);
+    let path = directory.path().join("series.sqlite");
+    let base = series_snapshot(&mut ids, &path);
+    let mut store = SeriesStore::open(&path).unwrap();
+    let mut edit = |change: &dyn Fn(&mut SeriesWriter<'_>) -> Result<(), StoreError>| {
+        let version = store.version().unwrap();
+        store
+            .commit(version, &command("series.edit"), |writer| change(writer))
+            .unwrap();
+        store.current().unwrap()
+    };
+    let chapter = ChapterStyle::default();
+    let content = base.linguistic(&chapter);
+    assert_eq!(content.glossary, base.glossary());
+    assert_eq!(content.characters, base.characters());
+    let debug = format!("{content:?}");
+    assert!(!debug.contains("Haruka") && !debug.contains("senpai"));
+
+    // Nombre, tipografía, destino de las notas y versión no cuentan.
+    let mut style = base.series().style.clone();
+    style.typography.font_size = Some(FontSizeRange::new(8.0, 14.0).unwrap());
+    style.notes.destination = NoteDestination::ChapterEnd;
+    let composition = edit(&|writer| {
+        writer.set_name("Otro nombre")?;
+        writer.set_style(&style)
+    });
+    assert_ne!(composition.version(), base.version());
+    assert_ne!(composition.fingerprint(), base.fingerprint());
+    assert_eq!(composition.linguistic(&chapter), content);
+    assert_eq!(
+        composition.linguistic(&chapter).fingerprint(),
+        content.fingerprint()
+    );
+
+    // El glosario, los personajes y la guía lingüística sí.
+    let glossary = edit(&|writer| writer.set_glossary(&[entry("先輩", "sénpai")]));
+    let characters = edit(&|writer| writer.set_characters(&[]));
+    style.honorifics.italic = !style.honorifics.italic;
+    let guide = edit(&|writer| writer.set_style(&style));
+    let fingerprints: BTreeSet<_> = [&base, &glossary, &characters, &guide]
+        .into_iter()
+        .map(|snapshot| snapshot.linguistic(&chapter).fingerprint())
+        .collect();
+    assert_eq!(fingerprints.len(), 4);
+
+    // El destino que fija el capítulo sustituye al de la serie.
+    let spain = ChapterStyle {
+        target: Some(TargetLanguage::EuropeanSpanish),
+    };
+    let overridden = guide.linguistic(&spain).fingerprint();
+    assert_ne!(overridden, guide.linguistic(&chapter).fingerprint());
+    style.target = TargetLanguage::EuropeanSpanish;
+    let same_target = edit(&|writer| writer.set_style(&style));
+    assert_eq!(same_target.linguistic(&spain).fingerprint(), overridden);
 }

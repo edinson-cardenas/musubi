@@ -4,10 +4,11 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use musubi_domain::{
-    AssetRef, Chapter, ChapterContent, CleanPatch, CulturalNote, NoteId, Page, PageContent, PageId,
-    Panel, PanelChanges, PanelConflictRecord, PanelId, PanelPlan, PatchId, ReconcileError,
-    ReconciliationConflict, RegionChanges, RegionConflictRecord, RegionId, RegionPlan, StageKind,
-    TextRegion, UnitScope, UnitState, order,
+    AssetRef, Chapter, ChapterContent, CleanPatch, CulturalNote, IdGenerator, NoteId, Page,
+    PageContent, PageId, PageNote, Panel, PanelChanges, PanelConflictRecord, PanelDetection,
+    PanelId, PanelPlan, PatchId, ReconcileError, ReconciliationConflict, RegionChanges,
+    RegionConflictRecord, RegionDetection, RegionId, RegionPlan, StageKind, TextRegion, UnitResult,
+    UnitScope, UnitState, order, reconcile_panels, reconcile_regions,
 };
 use rusqlite::{Connection, params};
 
@@ -18,7 +19,7 @@ use super::read::{
     load_patch, load_region, page_assets, page_notes, patch_assets, position_of,
     read_applied_series, read_conflicts, region_assets, region_page, registered_len,
 };
-use super::units::{read_units, scope_key, stage_name, status_name};
+use super::units::{encode_result, read_units, scope_key, stage_name, status_name};
 use super::{EntityKind, PageConflicts, RequiredScopes, StoredUnit, decode_page_conflicts};
 use crate::assets::{AssetKey, AssetStore, PublishedAsset};
 use crate::codec;
@@ -32,8 +33,9 @@ use crate::series::{SeriesSnapshot, position_sql};
 ///
 /// Sin la revisión de partida de un alcance solo se admiten en él
 /// creaciones, los `update_*` (que aplican el cambio sobre la entidad leída
-/// en esta transacción), la confirmación de recursos y los estados de
-/// unidad. Los `put_*` sobre entidades existentes, los `remove_*`, los
+/// en esta transacción), los `reconcile_*` (que calculan el plan sobre la
+/// página leída en esta transacción), la confirmación de recursos y los
+/// estados de unidad. Los `put_*` sobre entidades existentes, los `remove_*`, los
 /// `archive_*`, los `restore_*` y `apply_*_plan` exigen la revisión de
 /// partida de los alcances afectados ([`RevisionScope`]); `put_chapter` y
 /// `adopt_series`, la del capítulo.
@@ -56,9 +58,18 @@ use crate::series::{SeriesSnapshot, position_sql};
 /// [`crate::Precondition::Pipeline`] el cierre solo puede escribir en los
 /// alcances cuya revisión de partida se declaró; `touch` rechaza con
 /// [`StoreError::UnguardedWrite`] cualquier otro, salvo una página nueva
-/// creada en la misma confirmación. Con
+/// creada en la misma confirmación. La comprobación precede a la escritura:
+/// nada de un alcance no declarado llega a la transacción, aunque el cierre
+/// ignore el error y la confirmación siga adelante. Con
 /// [`crate::Precondition::CheckedByCaller`] no hay conjunto declarado: el
 /// llamante asume la responsabilidad de los alcances que toca.
+///
+/// **Reconciliación en modo pipeline (§4.4).** [`Self::reconcile_regions`] y
+/// [`Self::reconcile_panels`] pueden sustituir, archivar y tocar lo que exija
+/// su plan, incluidas las páginas no declaradas de las notas automáticas que
+/// se archivan con sus regiones. Es seguro porque el plan se calcula y se
+/// aplica sobre el mismo estado, dentro de la transacción: no hay ninguna
+/// edición posterior que pisar. El permiso termina con la llamada.
 ///
 /// **Invariante de las creaciones (§4.4, §5).** En modo pipeline una entidad
 /// nueva solo puede contener estado de propuesta automática
@@ -91,6 +102,9 @@ pub struct ChapterWriter<'a> {
     /// Páginas creadas en esta confirmación: no tenían revisión que
     /// declarar.
     created_pages: BTreeSet<PageId>,
+    /// Alcances del plan de reconciliación que se está aplicando en modo
+    /// pipeline. Solo es `Some` mientras dura [`Self::with_plan_scopes`].
+    plan_scopes: Option<BTreeSet<RevisionScope>>,
     next_seq: i64,
     pub(super) writes: usize,
     /// Alcances cambiados por esta confirmación.
@@ -167,6 +181,7 @@ impl<'a> ChapterWriter<'a> {
             guarded,
             pipeline,
             created_pages: BTreeSet::new(),
+            plan_scopes: None,
             next_seq: 0,
             writes: 0,
             touched: BTreeSet::new(),
@@ -185,52 +200,65 @@ impl<'a> ChapterWriter<'a> {
     }
 
     /// Exige que la confirmación no esté en modo pipeline y haya comprobado
-    /// la revisión de todos los alcances indicados.
+    /// la revisión de todos los alcances indicados. Mientras se aplica un
+    /// plan calculado en esta transacción, exige que sean alcances del plan.
     fn require_guard(
         &self,
         scopes: impl IntoIterator<Item = RevisionScope>,
     ) -> Result<(), StoreError> {
-        if self.pipeline {
-            return Err(StoreError::UnguardedWrite);
-        }
-        let Some(guarded) = &self.guarded else {
-            return Err(StoreError::UnguardedWrite);
+        let allowed = match (&self.plan_scopes, &self.guarded) {
+            (Some(plan), _) => plan,
+            (None, Some(guarded)) if !self.pipeline => guarded,
+            _ => return Err(StoreError::UnguardedWrite),
         };
         let mut scopes = scopes.into_iter();
-        if scopes.all(|scope| guarded.contains(&scope)) {
+        if scopes.all(|scope| allowed.contains(&scope)) {
             Ok(())
         } else {
             Err(StoreError::UnguardedWrite)
         }
     }
 
-    /// Registra que la confirmación cambia `scope`. Con alcances declarados
+    /// Registra que la confirmación va a cambiar `scope`. Se llama **antes** de
+    /// la primera escritura en ese alcance, para que un rechazo no deje nada
+    /// escrito si el cierre ignora el error. Con alcances declarados
     /// ([`crate::Precondition::Expected`] y
     /// [`crate::Precondition::Pipeline`]) el alcance debe estar entre ellos,
-    /// salvo una página creada en esta confirmación; si no,
+    /// salvo una página creada en esta confirmación o exigida por el plan de
+    /// reconciliación que se está aplicando; si no,
     /// [`StoreError::UnguardedWrite`]. Con
     /// [`crate::Precondition::CheckedByCaller`] no hay alcances declarados y
     /// rigen solo las reglas de cada escritura. En todos los casos el alcance
     /// queda registrado para actualizar su revisión al confirmar.
     fn touch(&mut self, scope: RevisionScope) -> Result<(), StoreError> {
-        if let Some(guarded) = &self.guarded {
-            let created =
-                matches!(scope, RevisionScope::Page(page) if self.created_pages.contains(&page));
-            if !created && !guarded.contains(&scope) {
-                return Err(StoreError::UnguardedWrite);
-            }
-        }
-        self.touched.insert(scope);
-        Ok(())
+        self.touch_all([scope])
+    }
+
+    /// El alcance se puede escribir según la condición de la confirmación: se
+    /// declaró, es una página creada en ella o no hay alcances declarados.
+    fn is_declared(&self, scope: RevisionScope) -> bool {
+        self.guarded.as_ref().is_none_or(|guarded| {
+            guarded.contains(&scope)
+                || matches!(scope, RevisionScope::Page(page) if self.created_pages.contains(&page))
+        })
     }
 
     fn touch_all(
         &mut self,
         scopes: impl IntoIterator<Item = RevisionScope>,
     ) -> Result<(), StoreError> {
-        for scope in scopes {
-            self.touch(scope)?;
+        let scopes: BTreeSet<RevisionScope> = scopes.into_iter().collect();
+        let allowed = |scope: &RevisionScope| {
+            let planned = self
+                .plan_scopes
+                .as_ref()
+                .is_some_and(|plan| plan.contains(scope));
+            planned || self.is_declared(*scope)
+        };
+        if !scopes.iter().all(allowed) {
+            return Err(StoreError::UnguardedWrite);
         }
+        self.touched.extend(scopes);
         Ok(())
     }
 
@@ -328,6 +356,9 @@ impl<'a> ChapterWriter<'a> {
         decode_page_conflicts(self.connection, page_id)
     }
 
+    /// Estado, salidas y resultado de una unidad, con las escrituras previas
+    /// de esta transacción. Permite releerla antes de cambiar su estado: por
+    /// ejemplo, para no pisar un intento incierto (§5 «Reanudación»).
     pub fn unit(
         &self,
         stage: StageKind,
@@ -449,6 +480,13 @@ impl<'a> ChapterWriter<'a> {
                 .iter()
                 .all(|region| region.is_pure_proposal());
         self.guard_new_entity(pure)?;
+        self.created_pages.insert(page_id);
+        // Un elemento de otra página se rechaza antes de crear esta.
+        let pages: BTreeSet<PageId> = std::iter::once(page_id)
+            .chain(content.panels.iter().map(Panel::page_id))
+            .chain(content.regions.iter().map(TextRegion::page_id))
+            .collect();
+        self.touch_all(pages.into_iter().map(RevisionScope::Page))?;
         let data = codec::canonical(&codec::page(content.page.clone()));
         self.write_page_row(&content.page, &data, false)?;
         // El historial sigue el orden de dependencias: página, viñetas y
@@ -464,9 +502,7 @@ impl<'a> ChapterWriter<'a> {
         for region in &content.regions {
             self.put_region(region)?;
         }
-        self.write_sequences(&content.page)?;
-        self.touch(RevisionScope::Page(page_id))?;
-        Ok(())
+        self.write_sequences(&content.page)
     }
 
     /// Crea una página o, con revisión de partida, la sustituye, incluidas
@@ -515,18 +551,20 @@ impl<'a> ChapterWriter<'a> {
         if before_data.as_deref() == Some(data.as_str()) {
             return Ok(());
         }
+        if before.is_none() {
+            self.created_pages.insert(page.id());
+        }
+        self.touch(RevisionScope::Page(page.id()))?;
         self.write_page_row(page, &data, before.is_some())?;
         self.write_sequences(page)?;
         let mut assets = page_assets(page);
         if let Some(before) = &before {
             assets.extend(page_assets(before));
         }
-        self.record(Change::new(EntityKind::Page, &id, before_data, Some(data)).assets(assets))?;
-        self.touch(RevisionScope::Page(page.id()))?;
-        Ok(())
+        self.record(Change::new(EntityKind::Page, &id, before_data, Some(data)).assets(assets))
     }
 
-    fn write_page_row(&mut self, page: &Page, data: &str, exists: bool) -> Result<(), StoreError> {
+    fn write_page_row(&self, page: &Page, data: &str, exists: bool) -> Result<(), StoreError> {
         let id = page.id().to_string();
         let source = page.source();
         let fingerprint = source.fingerprint.as_bytes().as_slice();
@@ -548,7 +586,6 @@ impl<'a> ChapterWriter<'a> {
                 ],
             )?;
         } else {
-            self.created_pages.insert(page.id());
             self.connection.execute(
                 "INSERT INTO pages(id, chapter_id, number, source_page, source_fp, data, revision)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -597,7 +634,12 @@ impl<'a> ChapterWriter<'a> {
         self.reject_archived(ArchivableTable::Panels, &id, "la viñeta")?;
         let before = load_panel(self.connection, &id)?;
         match &before {
-            Some(before) => self.require_guard([RevisionScope::Page(before.page_id())])?,
+            Some(before) => {
+                self.require_guard([RevisionScope::Page(before.page_id())])?;
+                // En modo pipeline solo se llega aquí con un plan de
+                // reconciliación, que tampoco puede cambiar decisiones.
+                self.guard_protected_edit(before.preserves_human_decisions(panel))?;
+            }
             None => self.guard_new_entity(panel.is_pure_proposal())?,
         }
         self.write_panel(panel, before)
@@ -638,11 +680,15 @@ impl<'a> ChapterWriter<'a> {
         if before_data.as_deref() == Some(data.as_str()) {
             return Ok(());
         }
+        if before
+            .as_ref()
+            .is_some_and(|before| before.page_id() != panel.page_id())
+        {
+            return Err(StoreError::IdentityMismatch);
+        }
+        self.touch(RevisionScope::Page(panel.page_id()))?;
         let before_position = position_of(self.connection, EntityKind::Panel, &id)?;
         let after_position = match &before {
-            Some(existing) if existing.page_id() != panel.page_id() => {
-                return Err(StoreError::IdentityMismatch);
-            }
             Some(_) => {
                 self.connection.execute(
                     "UPDATE panels SET data = ?2 WHERE id = ?1",
@@ -662,9 +708,7 @@ impl<'a> ChapterWriter<'a> {
         self.record(
             Change::new(EntityKind::Panel, &id, before_data, Some(data))
                 .positions(before_position, after_position),
-        )?;
-        self.touch(RevisionScope::Page(panel.page_id()))?;
-        Ok(())
+        )
     }
 
     /// Borra una viñeta (exige revisión de partida). La base lo rechaza si
@@ -735,7 +779,12 @@ impl<'a> ChapterWriter<'a> {
         self.reject_archived(ArchivableTable::Regions, &id, "la región")?;
         let before = load_region(self.connection, &id)?;
         match &before {
-            Some(before) => self.require_guard([RevisionScope::Page(before.page_id())])?,
+            Some(before) => {
+                self.require_guard([RevisionScope::Page(before.page_id())])?;
+                // En modo pipeline solo se llega aquí con un plan de
+                // reconciliación, que tampoco puede cambiar decisiones.
+                self.guard_protected_edit(before.preserves_human_decisions(region))?;
+            }
             None => self.guard_new_entity(region.is_pure_proposal())?,
         }
         self.write_region(region, before)
@@ -787,12 +836,16 @@ impl<'a> ChapterWriter<'a> {
         if before_data.as_deref() == Some(data.as_str()) {
             return Ok(());
         }
+        if before
+            .as_ref()
+            .is_some_and(|before| before.page_id() != region.page_id())
+        {
+            return Err(StoreError::IdentityMismatch);
+        }
+        self.touch(RevisionScope::Page(region.page_id()))?;
         let columns = RegionColumns::of(region);
         let before_position = position_of(self.connection, EntityKind::Region, &id)?;
         let after_position = match &before {
-            Some(existing) if existing.page_id() != region.page_id() => {
-                return Err(StoreError::IdentityMismatch);
-            }
             Some(_) => {
                 self.connection.execute(
                     "UPDATE regions SET panel_id = ?2, text_mask_page = ?3, text_mask_fp = ?4,
@@ -837,9 +890,7 @@ impl<'a> ChapterWriter<'a> {
             Change::new(EntityKind::Region, &id, before_data, Some(data))
                 .positions(before_position, after_position)
                 .assets(assets),
-        )?;
-        self.touch(RevisionScope::Page(region.page_id()))?;
-        Ok(())
+        )
     }
 
     /// Borra una región (exige revisión de partida). La base lo rechaza si
@@ -971,6 +1022,7 @@ impl<'a> ChapterWriter<'a> {
         if let Some(before) = &before {
             scopes.extend(self.note_scopes(before)?);
         }
+        self.touch_all(scopes)?;
         let before_position = position_of(self.connection, EntityKind::Note, &id)?;
         let after_position = if before.is_some() {
             self.connection.execute(
@@ -993,7 +1045,6 @@ impl<'a> ChapterWriter<'a> {
                 .positions(before_position, after_position),
         )?;
         self.touched_notes.insert(note.id());
-        self.touch_all(scopes)?;
         Ok(())
     }
 
@@ -1144,12 +1195,16 @@ impl<'a> ChapterWriter<'a> {
         if before_data.as_deref() == Some(data.as_str()) {
             return Ok(());
         }
+        if before
+            .as_ref()
+            .is_some_and(|before| before.page_id != patch.page_id)
+        {
+            return Err(StoreError::IdentityMismatch);
+        }
+        self.touch(RevisionScope::Page(patch.page_id))?;
         let columns = PatchColumns::of(patch);
         let before_position = position_of(self.connection, EntityKind::Patch, &id)?;
         let after_position = match &before {
-            Some(existing) if existing.page_id != patch.page_id => {
-                return Err(StoreError::IdentityMismatch);
-            }
             Some(_) => {
                 self.connection.execute(
                     "UPDATE patches SET mask_page = ?2, mask_fp = ?3, paint_page = ?4, paint_fp = ?5,
@@ -1193,7 +1248,6 @@ impl<'a> ChapterWriter<'a> {
                 .assets(assets),
         )?;
         self.touched_patches.insert(patch.id);
-        self.touch(RevisionScope::Page(patch.page_id))?;
         Ok(())
     }
 
@@ -1223,8 +1277,95 @@ impl<'a> ChapterWriter<'a> {
 
     // -- Reconciliación ------------------------------------------------------
 
-    /// Aplica un plan de reconciliación de regiones (§4.4) sobre el estado
-    /// de la página en esta transacción. Exige la revisión de todas las
+    /// Reconcilia las regiones de una página con unas detecciones (§4.4) y
+    /// devuelve los cambios aplicados. Es la vía de la etapa `detect`.
+    ///
+    /// El contenido, las notas y los conflictos persistidos se leen en esta
+    /// transacción, y el plan se calcula y se aplica sobre ellos. Por eso se
+    /// admite en modo pipeline con todas las protecciones de §4.4: los campos
+    /// humanos, los descartes, las aprobaciones y las secuencias no cambian,
+    /// solo se archivan elementos sin intervención editorial y las fusiones,
+    /// divisiones y desapariciones de trabajo humano quedan como conflicto.
+    ///
+    /// * `page_id` debe estar entre los alcances declarados, porque las
+    ///   detecciones dependen de su imagen; si no,
+    ///   [`StoreError::UnguardedWrite`].
+    /// * En modo pipeline el plan puede archivar además notas automáticas
+    ///   ancladas u originadas en otra página, y avanza su revisión sin que
+    ///   se haya declarado. Un comando editorial
+    ///   ([`crate::Precondition::Expected`]) debe declarar también esas
+    ///   páginas.
+    /// * Los IDs nuevos se piden a `ids`; las detecciones que siguen
+    ///   pendientes conservan el suyo. Repetir las mismas detecciones no
+    ///   cambia nada.
+    /// * Una detección no válida devuelve [`StoreError::Reconcile`] sin
+    ///   escribir.
+    pub fn reconcile_regions(
+        &mut self,
+        page_id: PageId,
+        detections: Vec<RegionDetection>,
+        ids: &mut (impl IdGenerator + ?Sized),
+    ) -> Result<RegionChanges, StoreError> {
+        let content = self.content_to_reconcile(page_id)?;
+        let notes = page_notes(self.connection, page_id)?;
+        let conflicts = self.conflicts(page_id)?;
+        let plan = reconcile_regions(&content, &notes, detections, &conflicts.regions, ids)?;
+        self.with_plan_scopes(plan.required_scopes(), |writer| {
+            writer.write_region_plan(&plan, &content, &notes)
+        })
+    }
+
+    /// Reconcilia las viñetas de una página con unas detecciones, con las
+    /// mismas reglas y permisos que [`Self::reconcile_regions`]. Solo cambia
+    /// la página indicada: retira el `panel_id` automático de las regiones que
+    /// apuntaban a una viñeta archivada.
+    pub fn reconcile_panels(
+        &mut self,
+        page_id: PageId,
+        detections: Vec<PanelDetection>,
+        ids: &mut (impl IdGenerator + ?Sized),
+    ) -> Result<PanelChanges, StoreError> {
+        let content = self.content_to_reconcile(page_id)?;
+        let conflicts = self.conflicts(page_id)?;
+        let plan = reconcile_panels(&content, detections, &conflicts.panels, ids)?;
+        self.with_plan_scopes(plan.required_scopes(), |writer| {
+            writer.write_panel_plan(&plan, &content)
+        })
+    }
+
+    /// Estado vigente de una página que se va a reconciliar. La página debe
+    /// estar declarada.
+    fn content_to_reconcile(&self, page_id: PageId) -> Result<PageContent, StoreError> {
+        if !self.is_declared(RevisionScope::Page(page_id)) {
+            return Err(StoreError::UnguardedWrite);
+        }
+        self.page_content(page_id)?.ok_or(StoreError::NotFound {
+            entity: "la página",
+        })
+    }
+
+    /// Ejecuta `apply`, que escribe un plan calculado en esta transacción. En
+    /// modo pipeline le da permiso sobre los alcances del plan mientras dura;
+    /// un comando editorial debe haberlos declarado.
+    fn with_plan_scopes<T>(
+        &mut self,
+        scopes: BTreeSet<RevisionScope>,
+        apply: impl FnOnce(&mut Self) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        if !self.pipeline {
+            self.require_guard(scopes)?;
+            return apply(self);
+        }
+        self.plan_scopes = Some(scopes);
+        let result = apply(self);
+        self.plan_scopes = None;
+        result
+    }
+
+    /// Aplica un plan de reconciliación de regiones calculado fuera de la
+    /// transacción (§4.4). Es una operación editorial: en modo pipeline
+    /// devuelve [`StoreError::UnguardedWrite`] y hay que usar
+    /// [`Self::reconcile_regions`]. Exige la revisión de todas las
     /// páginas de [`RequiredScopes::required_scopes`]: el plan se calculó
     /// sobre la lectura que fijan esas revisiones, así que el estado es el
     /// mismo y la aplicación no pisa ninguna edición posterior.
@@ -1239,7 +1380,17 @@ impl<'a> ChapterWriter<'a> {
             entity: "la página",
         })?;
         let notes = page_notes(self.connection, page)?;
-        let changes = plan.apply(&content, &notes)?;
+        self.write_region_plan(plan, &content, &notes)
+    }
+
+    fn write_region_plan(
+        &mut self,
+        plan: &RegionPlan,
+        content: &PageContent,
+        notes: &[PageNote],
+    ) -> Result<RegionChanges, StoreError> {
+        let page = plan.page_id();
+        let changes = plan.apply(content, notes)?;
         for note in &changes.archived_notes {
             self.archive_note(*note)?;
         }
@@ -1253,7 +1404,9 @@ impl<'a> ChapterWriter<'a> {
         Ok(changes)
     }
 
-    /// Aplica un plan de reconciliación de viñetas. Retira antes el
+    /// Aplica un plan de reconciliación de viñetas calculado fuera de la
+    /// transacción. Como [`Self::apply_region_plan`], es una operación
+    /// editorial; el pipeline usa [`Self::reconcile_panels`]. Retira antes el
     /// `panel_id` automático de las regiones que apuntaban a una viñeta
     /// archivada.
     pub fn apply_panel_plan(&mut self, plan: &PanelPlan) -> Result<PanelChanges, StoreError> {
@@ -1262,7 +1415,16 @@ impl<'a> ChapterWriter<'a> {
         let content = self.page_content(page)?.ok_or(StoreError::NotFound {
             entity: "la página",
         })?;
-        let changes = plan.apply(&content)?;
+        self.write_panel_plan(plan, &content)
+    }
+
+    fn write_panel_plan(
+        &mut self,
+        plan: &PanelPlan,
+        content: &PageContent,
+    ) -> Result<PanelChanges, StoreError> {
+        let page = plan.page_id();
+        let changes = plan.apply(content)?;
         for region in &changes.updated_regions {
             self.put_region(region)?;
         }
@@ -1374,6 +1536,7 @@ impl<'a> ChapterWriter<'a> {
         if current == next {
             return Ok(());
         }
+        self.touch(RevisionScope::Page(page))?;
         let id = page.to_string();
         match next {
             Some(data) => self.connection.execute(
@@ -1389,7 +1552,6 @@ impl<'a> ChapterWriter<'a> {
             )?,
         };
         self.writes += 1;
-        self.touch(RevisionScope::Page(page))?;
         Ok(())
     }
 
@@ -1426,33 +1588,45 @@ impl<'a> ChapterWriter<'a> {
 
     // -- Unidades de trabajo -----------------------------------------------
 
-    /// Guarda el estado de una unidad, su huella de entradas y los recursos
-    /// que produjo. Los recursos deben estar confirmados.
+    /// Guarda el estado de una unidad, su huella de entradas, los recursos
+    /// que produjo y su resultado propio. Los recursos deben estar
+    /// confirmados. Sustituye todo lo anterior: para conservar las salidas y
+    /// el resultado de una unidad que pasa a `Stale` o que vuelve a `Current`
+    /// hay que pasar los que devuelve [`Self::unit`].
     pub fn put_unit_state(
         &mut self,
         state: &UnitState,
         outputs: &[AssetRef],
+        result: UnitResult,
     ) -> Result<(), StoreError> {
         if let Some(existing) = self.unit(state.stage, &state.scope)?
             && existing.state == *state
             && existing.outputs == outputs
+            && existing.result == result
         {
             return Ok(());
         }
         let stage = stage_name(state.stage);
         let scope = scope_key(&state.scope);
+        let (result_kind, result_max_chars, result_digest) = encode_result(result);
         self.connection.execute(
-            "INSERT INTO work_units(stage, scope, status, input_key, revision)
-             VALUES (?1, ?2, ?3, ?4, ?5)
+            "INSERT INTO work_units(stage, scope, status, input_key, revision,
+                                    result_kind, result_max_chars, result_digest)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(stage, scope) DO UPDATE SET
                 status = excluded.status, input_key = excluded.input_key,
-                revision = excluded.revision",
+                revision = excluded.revision, result_kind = excluded.result_kind,
+                result_max_chars = excluded.result_max_chars,
+                result_digest = excluded.result_digest",
             params![
                 stage,
                 scope,
                 status_name(state.status),
                 state.input_key.as_ref().map(|key| key.as_bytes().to_vec()),
-                self.revision.to_sql()?
+                self.revision.to_sql()?,
+                result_kind,
+                result_max_chars,
+                result_digest
             ],
         )?;
         self.connection.execute(

@@ -1,61 +1,96 @@
 //! Planificación pura de unidades y huella canónica de sus entradas (§4.4,
 //! §5, §5.1).
 //!
-//! [`compute_plan`] recibe el capítulo, la instantánea de serie aplicada y la
-//! configuración, y devuelve todas las unidades modelables con su
-//! `input_key`. La función es pura: no lee el almacén ni ejecuta etapas.
+//! [`compute_plan`] recibe el capítulo, la instantánea de serie aplicada, la
+//! configuración y los estados persistidos, y devuelve todas las unidades
+//! modelables con su `input_key` y su estado. Es pura: no lee el almacén ni
+//! ejecuta etapas.
 //!
-//! La huella incluye las entradas efectivas de cada etapa, las huellas de
-//! recursos, las decisiones humanas (valores protegidos, valores liberados y
-//! descartes), la configuración y las versiones aplicables. La clasificación
-//! efectiva no alimenta la pasada A: `bible` usa el tipo heurístico o humano
-//! guardado en la región, nunca la sugerencia de una biblia.
+//! # Qué entra en una huella
 //!
-//! Dependencias notables de §5.1:
+//! * Los valores que la etapa lee, incluidos los humanos y los descartes, las
+//!   huellas de los recursos, y su configuración y versiones.
+//! * El **resultado** de cada dependencia directa cuyo valor no está en un
+//!   campo de una entidad: `vigente` con la huella de sus salidas y de su
+//!   [`musubi_domain::UnitResult`], o `ausente`. Nunca la huella de entradas
+//!   de la dependencia: si al recalcularla el resultado es igual, el
+//!   consumidor sigue vigente. Las etapas se evalúan en orden topológico: una
+//!   dependencia está vigente si lo está con la clave calculada ahora.
+//! * Nunca una salida de la propia etapa ni de una posterior. De los campos
+//!   que escribe la propia etapa solo entra la decisión humana, cuando la
+//!   condiciona.
 //!
-//! * La geometría de una región afecta a su máscara de texto (`detect`
-//!   región), segmentación, clasificación, OCR y presupuesto, pero no a
-//!   `bible` ni a los lotes de `translate` por sí sola.
-//! * Una máscara afecta a la segmentación, la clasificación, la clasificación
-//!   efectiva, la limpieza, el presupuesto, `sfx_anchor` y la escena; no al
-//!   prefijo del capítulo.
-//! * El guion ordenado (orden, pertenencia a viñeta, tipo y texto fuente)
-//!   forma el prefijo de `bible` y de todos los lotes de `translate`.
-//! * La clasificación efectiva entra en `clean`, `budget`, `sfx_anchor`, la
-//!   parte variable de `translate`, `typeset` y `export`; nunca retroalimenta
-//!   `bible`.
-//! * La tipografía de la configuración y de la guía entra en `budget`,
-//!   `sfx_anchor`, `typeset` y en el `max_chars` que consume `translate`.
-//! * Las dimensiones y el número de página entran en `budget` y en el
-//!   `max_chars` de `translate`. La imagen de origen solo entra en
-//!   `bible`/`translate` cuando `remote_images` está activo.
-//! * Un parche de limpieza entra en `clean` y, a través del arte limpio, en
-//!   `typeset` y `export`.
+//! # Dependencias entre resultados
+//!
+//! ```text
+//! bible ─► clasificación efectiva ─► clean ─► typeset (página) ─► export
+//!   │            ├─► budget ─► translate ─► resolver notas ─► typeset
+//!   └────────────┴─────────────► translate
+//!                ├─► sfx_anchor
+//!                └─► typeset (página)
+//! ```
+//!
+//! * La clasificación efectiva no escribe `region.kind`: su resultado es un
+//!   `UnitResult::Digest` hasta que S5.3 defina su formato, o ninguno si
+//!   confirma el tipo guardado en la región sin dudas sobre la limpieza. Así
+//!   `bible`, que lee `region.kind`, nunca recibe una sugerencia de la propia
+//!   biblia (§5). Mientras no está vigente, sus consumidores leen el tipo
+//!   guardado en la región.
+//! * La clasificación efectiva distingue la biblia vigente, la obsoleta y la
+//!   ausente: una sugerencia obsoleta que señalaba arte protegido conserva los
+//!   píxeles (§5). Para las demás etapas, una dependencia no vigente está
+//!   ausente.
+//! * `translate` lee el `max_chars` guardado de cada región de su lote,
+//!   aunque el presupuesto esté obsoleto: un cambio de geometría, máscaras o
+//!   tipografía no lo invalida hasta que el valor recalculado es otro
+//!   (decisión del 2026-12-22). El envío exige igualmente el presupuesto
+//!   vigente ([`Planner::requirements`]).
+//! * El guion no incluye las regiones que descartó el editor (`Ignore`). La
+//!   petición de S5 debe omitirlas también.
 //!
 //! **Alcance de S1.4.** `Ingest` no se planifica aquí: la ingesta real llega
-//! en S2.1 y no hay unidades `Ingest` en [`compute_plan`]. `Export` conserva
-//! su huella y su plan, pero la ejecución no despacha un ejecutor de `Export`
-//! hasta que S1.5/S6.6 validen la instantánea aprobada.
+//! en S2.1. `Export` conserva su huella y su plan, pero la ejecución no lo
+//! despacha hasta que S1.5/S6.6 validen la instantánea aprobada.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::{OnceCell, RefCell};
+use std::collections::BTreeMap;
 
 use musubi_domain::{
-    AssetRef, AssetRole, ChapterContent, CleanPatch, CulturalNote, EditorialText, FieldState,
-    Fingerprint, MaskExtent, MaskQuality, MaskRef, NoteAnchor, NoteBandPosition, NoteDestination,
-    NoteDisposition, OptionalField, Page, PageContent, Panel, PatchAction, Provenance,
-    RegionGeometry, RegionId, RegionKind, ResolutionOrigin, Review, ReviewStatus, StageKind,
-    StyleGuide, TextRegion, Tracked, UnitScope,
+    ChapterContent, CulturalNote, Fingerprint, MaskRef, NoteAnchor, NoteDestination,
+    NoteDisposition, OptionalField, PageContent, PageId, Panel, RegionId, RegionKind, StageKind,
+    StyleGuide, TextRegion, Tracked, UnitResult, UnitScope,
 };
-use musubi_store::{FingerprintHasher, SeriesSnapshot};
+use musubi_store::{FingerprintHasher, SeriesSnapshot, StoredUnit};
 
-use crate::config::{PipelineConfig, TypographyConfig};
-use crate::unit::{PlannedUnit, UnitKey};
+use crate::canonical::{
+    hash_asset_ref, hash_bool, hash_geometry, hash_human, hash_human_tracked, hash_mask_ref,
+    hash_note_anchor, hash_note_full, hash_optional, hash_page_dims, hash_page_source, hash_patch,
+    hash_point, hash_rect, hash_region_full, hash_remote_target, hash_stage_config,
+    hash_style_typographic, hash_text_value, hash_tracked, hash_typography_config,
+    hash_unit_result, hash_value, note_band_tag, note_destination_tag, note_disposition_tag,
+};
+use crate::config::PipelineConfig;
+use crate::unit::{PlanState, PlannedUnit, UnitKey, UnitPlan, UnitStates};
 
-// ---------------------------------------------------------------------------
-// Codificación canónica
+/// Etapas planificables en S1.4, en el orden de §5.
+pub(crate) const STAGE_ORDER: [StageKind; 14] = [
+    StageKind::Detect,
+    StageKind::BubbleSeg,
+    StageKind::PanelsOrder,
+    StageKind::Classify,
+    StageKind::Ocr,
+    StageKind::Bible,
+    StageKind::EffectiveClassification,
+    StageKind::Clean,
+    StageKind::Budget,
+    StageKind::Translate,
+    StageKind::ResolveNotes,
+    StageKind::SfxAnchor,
+    StageKind::Typeset,
+    StageKind::Export,
+];
 
-/// Contexto de huella por etapa. `Ingest` se conserva para la etiqueta de
-/// versión, aunque S1.4 no planifica unidades de ingesta (S2.1).
+/// Contexto de huella por etapa.
 fn stage_context(stage: StageKind) -> &'static str {
     match stage {
         StageKind::Ingest => "musubi.pipeline.ingest",
@@ -76,582 +111,634 @@ fn stage_context(stage: StageKind) -> &'static str {
     }
 }
 
-fn hasher(stage: StageKind) -> FingerprintHasher {
-    FingerprintHasher::new(stage_context(stage))
+/// Unidad que debe estar vigente para despachar otra.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Requirement {
+    pub(crate) key: UnitKey,
+    /// `true`: se exige siempre. `false`: solo si la ejecución tiene su
+    /// ejecutor; si no, entra como ausente o con el valor que tenga la
+    /// entidad.
+    pub(crate) strict: bool,
 }
 
-fn hash_bool(h: &mut FingerprintHasher, value: bool) {
-    h.u64(if value { 1 } else { 0 });
+/// Nota incluida en la presentación, con su sitio en el guion.
+struct PlacedNote<'a> {
+    note: &'a CulturalNote,
+    page: &'a PageContent,
+    region: &'a TextRegion,
+    destination: NoteDestination,
+    /// Número en la secuencia de notas del final del capítulo. `None` si la
+    /// nota va en su página o no lleva llamada.
+    chapter_number: Option<u64>,
 }
 
-fn hash_f32(h: &mut FingerprintHasher, value: f32) {
-    let bits = if value == 0.0 { 0 } else { value.to_bits() };
-    h.u64(u64::from(bits));
-}
-
-fn hash_rect(h: &mut FingerprintHasher, rect: musubi_domain::Rect) {
-    hash_f32(h, rect.x());
-    hash_f32(h, rect.y());
-    hash_f32(h, rect.width());
-    hash_f32(h, rect.height());
-}
-
-fn hash_point(h: &mut FingerprintHasher, point: musubi_domain::Point) {
-    hash_f32(h, point.x());
-    hash_f32(h, point.y());
-}
-
-fn hash_geometry(h: &mut FingerprintHasher, geometry: &RegionGeometry) {
-    hash_rect(h, geometry.bbox());
-    match geometry.polygon() {
-        Some(polygon) => {
-            h.u64(1);
-            h.u64(polygon.points().len() as u64);
-            for point in polygon.points() {
-                hash_point(h, *point);
-            }
-        }
-        None => {
-            h.u64(0);
-        }
-    }
-}
-
-fn asset_role_tag(role: AssetRole) -> &'static str {
-    match role {
-        AssetRole::SourceImage => "source-image",
-        AssetRole::CleanArt => "clean-art",
-        AssetRole::TextMask => "text-mask",
-        AssetRole::BubbleMask => "bubble-mask",
-        AssetRole::PatchMask => "patch-mask",
-        AssetRole::PatchPaint => "patch-paint",
-    }
-}
-
-fn hash_asset_ref(h: &mut FingerprintHasher, asset: &AssetRef) {
-    h.text(&asset.page_id.to_string());
-    h.text(asset_role_tag(asset.role));
-    h.fingerprint(asset.fingerprint);
-}
-
-fn hash_mask_ref(h: &mut FingerprintHasher, mask: &MaskRef) {
-    hash_asset_ref(h, &mask.asset);
-    match mask.extent {
-        MaskExtent::FullPage => {
-            h.text("full-page");
-        }
-        MaskExtent::Crop(rect) => {
-            h.text("crop");
-            h.u64(u64::from(rect.origin().x));
-            h.u64(u64::from(rect.origin().y));
-            h.u64(u64::from(rect.size().width()));
-            h.u64(u64::from(rect.size().height()));
-        }
-    }
-    h.text(match mask.quality {
-        MaskQuality::Usable => "usable",
-        MaskQuality::Provisional => "provisional",
-    });
-}
-
-fn provenance_tag(provenance: Provenance) -> &'static str {
-    match provenance {
-        Provenance::Model => "model",
-        Provenance::Heuristic => "heuristic",
-        Provenance::Llm => "llm",
-        Provenance::Human => "human",
-    }
-}
-
-fn hash_tracked_state<T>(h: &mut FingerprintHasher, tracked: &Tracked<T>) {
-    h.text(provenance_tag(tracked.provenance()));
-    match tracked.confidence() {
-        Some(confidence) => {
-            h.text("confidence");
-            hash_f32(h, confidence.value());
-        }
-        None => {
-            h.text("no-confidence");
-        }
-    }
-    if tracked.is_protected() {
-        h.text("human-protected");
-    } else if tracked.has_human_provenance() {
-        h.text("human-released");
-    } else {
-        h.text("automatic");
-    }
-}
-
-fn hash_tracked<T>(
-    h: &mut FingerprintHasher,
-    tracked: &Tracked<T>,
-    value: impl FnOnce(&mut FingerprintHasher, &T),
-) {
-    hash_tracked_state(h, tracked);
-    value(h, tracked.value());
-}
-
-fn hash_optional<T>(
-    h: &mut FingerprintHasher,
-    field: &OptionalField<T>,
-    value: impl FnOnce(&mut FingerprintHasher, &T),
-) {
-    match field.state() {
-        FieldState::Unset => {
-            h.text("unset");
-        }
-        FieldState::Set(tracked) => {
-            h.text("set");
-            hash_tracked(h, tracked, value);
-        }
-        FieldState::ClearedByHuman { .. } => {
-            h.text("cleared");
-        }
-    }
-}
-
-fn hash_text_value(h: &mut FingerprintHasher, text: &EditorialText) {
-    h.text(text.as_str());
-}
-
-fn hash_stage_config(h: &mut FingerprintHasher, config: &PipelineConfig, stage: StageKind) {
-    match config.version(stage) {
-        Some(version) => {
-            h.text("version");
-            h.text(&version.version);
-            h.text("model");
-            h.text(&version.model);
-            h.text("prompt");
-            h.text(&version.prompt);
-            h.text("schema");
-            h.text(&version.schema);
-        }
-        None => {
-            h.text("version:none");
-        }
-    }
-    if let Some(settings) = config.stage_settings(stage) {
-        for (key, value) in settings.iter() {
-            h.text("setting");
-            h.text(key);
-            h.text(value);
-        }
-    }
-}
-
-/// Destino remoto efectivo de la configuración (sin exponerlo en `Debug`).
-fn hash_remote_target(h: &mut FingerprintHasher, config: &PipelineConfig) {
-    match config.remote_target() {
-        Some(musubi_domain::stages::translation::ProviderTarget::Local) => {
-            h.text("remote-target:local");
-        }
-        Some(musubi_domain::stages::translation::ProviderTarget::Remote(endpoint)) => {
-            h.text("remote-target:remote");
-            h.text(endpoint.provider());
-            h.text(endpoint.base_url());
-        }
-        None => {
-            h.text("remote-target:none");
-        }
-    }
-}
-
-fn note_destination_tag(destination: NoteDestination) -> &'static str {
-    match destination {
-        NoteDestination::Page => "page",
-        NoteDestination::ChapterEnd => "chapter-end",
-    }
-}
-
-fn note_disposition_tag(disposition: NoteDisposition) -> &'static str {
-    match disposition {
-        NoteDisposition::Candidate => "candidate",
-        NoteDisposition::Included => "included",
-        NoteDisposition::Excluded => "excluded",
-    }
-}
-
-fn note_band_tag(position: NoteBandPosition) -> &'static str {
-    match position {
-        NoteBandPosition::Bottom => "bottom",
-        NoteBandPosition::Top => "top",
-    }
-}
-
-fn hash_style_linguistic(h: &mut FingerprintHasher, style: &StyleGuide) {
-    h.text("target");
-    h.text(style.target.tag());
-    h.text("honorifics");
-    hash_bool(h, style.honorifics.preserve);
-    hash_bool(h, style.honorifics.standalone_lowercase);
-    hash_bool(h, style.honorifics.italic);
-    hash_bool(h, style.honorifics.macrons);
-    h.text("quotes");
-    h.u64(u64::from(u32::from(style.quotes.primary.open)));
-    h.u64(u64::from(u32::from(style.quotes.primary.close)));
-    h.u64(u64::from(u32::from(style.quotes.nested.open)));
-    h.u64(u64::from(u32::from(style.quotes.nested.close)));
-    h.text("note-policy");
-    h.u64(u64::from(style.notes.max_chars.get()));
-    h.text(note_destination_tag(style.notes.destination));
-    h.text("background");
-    h.text(style.background.relevant.wire_name());
-    h.text(style.background.decorative.wire_name());
-}
-
-fn hash_style_typographic(h: &mut FingerprintHasher, style: &StyleGuide) {
-    match style.typography.font_size {
-        Some(range) => {
-            h.u64(1);
-            hash_f32(h, range.min_pt());
-            hash_f32(h, range.max_pt());
-        }
-        None => {
-            h.u64(0);
-        }
-    }
-    hash_f32(h, style.typography.inner_margin.value());
-}
-
-fn hash_typography_config(h: &mut FingerprintHasher, typography: &TypographyConfig) {
-    match &typography.font {
-        Some(font) => {
-            h.text("font");
-            h.text(&font.family);
-            h.fingerprint(font.fingerprint);
-            h.u64(u64::from(font.face_index));
-        }
-        None => {
-            h.text("no-font");
-        }
-    }
-    match typography.min_size_milli_pt {
-        Some(value) => {
-            h.u64(1);
-            h.u64(u64::from(value));
-        }
-        None => {
-            h.u64(0);
-        }
-    }
-    match typography.max_size_milli_pt {
-        Some(value) => {
-            h.u64(1);
-            h.u64(u64::from(value));
-        }
-        None => {
-            h.u64(0);
-        }
-    }
-    match typography.inner_margin_milli {
-        Some(value) => {
-            h.u64(1);
-            h.u64(u64::from(value));
-        }
-        None => {
-            h.u64(0);
-        }
-    }
-}
-
-fn hash_review(h: &mut FingerprintHasher, review: &Review) {
-    match review.status() {
-        ReviewStatus::Pending => {
-            h.text("pending");
-        }
-        ReviewStatus::Reviewed { revision } => {
-            h.text("reviewed");
-            h.fingerprint(revision);
-        }
-        ReviewStatus::Approved { revision } => {
-            h.text("approved");
-            h.fingerprint(revision);
-        }
-    }
-}
-
-fn hash_page_dims(h: &mut FingerprintHasher, page: &Page) {
-    let dims = page.dimensions();
-    let work = dims.work();
-    h.u64(u64::from(work.width()));
-    h.u64(u64::from(work.height()));
-    let physical = dims.physical();
-    hash_f32(h, physical.width_pt());
-    hash_f32(h, physical.height_pt());
-    h.text(match page.resolution() {
-        ResolutionOrigin::Declared => "declared",
-        ResolutionOrigin::Assumed => "assumed",
-    });
-}
-
-fn hash_page_source(h: &mut FingerprintHasher, page: &Page) {
-    hash_asset_ref(h, page.source());
-}
-
-fn hash_region_geometry_field(h: &mut FingerprintHasher, region: &TextRegion) {
-    hash_tracked(h, region.geometry(), |h, geometry| {
-        hash_geometry(h, geometry);
-    });
-}
-
-fn hash_region_kind_field(h: &mut FingerprintHasher, region: &TextRegion) {
-    hash_tracked(h, region.kind(), |h, kind| {
-        h.text(kind.wire_name());
-    });
-}
-
-fn hash_region_background_field(h: &mut FingerprintHasher, region: &TextRegion) {
-    hash_optional(h, region.background(), |h, background| {
-        h.text(background.wire_name());
-    });
-}
-
-fn hash_region_mask_field(h: &mut FingerprintHasher, field: &OptionalField<MaskRef>) {
-    hash_optional(h, field, hash_mask_ref);
-}
-
-fn hash_panel_id_field(h: &mut FingerprintHasher, region: &TextRegion) {
-    hash_optional(h, region.panel_id(), |h, panel_id| {
-        h.text(&panel_id.to_string());
-    });
-}
-
-fn hash_note_anchor(h: &mut FingerprintHasher, anchor: &NoteAnchor) {
-    match anchor {
-        NoteAnchor::Text {
-            region_id,
-            text_hash,
-            byte_range,
-        } => {
-            h.text("text");
-            h.text(&region_id.to_string());
-            h.fingerprint(*text_hash);
-            h.u64(byte_range.start as u64);
-            h.u64(byte_range.end as u64);
-        }
-        NoteAnchor::Background { region_id } => {
-            h.text("background");
-            h.text(&region_id.to_string());
-        }
-    }
-}
-
-fn hash_patch(h: &mut FingerprintHasher, patch: &CleanPatch) {
-    h.text(&patch.id.to_string());
-    h.text(&patch.page_id.to_string());
-    h.fingerprint(patch.source_hash);
-    hash_mask_ref(h, &patch.mask);
-    match &patch.action {
-        PatchAction::Restore => {
-            h.text("restore");
-        }
-        PatchAction::Paint(asset) => {
-            h.text("paint");
-            hash_asset_ref(h, asset);
-        }
-    }
-}
-
-fn hash_region_full(h: &mut FingerprintHasher, region: &TextRegion) {
-    h.text(&region.id().to_string());
-    h.u64(u64::from(region.reading_order()));
-    hash_region_geometry_field(h, region);
-    hash_region_kind_field(h, region);
-    hash_region_background_field(h, region);
-    hash_region_mask_field(h, region.text_mask());
-    hash_region_mask_field(h, region.bubble_mask());
-    hash_panel_id_field(h, region);
-    hash_optional(h, region.source_text(), hash_text_value);
-    hash_optional(h, region.translation(), hash_text_value);
-    hash_optional(h, region.speaker(), |h, speaker| {
-        h.text(&speaker.to_string());
-    });
-    hash_optional(h, region.register(), |h, register| {
-        h.text(register.wire_name());
-    });
-    hash_optional(h, region.sfx_anchor(), |h, anchor| {
-        hash_point(h, *anchor);
-    });
-    hash_review(h, region.review());
-}
-
-fn hash_note_content(h: &mut FingerprintHasher, note: &CulturalNote) {
-    h.text(&note.id().to_string());
-    h.text(&note.origin_region_id().to_string());
-    hash_tracked(h, note.term(), hash_text_value);
-    hash_tracked(h, note.explanation(), hash_text_value);
-    hash_tracked(h, note.anchor(), hash_note_anchor);
-    hash_tracked(h, note.disposition(), |h, disposition| {
-        h.text(note_disposition_tag(*disposition));
-    });
-    hash_optional(h, note.destination_override(), |h, destination| {
-        h.text(note_destination_tag(*destination));
-    });
-}
-
-fn hash_note_full(h: &mut FingerprintHasher, note: &CulturalNote) {
-    hash_note_content(h, note);
-    hash_review(h, note.review());
-    hash_bool(h, note.overflow());
-    hash_bool(h, note.collision());
-}
-
-// ---------------------------------------------------------------------------
-// Contexto del plan
-
-struct PlanContext<'a> {
+/// Cálculo del plan sobre una lectura del capítulo. Cada huella se calcula
+/// una vez, cuando se pide.
+pub(crate) struct Planner<'a> {
     content: &'a ChapterContent,
     series: &'a SeriesSnapshot,
     config: &'a PipelineConfig,
+    states: &'a UnitStates,
     style: StyleGuide,
     /// Páginas ordenadas por número de página (y luego por ID).
     pages: Vec<&'a PageContent>,
-    bible_key: Fingerprint,
-    budget_keys: BTreeMap<RegionId, Fingerprint>,
-    clean_keys: BTreeMap<PageIdOf, Fingerprint>,
+    page_index: BTreeMap<PageId, &'a PageContent>,
+    region_index: BTreeMap<RegionId, (&'a PageContent, &'a TextRegion)>,
+    script: OnceCell<Fingerprint>,
+    linguistic: OnceCell<Fingerprint>,
+    notes: OnceCell<Vec<PlacedNote<'a>>>,
+    keys: RefCell<BTreeMap<UnitKey, Option<Fingerprint>>>,
 }
 
-type PageIdOf = musubi_domain::PageId;
-
-impl<'a> PlanContext<'a> {
-    fn new(
+impl<'a> Planner<'a> {
+    pub(crate) fn new(
         content: &'a ChapterContent,
         series: &'a SeriesSnapshot,
         config: &'a PipelineConfig,
+        states: &'a UnitStates,
     ) -> Self {
-        let style = content
-            .chapter
-            .effective_style(series.series())
-            .unwrap_or_else(|_| series.series().style.clone());
         let mut pages: Vec<&PageContent> = content.pages.iter().collect();
-        pages.sort_by_key(|page| (page.page.number().get(), page.page.id()));
-        let mut context = Self {
+        pages.sort_by_key(|page| (page.page.number(), page.page.id()));
+        let page_index = pages.iter().map(|page| (page.page.id(), *page)).collect();
+        let region_index = pages
+            .iter()
+            .flat_map(|page| {
+                page.regions
+                    .iter()
+                    .map(|region| (region.id(), (*page, region)))
+            })
+            .collect();
+        Self {
             content,
             series,
             config,
-            style,
+            states,
+            style: series.series().style.for_chapter(&content.chapter.style),
             pages,
-            bible_key: Fingerprint::from_bytes([0; 32]),
-            budget_keys: BTreeMap::new(),
-            clean_keys: BTreeMap::new(),
+            page_index,
+            region_index,
+            script: OnceCell::new(),
+            linguistic: OnceCell::new(),
+            notes: OnceCell::new(),
+            keys: RefCell::new(BTreeMap::new()),
+        }
+    }
+
+    // -- Unidades ----------------------------------------------------------
+
+    /// Unidades de una etapa en orden estable.
+    pub(crate) fn units(&self, stage: StageKind) -> Vec<UnitKey> {
+        let chapter = || vec![UnitScope::Chapter(self.content.chapter.id)];
+        let pages = || {
+            self.pages
+                .iter()
+                .map(|page| UnitScope::Page(page.page.id()))
         };
-        let bible_key = context.bible_key_raw();
-        context.bible_key = bible_key;
-        let mut budget_keys = BTreeMap::new();
-        for page in &context.pages {
-            let page = *page;
-            for region in &page.regions {
-                budget_keys.insert(region.id(), context.budget_key(page, region));
+        let regions = || {
+            self.pages
+                .iter()
+                .flat_map(|page| ordered(page))
+                .map(|region| UnitScope::Region(region.id()))
+        };
+        let scopes: Vec<UnitScope> = match stage {
+            // La ingesta se planifica en S2.1.
+            StageKind::Ingest => Vec::new(),
+            // Página (cajas) y región (máscara de texto). Las páginas van
+            // primero: pueden crear regiones.
+            StageKind::Detect => pages().chain(regions()).collect(),
+            StageKind::BubbleSeg
+            | StageKind::Classify
+            | StageKind::Ocr
+            | StageKind::EffectiveClassification
+            | StageKind::Budget => regions().collect(),
+            StageKind::PanelsOrder | StageKind::Clean | StageKind::SfxAnchor => pages().collect(),
+            StageKind::Bible | StageKind::ResolveNotes | StageKind::Export => chapter(),
+            StageKind::Translate => self
+                .pages
+                .iter()
+                .filter(|page| script_regions(page).next().is_some())
+                .map(|page| UnitScope::Batch(vec![page.page.id()]))
+                .collect(),
+            StageKind::Typeset => {
+                let mut scopes: Vec<UnitScope> = pages().collect();
+                if self.has_chapter_notes() {
+                    scopes.extend(chapter());
+                }
+                scopes
             }
-        }
-        context.budget_keys = budget_keys;
-        let mut clean_keys = BTreeMap::new();
-        for page in &context.pages {
-            let page = *page;
-            clean_keys.insert(page.page.id(), context.clean_key(page));
-        }
-        context.clean_keys = clean_keys;
-        context
+        };
+        scopes
+            .into_iter()
+            .map(|scope| UnitKey::new(stage, scope))
+            .collect()
     }
 
-    fn page(&self, page_id: PageIdOf) -> Option<&'a PageContent> {
-        self.pages
+    /// Entrada del plan de una unidad, o `None` si su alcance ya no existe.
+    pub(crate) fn plan(&self, key: &UnitKey) -> Option<UnitPlan> {
+        let input_key = self.input_key(key)?;
+        Some(UnitPlan {
+            unit: PlannedUnit {
+                key: key.clone(),
+                input_key,
+            },
+            state: self.states.classify(key, input_key),
+            stored: self.states.get(key).cloned(),
+        })
+    }
+
+    pub(crate) fn state(&self, key: &UnitKey) -> PlanState {
+        self.input_key(key).map_or(PlanState::Pending, |input_key| {
+            self.states.classify(key, input_key)
+        })
+    }
+
+    /// Huella vigente de las entradas de una unidad.
+    pub(crate) fn input_key(&self, key: &UnitKey) -> Option<Fingerprint> {
+        if let Some(known) = self.keys.borrow().get(key) {
+            return *known;
+        }
+        let computed = self.compute_key(key);
+        self.keys.borrow_mut().insert(key.clone(), computed);
+        computed
+    }
+
+    fn compute_key(&self, key: &UnitKey) -> Option<Fingerprint> {
+        let mut h = FingerprintHasher::new(stage_context(key.stage));
+        hash_stage_config(&mut h, self.config, key.stage);
+        match &key.scope {
+            UnitScope::Region(id) => {
+                let (page, region) = *self.region_index.get(id)?;
+                h.text("region");
+                h.text(&id.to_string());
+                match key.stage {
+                    StageKind::Detect => self.hash_text_mask(&mut h, page, region),
+                    StageKind::BubbleSeg => self.hash_bubble_seg(&mut h, page, region),
+                    StageKind::Classify => self.hash_classify(&mut h, page, region),
+                    StageKind::Ocr => self.hash_ocr(&mut h, page, region),
+                    StageKind::EffectiveClassification => {
+                        self.hash_effective_classification(&mut h, region);
+                    }
+                    StageKind::Budget => self.hash_budget(&mut h, page, region),
+                    _ => return None,
+                }
+            }
+            UnitScope::Page(id) => {
+                let page = *self.page_index.get(id)?;
+                h.text("page");
+                h.text(&id.to_string());
+                match key.stage {
+                    StageKind::Detect => hash_page_image(&mut h, page),
+                    StageKind::PanelsOrder => self.hash_panels_order(&mut h, page),
+                    StageKind::Clean => self.hash_clean(&mut h, page),
+                    StageKind::SfxAnchor => self.hash_sfx_anchor(&mut h, page),
+                    StageKind::Typeset => self.hash_typeset(&mut h, page),
+                    _ => return None,
+                }
+            }
+            UnitScope::Batch(pages) if key.stage == StageKind::Translate => {
+                h.text("batch");
+                self.hash_translate(&mut h, pages)?;
+            }
+            UnitScope::Chapter(id) if *id == self.content.chapter.id => {
+                h.text("chapter");
+                h.text(&id.to_string());
+                match key.stage {
+                    StageKind::Bible => self.hash_bible(&mut h),
+                    StageKind::ResolveNotes => self.hash_resolve_notes(&mut h),
+                    StageKind::Typeset => self.hash_typeset_chapter(&mut h),
+                    StageKind::Export => self.hash_export(&mut h),
+                    _ => return None,
+                }
+            }
+            UnitScope::Batch(_) | UnitScope::Chapter(_) => return None,
+        }
+        Some(h.finish())
+    }
+
+    // -- Dependencias ------------------------------------------------------
+
+    /// Dependencias directas cuyo resultado entra en la huella de la unidad.
+    pub(crate) fn dependencies(&self, key: &UnitKey) -> Vec<UnitKey> {
+        let regions = |page: &PageContent| -> Vec<UnitKey> {
+            ordered(page)
+                .into_iter()
+                .map(|region| effective_key(region.id()))
+                .collect()
+        };
+        let page = |id: &PageId| self.page_index.get(id).copied();
+        match (key.stage, &key.scope) {
+            (StageKind::EffectiveClassification, _) => vec![self.bible_key()],
+            (StageKind::Budget, UnitScope::Region(id)) => vec![effective_key(*id)],
+            (StageKind::Clean | StageKind::SfxAnchor, UnitScope::Page(id)) => {
+                page(id).map(regions).unwrap_or_default()
+            }
+            (StageKind::Translate, UnitScope::Batch(pages)) => {
+                let mut keys = vec![self.bible_key()];
+                for region in pages.iter().filter_map(page).flat_map(script_regions) {
+                    keys.push(effective_key(region.id()));
+                    keys.push(budget_key(region.id()));
+                }
+                keys
+            }
+            (StageKind::ResolveNotes, _) => self.units(StageKind::Translate),
+            (StageKind::Typeset, UnitScope::Page(id)) => {
+                let mut keys = vec![
+                    UnitKey::new(StageKind::Clean, UnitScope::Page(*id)),
+                    self.resolve_notes_key(),
+                ];
+                keys.extend(page(id).map(regions).unwrap_or_default());
+                keys
+            }
+            (StageKind::Typeset, UnitScope::Chapter(_)) => vec![self.resolve_notes_key()],
+            (StageKind::Export, _) => self.units(StageKind::Typeset),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Unidades que deben estar vigentes para despachar `key`: sus
+    /// dependencias directas y las que producen un campo que lee, salvo que
+    /// el editor ya haya decidido ese campo.
+    ///
+    /// Las etapas remotas exigen siempre lo que paga la petición: `bible`, el
+    /// texto de cada región del guion; `translate`, la biblia y el texto, la
+    /// clasificación efectiva y el presupuesto de cada región de su lote. El
+    /// orden (`PanelsOrder`) y el tipo heurístico (`Classify`) solo las
+    /// bloquean si su ejecutor está registrado; el OCR se exige siempre.
+    ///
+    /// Una etapa local nunca espera a una remota: un envío incierto, fallido o
+    /// sin relanzar puede no resolverse, y lo confirmado debe poder componerse
+    /// (§5 «modo local», §6.5). Entra como ausente y se recalcula al
+    /// recuperarse.
+    pub(crate) fn requirements(&self, key: &UnitKey) -> Vec<Requirement> {
+        let remote = key.stage.is_remote();
+        let mut required: Vec<Requirement> = self
+            .dependencies(key)
+            .into_iter()
+            .filter(|dependency| remote || !dependency.stage.is_remote())
+            .map(|key| Requirement {
+                key,
+                strict: remote,
+            })
+            .collect();
+        let geometry = |page: &PageContent, region: &TextRegion| {
+            (!region.geometry().is_protected())
+                .then(|| (StageKind::Detect, UnitScope::Page(page.page.id())))
+        };
+        let mut producer = |stage: StageKind, scope: UnitScope, strict: bool| {
+            required.push(Requirement {
+                key: UnitKey::new(stage, scope),
+                strict,
+            });
+        };
+        let region = |id: &RegionId| self.region_index.get(id).copied();
+        let text_mask = |region: &TextRegion| {
+            (!region.text_mask().is_human_decision())
+                .then(|| (StageKind::Detect, UnitScope::Region(region.id())))
+        };
+        let bubble_mask = |region: &TextRegion| {
+            (!region.bubble_mask().is_human_decision())
+                .then(|| (StageKind::BubbleSeg, UnitScope::Region(region.id())))
+        };
+        match (key.stage, &key.scope) {
+            (StageKind::PanelsOrder, UnitScope::Page(id)) => {
+                producer(StageKind::Detect, UnitScope::Page(*id), false);
+            }
+            (
+                StageKind::Detect | StageKind::BubbleSeg | StageKind::Classify | StageKind::Ocr,
+                UnitScope::Region(id),
+            ) => {
+                if let Some((page, region)) = region(id) {
+                    let masks = match key.stage {
+                        StageKind::BubbleSeg => [text_mask(region), None],
+                        StageKind::Classify => [text_mask(region), bubble_mask(region)],
+                        _ => [None, None],
+                    };
+                    for (stage, scope) in geometry(page, region)
+                        .into_iter()
+                        .chain(masks.into_iter().flatten())
+                    {
+                        producer(stage, scope, false);
+                    }
+                }
+            }
+            (StageKind::Bible | StageKind::Translate, _) => {
+                // Un lote solo exige el OCR de sus propias páginas. Su guion
+                // lleva también el texto de las demás, que la biblia exigió
+                // vigente al enviarse; si después su OCR quedó obsoleto sin
+                // cambiar el texto, el lote se envía con ese texto.
+                let read = |page: &PageContent| match &key.scope {
+                    UnitScope::Batch(batch) => batch.contains(&page.page.id()),
+                    _ => true,
+                };
+                for page in self.pages.iter().filter(|page| read(page)) {
+                    producer(
+                        StageKind::PanelsOrder,
+                        UnitScope::Page(page.page.id()),
+                        false,
+                    );
+                    for region in script_regions(page) {
+                        if !region.source_text().is_human_decision() {
+                            producer(StageKind::Ocr, UnitScope::Region(region.id()), true);
+                        }
+                        if !region.kind().is_protected() {
+                            producer(StageKind::Classify, UnitScope::Region(region.id()), false);
+                        }
+                    }
+                }
+            }
+            (StageKind::EffectiveClassification, UnitScope::Region(id)) => {
+                if region(id).is_some_and(|(_, region)| !region.kind().is_protected()) {
+                    producer(StageKind::Classify, UnitScope::Region(*id), false);
+                }
+            }
+            (StageKind::Clean, UnitScope::Page(id)) => {
+                for region in self.page_index.get(id).into_iter().flat_map(|p| &p.regions) {
+                    for (stage, scope) in text_mask(region).into_iter().chain(bubble_mask(region)) {
+                        producer(stage, scope, false);
+                    }
+                }
+            }
+            (StageKind::Budget, UnitScope::Region(id)) => {
+                if let Some((stage, scope)) = region(id).and_then(|(_, region)| bubble_mask(region))
+                {
+                    producer(stage, scope, false);
+                }
+            }
+            (StageKind::SfxAnchor, UnitScope::Page(id)) => {
+                producer(StageKind::PanelsOrder, UnitScope::Page(*id), false);
+                // Los globos son obstáculos de las etiquetas (§6.4).
+                for region in self.page_index.get(id).into_iter().flat_map(|p| &p.regions) {
+                    if let Some((stage, scope)) = bubble_mask(region) {
+                        producer(stage, scope, false);
+                    }
+                }
+            }
+            (StageKind::Typeset, UnitScope::Page(id)) => {
+                producer(StageKind::SfxAnchor, UnitScope::Page(*id), false);
+            }
+            _ => {}
+        }
+        required
+    }
+
+    fn bible_key(&self) -> UnitKey {
+        UnitKey::new(
+            StageKind::Bible,
+            UnitScope::Chapter(self.content.chapter.id),
+        )
+    }
+
+    fn resolve_notes_key(&self) -> UnitKey {
+        UnitKey::new(
+            StageKind::ResolveNotes,
+            UnitScope::Chapter(self.content.chapter.id),
+        )
+    }
+
+    /// Lo persistido de una unidad si su resultado está vigente.
+    pub(crate) fn current(&self, key: &UnitKey) -> Option<&'a StoredUnit> {
+        self.state(key)
+            .is_reusable()
+            .then(|| self.states.get(key))
+            .flatten()
+    }
+
+    /// Lo que una etapa puede leer de una dependencia y si está vigente. Solo
+    /// la clasificación efectiva lee una biblia que ya no lo está, porque una
+    /// sugerencia obsoleta que señalaba arte protegido aún impide limpiar (§5).
+    pub(crate) fn dependency_result(
+        &self,
+        consumer: StageKind,
+        key: &UnitKey,
+    ) -> Option<(&'a StoredUnit, bool)> {
+        if let Some(unit) = self.current(key) {
+            return Some((unit, true));
+        }
+        if consumer != StageKind::EffectiveClassification {
+            return None;
+        }
+        self.states.with_result(key).map(|unit| (unit, false))
+    }
+
+    fn hash_dependency(&self, h: &mut FingerprintHasher, key: &UnitKey) {
+        match self.current(key) {
+            Some(unit) => {
+                h.text("current");
+                hash_unit_result(h, unit);
+            }
+            None => {
+                h.text("absent");
+            }
+        }
+    }
+
+    /// Tipo utilizable de una región: el resultado vigente de la clasificación
+    /// efectiva, que sin un valor propio confirma el tipo guardado en la
+    /// región, o ese mismo tipo si no hay resultado (§5 «modo local»).
+    fn hash_effective_kind(&self, h: &mut FingerprintHasher, region: &TextRegion) {
+        h.text("effective-classification");
+        match self.current(&effective_key(region.id())) {
+            Some(unit) => {
+                h.text("current");
+                hash_unit_result(h, unit);
+                if unit.result == UnitResult::None {
+                    h.text(region.kind().value().wire_name());
+                }
+            }
+            None => {
+                h.text("absent");
+                h.text(region.kind().value().wire_name());
+            }
+        }
+    }
+
+    /// `max_chars` guardado de una región, también si el presupuesto está
+    /// obsoleto o falló al recalcularse (decisión del 2026-12-22).
+    fn hash_max_chars(&self, h: &mut FingerprintHasher, region: &TextRegion) {
+        match self
+            .states
+            .get(&budget_key(region.id()))
+            .map(|unit| unit.result)
+        {
+            Some(UnitResult::MaxChars(value)) => {
+                h.text("max-chars");
+                h.u64(value.map_or(0, |value| u64::from(value.get())));
+            }
+            _ => {
+                h.text("no-max-chars");
+            }
+        }
+    }
+
+    /// La región puede rotularse como etiqueta. Si la clasificación efectiva
+    /// deja un valor propio, aquí no se puede leer y se admite cualquier tipo
+    /// que el editor no haya fijado.
+    fn may_be_label(&self, region: &TextRegion) -> bool {
+        let label = matches!(
+            region.kind().value(),
+            RegionKind::SfxFloating | RegionKind::BackgroundText
+        );
+        let opaque = !region.kind().is_protected()
+            && self
+                .current(&effective_key(region.id()))
+                .is_some_and(|unit| unit.result != UnitResult::None);
+        label || opaque
+    }
+
+    // -- Huellas compartidas -----------------------------------------------
+
+    /// Guion ordenado de `bible` y del prefijo de `translate`. Se serializa
+    /// una sola vez por plan. No depende de la geometría, las máscaras, la
+    /// traducción ni la clasificación efectiva.
+    fn script(&self) -> Fingerprint {
+        *self.script.get_or_init(|| {
+            let mut h = FingerprintHasher::new("musubi.pipeline.script");
+            for page in &self.pages {
+                for region in script_regions(page) {
+                    h.text("line");
+                    h.text(&region.id().to_string());
+                    h.u64(u64::from(page.page.number().get()));
+                    h.u64(u64::from(region.reading_order()));
+                    // La petición lleva el ordinal de la viñeta, no su ID.
+                    let panel = region
+                        .panel_id()
+                        .value()
+                        .and_then(|id| page.panels.iter().find(|panel| panel.id() == *id));
+                    match panel {
+                        Some(panel) => {
+                            h.text("panel");
+                            h.u64(u64::from(panel.reading_order()));
+                        }
+                        None => {
+                            h.text("no-panel");
+                        }
+                    }
+                    // La petición lleva la confianza del tipo y del texto, y
+                    // la procedencia decide qué tipos se pueden sugerir.
+                    hash_tracked(&mut h, region.kind(), |h, kind| {
+                        h.text(kind.wire_name());
+                    });
+                    hash_value(&mut h, region.background(), |h, background| {
+                        h.text(background.wire_name());
+                    });
+                    // Una lectura dudosa de SFX va marcada como pendiente, sin
+                    // su texto (§6.5). La marca se deduce de la confianza del
+                    // OCR y de la decisión del editor. No se lee la incidencia
+                    // `LowOcrConfidence`: `translate` también la escribe (A.2)
+                    // y dejaría obsoleto lo que acaba de producir.
+                    hash_optional(&mut h, region.source_text(), hash_text_value);
+                }
+            }
+            h.finish()
+        })
+    }
+
+    /// Glosario, personajes y guía lingüística: lo que lee el prompt de la
+    /// serie, sin su versión, su nombre, la tipografía ni el destino de las
+    /// notas.
+    fn linguistic(&self) -> Fingerprint {
+        *self.linguistic.get_or_init(|| {
+            self.series
+                .linguistic(&self.content.chapter.style)
+                .fingerprint()
+        })
+    }
+
+    /// Notas incluidas, en el orden de su llamada en el guion (§2.5).
+    fn placed_notes(&self) -> &[PlacedNote<'a>] {
+        self.notes.get_or_init(|| {
+            let mut notes: Vec<PlacedNote<'a>> = self
+                .content
+                .notes
+                .iter()
+                .filter(|note| *note.disposition().value() == NoteDisposition::Included)
+                .filter_map(|note| {
+                    let (page, region) =
+                        *self.region_index.get(&note.anchor().value().region_id())?;
+                    Some(PlacedNote {
+                        note,
+                        page,
+                        region,
+                        destination: note
+                            .destination_override()
+                            .value()
+                            .copied()
+                            .unwrap_or(self.style.notes.destination),
+                        chapter_number: None,
+                    })
+                })
+                .collect();
+            notes.sort_by_key(|placed| {
+                let start = match placed.note.anchor().value() {
+                    NoteAnchor::Text { byte_range, .. } => byte_range.start,
+                    NoteAnchor::Background { .. } => 0,
+                };
+                (
+                    placed.page.page.number(),
+                    placed.region.reading_order(),
+                    placed.region.id(),
+                    start,
+                    placed.note.id(),
+                )
+            });
+            let mut next = 1;
+            for placed in &mut notes {
+                let has_call = matches!(placed.note.anchor().value(), NoteAnchor::Text { .. });
+                if placed.destination == NoteDestination::ChapterEnd && has_call {
+                    placed.chapter_number = Some(next);
+                    next += 1;
+                }
+            }
+            notes
+        })
+    }
+
+    /// Alguna nota incluida se presenta al final del capítulo, por la guía o
+    /// por su propio ajuste (D5).
+    fn has_chapter_notes(&self) -> bool {
+        self.placed_notes()
             .iter()
-            .copied()
-            .find(|page| page.page.id() == page_id)
+            .any(|placed| placed.destination == NoteDestination::ChapterEnd)
     }
 
-    /// Guion ordenado común a `bible` y al prefijo de `translate`: no
-    /// depende de la geometría, las máscaras ni la traducción.
-    fn hash_script(&self, h: &mut FingerprintHasher) {
-        for page in &self.pages {
-            let mut regions: Vec<&TextRegion> = page.regions.iter().collect();
-            regions.sort_by_key(|region| (region.reading_order(), region.id()));
-            for region in regions {
-                h.text("script-line");
-                h.text(&region.id().to_string());
-                h.u64(u64::from(page.page.number().get()));
-                h.u64(u64::from(region.reading_order()));
-                hash_panel_id_field(h, region);
-                hash_region_kind_field(h, region);
-                hash_region_background_field(h, region);
-                hash_optional(h, region.source_text(), hash_text_value);
-            }
-        }
+    /// Tipografía y estilo con los que se compone una escena o una etiqueta.
+    fn hash_scene_style(&self, h: &mut FingerprintHasher) {
+        self.hash_measure_style(h);
+        // El texto editable no marca los honoríficos: su cursiva se decide al
+        // componer (§2.2).
+        hash_bool(h, self.style.honorifics.italic);
+    }
+
+    fn hash_measure_style(&self, h: &mut FingerprintHasher) {
+        hash_style_typographic(h, &self.style);
+        hash_typography_config(h, self.config.typography());
     }
 
     // -- Huellas de cada etapa ---------------------------------------------
 
-    fn detect_page_key(&self, page: &PageContent) -> Fingerprint {
-        let mut h = hasher(StageKind::Detect);
-        hash_stage_config(&mut h, self.config, StageKind::Detect);
-        h.text("detect-page");
-        h.text(&page.page.id().to_string());
-        hash_page_source(&mut h, &page.page);
-        hash_page_dims(&mut h, &page.page);
-        h.finish()
+    fn hash_text_mask(&self, h: &mut FingerprintHasher, page: &PageContent, region: &TextRegion) {
+        hash_page_image(h, page);
+        hash_geometry(h, region.geometry().value());
     }
 
-    fn detect_region_key(&self, page: &PageContent, region: &TextRegion) -> Fingerprint {
-        let mut h = hasher(StageKind::Detect);
-        hash_stage_config(&mut h, self.config, StageKind::Detect);
-        h.text("detect-text-mask");
-        h.text(&page.page.id().to_string());
-        h.text(&region.id().to_string());
-        hash_page_source(&mut h, &page.page);
-        hash_page_dims(&mut h, &page.page);
-        hash_region_geometry_field(&mut h, region);
-        h.finish()
-    }
-
-    fn bubble_seg_key(&self, page: &PageContent, region: &TextRegion) -> Fingerprint {
-        let mut h = hasher(StageKind::BubbleSeg);
-        hash_stage_config(&mut h, self.config, StageKind::BubbleSeg);
-        h.text("bubble-seg");
-        h.text(&page.page.id().to_string());
-        h.text(&region.id().to_string());
-        hash_page_source(&mut h, &page.page);
-        hash_page_dims(&mut h, &page.page);
-        hash_region_geometry_field(&mut h, region);
-        match region
-            .panel_id()
-            .value()
-            .and_then(|panel_id| page.panels.iter().find(|panel| panel.id() == *panel_id))
-        {
-            Some(panel) => {
-                h.text("panel");
-                h.text(&panel.id().to_string());
-                hash_tracked(&mut h, panel.geometry(), |h, geometry| {
-                    hash_geometry(h, geometry);
-                });
-            }
-            None => {
-                h.text("no-panel");
+    fn hash_bubble_seg(&self, h: &mut FingerprintHasher, page: &PageContent, region: &TextRegion) {
+        hash_page_image(h, page);
+        hash_geometry(h, region.geometry().value());
+        hash_value(h, region.text_mask(), hash_mask_ref);
+        // Las cajas de los otros textos separan globos unidos (§6.4). La
+        // viñeta no entra: la asigna una etapa posterior.
+        for other in by_id(page) {
+            if other.id() != region.id() {
+                h.text("other-region");
+                hash_rect(h, other.geometry().value().bbox());
             }
         }
-        hash_region_mask_field(&mut h, region.text_mask());
-        let mut others: Vec<&TextRegion> = page
-            .regions
-            .iter()
-            .filter(|other| other.id() != region.id())
-            .collect();
-        others.sort_by_key(|other| other.id());
-        for other in others {
-            h.text("other-region");
-            h.text(&other.id().to_string());
-            hash_rect(&mut h, other.geometry().value().bbox());
-        }
-        h.finish()
     }
 
-    fn panels_order_key(&self, page: &PageContent) -> Fingerprint {
-        let mut h = hasher(StageKind::PanelsOrder);
-        hash_stage_config(&mut h, self.config, StageKind::PanelsOrder);
-        h.text("panels-order");
-        h.text(&page.page.id().to_string());
-        hash_page_source(&mut h, &page.page);
-        hash_page_dims(&mut h, &page.page);
+    /// De las viñetas y del orden, que esta etapa escribe, solo entran las
+    /// decisiones del editor.
+    fn hash_panels_order(&self, h: &mut FingerprintHasher, page: &PageContent) {
+        hash_page_image(h, page);
         for region_id in page.page.region_sequence() {
             h.text("region-sequence");
             h.text(&region_id.to_string());
@@ -660,398 +747,315 @@ impl<'a> PlanContext<'a> {
             h.text("panel-sequence");
             h.text(&panel_id.to_string());
         }
-        let mut panels: Vec<&Panel> = page.panels.iter().collect();
+        let mut panels: Vec<&Panel> = page
+            .panels
+            .iter()
+            .filter(|panel| panel.geometry().is_protected())
+            .collect();
         panels.sort_by_key(|panel| panel.id());
         for panel in panels {
             h.text("panel");
             h.text(&panel.id().to_string());
-            h.u64(u64::from(panel.reading_order()));
-            hash_tracked(&mut h, panel.geometry(), |h, geometry| {
-                hash_geometry(h, geometry);
-            });
+            hash_geometry(h, panel.geometry().value());
         }
-        let mut regions: Vec<&TextRegion> = page.regions.iter().collect();
-        regions.sort_by_key(|region| region.id());
-        for region in regions {
+        for region in by_id(page) {
             h.text("region");
             h.text(&region.id().to_string());
-            h.u64(u64::from(region.reading_order()));
-            hash_region_geometry_field(&mut h, region);
-            hash_panel_id_field(&mut h, region);
+            hash_geometry(h, region.geometry().value());
+            hash_human(h, region.panel_id(), |h, panel_id| {
+                h.text(&panel_id.to_string());
+            });
         }
-        h.finish()
     }
 
-    fn classify_key(&self, page: &PageContent, region: &TextRegion) -> Fingerprint {
-        let mut h = hasher(StageKind::Classify);
-        hash_stage_config(&mut h, self.config, StageKind::Classify);
-        h.text("classify");
-        h.text(&page.page.id().to_string());
-        h.text(&region.id().to_string());
-        hash_page_source(&mut h, &page.page);
-        hash_page_dims(&mut h, &page.page);
-        hash_region_geometry_field(&mut h, region);
-        hash_region_mask_field(&mut h, region.text_mask());
-        hash_region_mask_field(&mut h, region.bubble_mask());
-        h.finish()
+    fn hash_classify(&self, h: &mut FingerprintHasher, page: &PageContent, region: &TextRegion) {
+        hash_page_image(h, page);
+        hash_geometry(h, region.geometry().value());
+        hash_value(h, region.text_mask(), hash_mask_ref);
+        hash_value(h, region.bubble_mask(), hash_mask_ref);
     }
 
-    fn ocr_key(&self, page: &PageContent, region: &TextRegion) -> Fingerprint {
-        let mut h = hasher(StageKind::Ocr);
-        hash_stage_config(&mut h, self.config, StageKind::Ocr);
-        h.text("ocr");
-        h.text(&page.page.id().to_string());
-        h.text(&region.id().to_string());
-        hash_page_source(&mut h, &page.page);
-        hash_page_dims(&mut h, &page.page);
-        hash_region_geometry_field(&mut h, region);
+    fn hash_ocr(&self, h: &mut FingerprintHasher, page: &PageContent, region: &TextRegion) {
+        hash_page_image(h, page);
+        hash_geometry(h, region.geometry().value());
         h.text(self.content.chapter.source_language.tag());
-        h.finish()
     }
 
-    fn bible_key_raw(&self) -> Fingerprint {
-        let mut h = hasher(StageKind::Bible);
-        hash_stage_config(&mut h, self.config, StageKind::Bible);
-        hash_remote_target(&mut h, self.config);
-        h.text("bible");
+    /// Prefijo común de las pasadas remotas: destino, idioma, serie y guion.
+    fn hash_remote_prefix(&self, h: &mut FingerprintHasher) {
+        hash_remote_target(h, self.config);
         h.text(&self.content.chapter.id.to_string());
         h.text(self.content.chapter.source_language.tag());
-        hash_style_linguistic(&mut h, &self.style);
-        h.fingerprint(self.series.fingerprint());
-        self.hash_script(&mut h);
+        h.fingerprint(self.linguistic());
+        h.fingerprint(self.script());
+    }
+
+    fn hash_remote_images(&self, h: &mut FingerprintHasher, pages: &[&PageContent]) {
         if self.config.remote_images() {
-            for page in &self.pages {
+            for page in pages {
                 h.text("remote-image");
-                hash_asset_ref(&mut h, page.page.source());
+                hash_asset_ref(h, page.page.source());
             }
         }
-        h.finish()
     }
 
-    fn effective_classification_key(&self, region: &TextRegion) -> Fingerprint {
-        let mut h = hasher(StageKind::EffectiveClassification);
-        hash_stage_config(&mut h, self.config, StageKind::EffectiveClassification);
-        h.text("effective-classification");
-        h.text(&region.id().to_string());
-        hash_region_kind_field(&mut h, region);
-        hash_region_background_field(&mut h, region);
-        hash_region_mask_field(&mut h, region.text_mask());
-        hash_region_mask_field(&mut h, region.bubble_mask());
-        // La sugerencia de una biblia vigente entra como dependencia de
-        // prefijo; la clasificación efectiva nunca retroalimenta la pasada A.
-        h.fingerprint(self.bible_key);
-        h.finish()
+    fn hash_bible(&self, h: &mut FingerprintHasher) {
+        self.hash_remote_prefix(h);
+        self.hash_remote_images(h, &self.pages);
     }
 
-    fn clean_key(&self, page: &PageContent) -> Fingerprint {
-        let mut h = hasher(StageKind::Clean);
-        hash_stage_config(&mut h, self.config, StageKind::Clean);
-        h.text("clean");
-        h.text(&page.page.id().to_string());
-        hash_page_source(&mut h, &page.page);
-        hash_page_dims(&mut h, &page.page);
+    fn hash_effective_classification(&self, h: &mut FingerprintHasher, region: &TextRegion) {
+        hash_tracked(h, region.kind(), |h, kind| {
+            h.text(kind.wire_name());
+        });
+        // Una duda entre dos tipos que permiten limpiar solo continúa si las
+        // máscaras son aptas (§5): importa la aptitud, no sus píxeles.
+        for mask in [region.text_mask(), region.bubble_mask()] {
+            hash_bool(h, allows_cleaning(mask));
+        }
+        h.text("bible");
+        match self.dependency_result(StageKind::EffectiveClassification, &self.bible_key()) {
+            Some((unit, current)) => {
+                h.text(if current { "current" } else { "outdated" });
+                hash_unit_result(h, unit);
+            }
+            None => {
+                h.text("absent");
+            }
+        }
+    }
+
+    fn hash_clean(&self, h: &mut FingerprintHasher, page: &PageContent) {
+        hash_page_image(h, page);
+        // El orden de aplicación es el de los comandos persistidos (§4.4).
         for patch in &self.content.patches {
             if patch.page_id == page.page.id() {
                 h.text("patch");
-                hash_patch(&mut h, patch);
+                hash_patch(h, patch);
             }
         }
-        let mut regions: Vec<&TextRegion> = page.regions.iter().collect();
-        regions.sort_by_key(|region| region.id());
-        for region in regions {
+        for region in by_id(page) {
             h.text("region");
             h.text(&region.id().to_string());
-            // La limpieza depende de la clasificación efectiva vigente
-            // (tipo humano o sugerencia de una biblia vigente) y de las
-            // máscaras, que ya entran en esa huella.
-            h.text("effective-classification");
-            h.fingerprint(self.effective_classification_key(region));
+            // Sin una máscara apta o confirmada por el editor se protege la
+            // caja (§6.4).
+            hash_geometry(h, region.geometry().value());
+            hash_mask(h, region.text_mask());
+            hash_mask(h, region.bubble_mask());
+            self.hash_effective_kind(h, region);
         }
-        h.finish()
     }
 
-    fn budget_key(&self, page: &PageContent, region: &TextRegion) -> Fingerprint {
-        let mut h = hasher(StageKind::Budget);
-        hash_stage_config(&mut h, self.config, StageKind::Budget);
-        h.text("budget");
-        h.text(&page.page.id().to_string());
-        h.u64(u64::from(page.page.number().get()));
-        h.text(&region.id().to_string());
-        hash_page_source(&mut h, &page.page);
-        hash_page_dims(&mut h, &page.page);
-        hash_region_kind_field(&mut h, region);
-        hash_region_background_field(&mut h, region);
-        hash_region_geometry_field(&mut h, region);
-        hash_region_mask_field(&mut h, region.text_mask());
-        hash_region_mask_field(&mut h, region.bubble_mask());
-        // La clasificación efectiva aporta el tipo/fondo efectivos y la
-        // versión/ajustes de la etapa; a su vez depende de la biblia viva.
-        h.text("effective-classification");
-        h.fingerprint(self.effective_classification_key(region));
-        hash_style_linguistic(&mut h, &self.style);
-        hash_style_typographic(&mut h, &self.style);
-        hash_typography_config(&mut h, self.config.typography());
-        h.finish()
+    fn hash_budget(&self, h: &mut FingerprintHasher, page: &PageContent, region: &TextRegion) {
+        hash_page_image(h, page);
+        hash_geometry(h, region.geometry().value());
+        hash_value(h, region.text_mask(), hash_mask_ref);
+        // El presupuesto solo mide una máscara apta. Las etiquetas y la escena
+        // usan sus píxeles aunque sea provisional (§6.4 «vista previa»), así
+        // que confirmarla solo les llega por el arte limpio.
+        hash_mask(h, region.bubble_mask());
+        self.hash_effective_kind(h, region);
+        self.hash_measure_style(h);
     }
 
-    /// Parte del presupuesto que consume `translate` (`max_chars`): geometría,
-    /// tipo, máscaras, tipografía, dimensiones y número de página. Excluye la
-    /// imagen de origen para que un cambio de imagen invalide los derivados
-    /// locales de la página pero no los lotes remotos mientras `remote_images`
-    /// esté desactivado (§5.1). Las dimensiones sí entran porque cambian las
-    /// medidas de la etiqueta.
-    fn budget_fit_key(&self, page: &PageContent, region: &TextRegion) -> Fingerprint {
-        let mut h = hasher(StageKind::Budget);
-        hash_stage_config(&mut h, self.config, StageKind::Budget);
-        h.text("budget-fit");
-        h.text(&page.page.id().to_string());
-        h.u64(u64::from(page.page.number().get()));
-        h.text(&region.id().to_string());
-        hash_page_dims(&mut h, &page.page);
-        hash_region_kind_field(&mut h, region);
-        hash_region_background_field(&mut h, region);
-        hash_region_geometry_field(&mut h, region);
-        hash_region_mask_field(&mut h, region.text_mask());
-        hash_region_mask_field(&mut h, region.bubble_mask());
-        hash_style_linguistic(&mut h, &self.style);
-        hash_style_typographic(&mut h, &self.style);
-        hash_typography_config(&mut h, self.config.typography());
-        h.finish()
-    }
-
-    fn translate_key(&self, pages: &[PageIdOf]) -> Fingerprint {
-        let mut h = hasher(StageKind::Translate);
-        hash_stage_config(&mut h, self.config, StageKind::Translate);
-        hash_remote_target(&mut h, self.config);
-        h.text("translate");
-        h.text(&self.content.chapter.id.to_string());
-        h.text(self.content.chapter.source_language.tag());
-        // Prefijo del capítulo: guion ordenado, contexto de serie con
-        // glosario y personajes, guía lingüística, idioma y biblia.
-        self.hash_script(&mut h);
-        hash_style_linguistic(&mut h, &self.style);
-        h.fingerprint(self.series.fingerprint());
-        h.fingerprint(self.bible_key);
-        // Parte variable: páginas del lote y regiones elegibles.
-        h.text("batch");
-        let mut batch_pages: Vec<&PageContent> = pages
+    fn hash_translate(&self, h: &mut FingerprintHasher, pages: &[PageId]) -> Option<()> {
+        self.hash_remote_prefix(h);
+        h.text("bible");
+        self.hash_dependency(h, &self.bible_key());
+        let mut batch = pages
             .iter()
-            .filter_map(|page_id| self.page(*page_id))
-            .collect();
-        batch_pages.sort_by_key(|page| (page.page.number().get(), page.page.id()));
-        for page in &batch_pages {
+            .map(|id| self.page_index.get(id).copied())
+            .collect::<Option<Vec<&PageContent>>>()?;
+        batch.sort_by_key(|page| (page.page.number(), page.page.id()));
+        self.hash_remote_images(h, &batch);
+        for page in batch {
             h.text("batch-page");
             h.text(&page.page.id().to_string());
-        }
-        if self.config.remote_images() {
-            for page in &batch_pages {
-                h.text("remote-image");
-                hash_asset_ref(&mut h, page.page.source());
-            }
-        }
-        for page in batch_pages {
-            let mut regions: Vec<&TextRegion> = page.regions.iter().collect();
-            regions.sort_by_key(|region| (region.reading_order(), region.id()));
-            for region in regions {
-                if region.kind().value() == &RegionKind::Ignore {
-                    continue;
-                }
+            // El texto, el orden y la viñeta ya están en el guion.
+            for region in script_regions(page) {
                 h.text("batch-region");
                 h.text(&region.id().to_string());
-                h.u64(u64::from(region.reading_order()));
-                hash_panel_id_field(&mut h, region);
-                hash_region_kind_field(&mut h, region);
-                hash_region_background_field(&mut h, region);
-                // La parte variable usa la clasificación efectiva: incluye
-                // tipo/fondo efectivos y la versión/ajustes de la etapa.
-                h.text("effective-classification");
-                h.fingerprint(self.effective_classification_key(region));
-                hash_optional(&mut h, region.source_text(), hash_text_value);
-                h.text("max-chars");
-                h.fingerprint(self.budget_fit_key(page, region));
+                self.hash_effective_kind(h, region);
+                self.hash_max_chars(h, region);
             }
         }
-        h.finish()
+        Some(())
     }
 
-    fn resolve_notes_key(&self) -> Fingerprint {
-        let mut h = hasher(StageKind::ResolveNotes);
-        hash_stage_config(&mut h, self.config, StageKind::ResolveNotes);
-        h.text("resolve-notes");
-        h.text(&self.content.chapter.id.to_string());
+    /// Lee el guion traducido y las propuestas de notas. El anclaje y la
+    /// inclusión automáticos son su propia salida. El destino solo cambia la
+    /// presentación.
+    fn hash_resolve_notes(&self, h: &mut FingerprintHasher) {
+        for key in self.units(StageKind::Translate) {
+            h.text("batch");
+            self.hash_dependency(h, &key);
+        }
         for page in &self.pages {
-            let mut regions: Vec<&TextRegion> = page.regions.iter().collect();
-            regions.sort_by_key(|region| (region.reading_order(), region.id()));
-            for region in regions {
+            for region in script_regions(page) {
                 h.text("region");
                 h.text(&region.id().to_string());
                 h.u64(u64::from(page.page.number().get()));
                 h.u64(u64::from(region.reading_order()));
-                hash_panel_id_field(&mut h, region);
-                hash_region_kind_field(&mut h, region);
-                hash_region_background_field(&mut h, region);
-                hash_optional(&mut h, region.translation(), hash_text_value);
+                // El fondo tratado como nota se ancla a la región.
+                if *region.kind().value() == RegionKind::BackgroundText {
+                    hash_value(h, region.background(), |h, background| {
+                        h.text(background.wire_name());
+                    });
+                }
+                hash_value(h, region.translation(), hash_text_value);
             }
         }
         let mut notes: Vec<&CulturalNote> = self.content.notes.iter().collect();
         notes.sort_by_key(|note| note.id());
         for note in notes {
             h.text("note");
-            hash_note_content(&mut h, note);
-        }
-        h.u64(u64::from(self.style.notes.max_chars.get()));
-        h.text(note_destination_tag(self.style.notes.destination));
-        h.finish()
-    }
-
-    fn sfx_anchor_key(&self, page: &PageContent) -> Fingerprint {
-        let mut h = hasher(StageKind::SfxAnchor);
-        hash_stage_config(&mut h, self.config, StageKind::SfxAnchor);
-        h.text("sfx-anchor");
-        h.text(&page.page.id().to_string());
-        hash_page_source(&mut h, &page.page);
-        hash_page_dims(&mut h, &page.page);
-        hash_style_linguistic(&mut h, &self.style);
-        hash_style_typographic(&mut h, &self.style);
-        hash_typography_config(&mut h, self.config.typography());
-        let mut panels: Vec<&Panel> = page.panels.iter().collect();
-        panels.sort_by_key(|panel| panel.id());
-        for panel in panels {
-            h.text("panel");
-            h.text(&panel.id().to_string());
-            hash_tracked(&mut h, panel.geometry(), |h, geometry| {
-                hash_geometry(h, geometry);
+            h.text(&note.id().to_string());
+            h.text(&note.origin_region_id().to_string());
+            for field in [note.term(), note.explanation()] {
+                hash_bool(h, field.is_protected());
+                hash_text_value(h, field.value());
+            }
+            hash_human_tracked(h, note.anchor(), hash_note_anchor);
+            hash_human_tracked(h, note.disposition(), |h, disposition| {
+                h.text(note_disposition_tag(*disposition));
             });
         }
-        let mut regions: Vec<&TextRegion> = page.regions.iter().collect();
-        regions.sort_by_key(|region| region.id());
-        for region in regions {
+    }
+
+    fn hash_sfx_anchor(&self, h: &mut FingerprintHasher, page: &PageContent) {
+        hash_page_image(h, page);
+        self.hash_scene_style(h);
+        for region in by_id(page) {
             h.text("region");
             h.text(&region.id().to_string());
             h.u64(u64::from(region.reading_order()));
-            hash_region_geometry_field(&mut h, region);
-            hash_region_kind_field(&mut h, region);
-            hash_region_background_field(&mut h, region);
-            hash_region_mask_field(&mut h, region.bubble_mask());
-            hash_region_mask_field(&mut h, region.text_mask());
-            h.text("effective-classification");
-            h.fingerprint(self.effective_classification_key(region));
-            hash_optional(&mut h, region.translation(), hash_text_value);
+            hash_geometry(h, region.geometry().value());
+            hash_value(h, region.bubble_mask(), hash_mask_ref);
+            let panel = region
+                .panel_id()
+                .value()
+                .and_then(|id| page.panels.iter().find(|panel| panel.id() == *id));
+            match panel {
+                Some(panel) => {
+                    h.text("panel");
+                    hash_geometry(h, panel.geometry().value());
+                }
+                None => {
+                    h.text("no-panel");
+                }
+            }
+            self.hash_effective_kind(h, region);
+            // Solo miden las etiquetas: el texto de un globo no cambia los
+            // obstáculos de la página.
+            if self.may_be_label(region) {
+                h.text("label");
+                hash_value(h, region.background(), |h, background| {
+                    h.text(background.wire_name());
+                });
+                hash_value(h, region.translation(), hash_text_value);
+            }
+            // Las anclas manuales se reservan primero (§6.4). Las automáticas
+            // son la salida de esta etapa.
+            hash_human(h, region.sfx_anchor(), |h, anchor| hash_point(h, *anchor));
         }
-        h.finish()
     }
 
-    fn typeset_key(&self, page: &PageContent) -> Fingerprint {
-        let mut h = hasher(StageKind::Typeset);
-        hash_stage_config(&mut h, self.config, StageKind::Typeset);
-        h.text("typeset");
-        h.text(&page.page.id().to_string());
+    fn hash_typeset(&self, h: &mut FingerprintHasher, page: &PageContent) {
         h.u64(u64::from(page.page.number().get()));
-        hash_page_source(&mut h, &page.page);
-        hash_page_dims(&mut h, &page.page);
-        hash_optional(&mut h, page.page.note_band(), |h, position| {
+        hash_page_dims(h, &page.page);
+        hash_value(h, page.page.note_band(), |h, position| {
             h.text(note_band_tag(*position));
         });
-        if let Some(clean) = self.clean_keys.get(&page.page.id()) {
-            h.text("clean-art");
-            h.fingerprint(*clean);
+        h.text("clean-art");
+        let clean = UnitKey::new(StageKind::Clean, UnitScope::Page(page.page.id()));
+        self.hash_dependency(h, &clean);
+        if self.current(&clean).is_none() {
+            // Sin arte limpio, la base de la escena es el original (§6.6).
+            hash_page_source(h, &page.page);
         }
-        hash_style_linguistic(&mut h, &self.style);
-        hash_style_typographic(&mut h, &self.style);
-        hash_typography_config(&mut h, self.config.typography());
-        for region_id in page.page.region_sequence() {
-            h.text("region-sequence");
-            h.text(&region_id.to_string());
-        }
-        for panel_id in page.page.panel_sequence() {
-            h.text("panel-sequence");
-            h.text(&panel_id.to_string());
-        }
-        let mut panels: Vec<&Panel> = page.panels.iter().collect();
-        panels.sort_by_key(|panel| panel.id());
-        for panel in panels {
-            h.text("panel");
-            h.text(&panel.id().to_string());
-            hash_tracked(&mut h, panel.geometry(), |h, geometry| {
-                hash_geometry(h, geometry);
-            });
-        }
-        let mut regions: Vec<&TextRegion> = page.regions.iter().collect();
-        regions.sort_by_key(|region| region.id());
-        let mut page_region_ids = BTreeSet::new();
-        for region in &regions {
-            page_region_ids.insert(region.id());
+        self.hash_scene_style(h);
+        for region in by_id(page) {
+            if *region.kind().value() == RegionKind::Ignore {
+                continue;
+            }
             h.text("region");
             h.text(&region.id().to_string());
-            h.u64(u64::from(region.reading_order()));
-            hash_region_geometry_field(&mut h, region);
-            hash_region_kind_field(&mut h, region);
-            hash_region_background_field(&mut h, region);
-            hash_region_mask_field(&mut h, region.text_mask());
-            hash_region_mask_field(&mut h, region.bubble_mask());
-            hash_panel_id_field(&mut h, region);
-            hash_optional(&mut h, region.translation(), hash_text_value);
-            hash_optional(&mut h, region.sfx_anchor(), |h, anchor| {
-                hash_point(h, *anchor);
+            hash_geometry(h, region.geometry().value());
+            hash_value(h, region.bubble_mask(), hash_mask_ref);
+            self.hash_effective_kind(h, region);
+            hash_value(h, region.background(), |h, background| {
+                h.text(background.wire_name());
             });
+            hash_value(h, region.translation(), hash_text_value);
+            hash_value(h, region.sfx_anchor(), |h, anchor| hash_point(h, *anchor));
         }
-        let mut notes: Vec<&CulturalNote> = self
-            .content
-            .notes
-            .iter()
-            .filter(|note| {
-                page_region_ids.contains(&note.origin_region_id())
-                    || page_region_ids.contains(&note.anchor().value().region_id())
-            })
-            .collect();
-        notes.sort_by_key(|note| note.id());
-        for note in notes {
+        h.text("resolve-notes");
+        self.hash_dependency(h, &self.resolve_notes_key());
+        for placed in self.placed_notes() {
+            if placed.page.page.id() != page.page.id() {
+                continue;
+            }
             h.text("note");
-            hash_note_content(&mut h, note);
+            h.text(&placed.note.id().to_string());
+            hash_note_anchor(h, placed.note.anchor().value());
+            h.text(note_destination_tag(placed.destination));
+            h.text(note_destination_tag(self.style.notes.destination));
+            match placed.destination {
+                NoteDestination::Page => {
+                    if matches!(placed.note.anchor().value(), NoteAnchor::Background { .. }) {
+                        // Sin llamada, la banda identifica su origen por página
+                        // y región (§2.5).
+                        h.u64(u64::from(placed.region.reading_order()));
+                    }
+                    hash_text_value(h, placed.note.explanation().value());
+                }
+                // En la página solo aparece la llamada, con el número que le
+                // toca en todo el capítulo.
+                NoteDestination::ChapterEnd => {
+                    h.u64(placed.chapter_number.unwrap_or(0));
+                }
+            }
         }
-        h.finish()
     }
 
-    /// Composición de la sección de notas al final del capítulo (D5). Solo
-    /// se planifica cuando la guía efectiva usa `NoteDestination::ChapterEnd`.
-    fn typeset_chapter_key(&self) -> Fingerprint {
-        let mut h = hasher(StageKind::Typeset);
-        hash_stage_config(&mut h, self.config, StageKind::Typeset);
-        h.text("typeset-chapter");
-        h.text(&self.content.chapter.id.to_string());
-        hash_style_linguistic(&mut h, &self.style);
-        hash_style_typographic(&mut h, &self.style);
-        hash_typography_config(&mut h, self.config.typography());
+    /// Sección de notas al final del capítulo (D5).
+    fn hash_typeset_chapter(&self, h: &mut FingerprintHasher) {
+        self.hash_scene_style(h);
+        // Dimensiones de referencia de las páginas de notas.
         for page in &self.pages {
-            h.text("page");
-            h.text(&page.page.id().to_string());
-            h.fingerprint(self.typeset_key(page));
+            hash_page_dims(h, &page.page);
         }
-        let mut notes: Vec<&CulturalNote> = self.content.notes.iter().collect();
-        notes.sort_by_key(|note| note.id());
-        for note in notes {
+        h.text("resolve-notes");
+        self.hash_dependency(h, &self.resolve_notes_key());
+        h.text(note_destination_tag(self.style.notes.destination));
+        for placed in self.placed_notes() {
+            if placed.destination != NoteDestination::ChapterEnd {
+                continue;
+            }
             h.text("note");
-            hash_note_content(&mut h, note);
+            h.text(&placed.note.id().to_string());
+            h.u64(placed.chapter_number.unwrap_or(0));
+            if placed.chapter_number.is_none() {
+                // Sin llamada, la nota identifica su origen por página y
+                // región (§2.5).
+                h.u64(u64::from(placed.page.page.number().get()));
+                h.u64(u64::from(placed.region.reading_order()));
+            }
+            hash_text_value(h, placed.note.explanation().value());
         }
-        h.finish()
     }
 
-    fn export_key(&self) -> Fingerprint {
-        let mut h = hasher(StageKind::Export);
-        hash_stage_config(&mut h, self.config, StageKind::Export);
-        h.text("export");
-        h.text(&self.content.chapter.id.to_string());
+    fn hash_export(&self, h: &mut FingerprintHasher) {
         h.text(self.content.chapter.source_language.tag());
-        hash_style_linguistic(&mut h, &self.style);
-        hash_style_typographic(&mut h, &self.style);
-        hash_typography_config(&mut h, self.config.typography());
+        h.fingerprint(self.linguistic());
+        // El título puede llevar el nombre de la serie (§6.6).
         h.fingerprint(self.series.fingerprint());
+        hash_typography_config(h, self.config.typography());
         for page in &self.pages {
             h.text("page");
             h.text(&page.page.id().to_string());
             h.u64(u64::from(page.page.number().get()));
-            hash_page_source(&mut h, &page.page);
-            hash_page_dims(&mut h, &page.page);
+            hash_page_image(h, page);
             for region_id in page.page.region_sequence() {
                 h.text("region-sequence");
                 h.text(&region_id.to_string());
@@ -1060,7 +1064,7 @@ impl<'a> PlanContext<'a> {
                 h.text("panel-sequence");
                 h.text(&panel_id.to_string());
             }
-            hash_optional(&mut h, page.page.note_band(), |h, position| {
+            hash_optional(h, page.page.note_band(), |h, position| {
                 h.text(note_band_tag(*position));
             });
             h.optional_fingerprint(page.page.no_lettering());
@@ -1070,202 +1074,94 @@ impl<'a> PlanContext<'a> {
                 h.text("panel");
                 h.text(&panel.id().to_string());
                 h.u64(u64::from(panel.reading_order()));
-                hash_tracked(&mut h, panel.geometry(), |h, geometry| {
-                    hash_geometry(h, geometry);
-                });
+                hash_tracked(h, panel.geometry(), hash_geometry);
             }
-            let mut regions: Vec<&TextRegion> = page.regions.iter().collect();
-            regions.sort_by_key(|region| region.id());
-            for region in regions {
+            for region in by_id(page) {
                 h.text("region");
-                hash_region_full(&mut h, region);
+                hash_region_full(h, region);
             }
             for patch in &self.content.patches {
                 if patch.page_id == page.page.id() {
                     h.text("patch");
-                    hash_patch(&mut h, patch);
+                    hash_patch(h, patch);
                 }
             }
-            let typeset = self.typeset_key(page);
-            h.text("typeset-scene");
-            h.fingerprint(typeset);
-        }
-        if self.style.notes.destination == NoteDestination::ChapterEnd {
-            h.text("typeset-chapter-scene");
-            h.fingerprint(self.typeset_chapter_key());
         }
         let mut notes: Vec<&CulturalNote> = self.content.notes.iter().collect();
         notes.sort_by_key(|note| note.id());
         for note in notes {
             h.text("note");
-            hash_note_full(&mut h, note);
+            hash_note_full(h, note);
         }
-        h.finish()
-    }
-
-    fn plan(&self) -> Vec<PlannedUnit> {
-        let mut units = Vec::new();
-        let mut push = |stage: StageKind, scope: UnitScope, input_key: Fingerprint| {
-            units.push(PlannedUnit {
-                key: UnitKey::new(stage, scope),
-                input_key,
-            });
-        };
-
-        // detect: página (detección de cajas) y región (máscara de texto).
-        for page in &self.pages {
-            push(
-                StageKind::Detect,
-                UnitScope::Page(page.page.id()),
-                self.detect_page_key(page),
-            );
-            for region in &page.regions {
-                push(
-                    StageKind::Detect,
-                    UnitScope::Region(region.id()),
-                    self.detect_region_key(page, region),
-                );
-            }
+        for key in self.units(StageKind::Typeset) {
+            h.text("scene");
+            self.hash_dependency(h, &key);
         }
-        // bubble_seg: región.
-        for page in &self.pages {
-            for region in &page.regions {
-                push(
-                    StageKind::BubbleSeg,
-                    UnitScope::Region(region.id()),
-                    self.bubble_seg_key(page, region),
-                );
-            }
-        }
-        // panels_order: página.
-        for page in &self.pages {
-            push(
-                StageKind::PanelsOrder,
-                UnitScope::Page(page.page.id()),
-                self.panels_order_key(page),
-            );
-        }
-        // classify: región.
-        for page in &self.pages {
-            for region in &page.regions {
-                push(
-                    StageKind::Classify,
-                    UnitScope::Region(region.id()),
-                    self.classify_key(page, region),
-                );
-            }
-        }
-        // ocr: región.
-        for page in &self.pages {
-            for region in &page.regions {
-                push(
-                    StageKind::Ocr,
-                    UnitScope::Region(region.id()),
-                    self.ocr_key(page, region),
-                );
-            }
-        }
-        // bible: capítulo.
-        push(
-            StageKind::Bible,
-            UnitScope::Chapter(self.content.chapter.id),
-            self.bible_key,
-        );
-        // effective_classification: región.
-        for page in &self.pages {
-            for region in &page.regions {
-                push(
-                    StageKind::EffectiveClassification,
-                    UnitScope::Region(region.id()),
-                    self.effective_classification_key(region),
-                );
-            }
-        }
-        // clean: página.
-        for page in &self.pages {
-            push(
-                StageKind::Clean,
-                UnitScope::Page(page.page.id()),
-                self.clean_key(page),
-            );
-        }
-        // budget: región.
-        for page in &self.pages {
-            for region in &page.regions {
-                if let Some(key) = self.budget_keys.get(&region.id()) {
-                    push(StageKind::Budget, UnitScope::Region(region.id()), *key);
-                }
-            }
-        }
-        // translate: lote de páginas con regiones elegibles.
-        for page in &self.pages {
-            let has_eligible = page
-                .regions
-                .iter()
-                .any(|region| region.kind().value() != &RegionKind::Ignore);
-            if has_eligible {
-                let batch = vec![page.page.id()];
-                let key = self.translate_key(&batch);
-                push(StageKind::Translate, UnitScope::Batch(batch), key);
-            }
-        }
-        // resolve_notes: capítulo.
-        push(
-            StageKind::ResolveNotes,
-            UnitScope::Chapter(self.content.chapter.id),
-            self.resolve_notes_key(),
-        );
-        // sfx_anchor: página.
-        for page in &self.pages {
-            push(
-                StageKind::SfxAnchor,
-                UnitScope::Page(page.page.id()),
-                self.sfx_anchor_key(page),
-            );
-        }
-        // typeset: página y, si la guía agrupa notas al final, capítulo.
-        for page in &self.pages {
-            push(
-                StageKind::Typeset,
-                UnitScope::Page(page.page.id()),
-                self.typeset_key(page),
-            );
-        }
-        if self.style.notes.destination == NoteDestination::ChapterEnd {
-            push(
-                StageKind::Typeset,
-                UnitScope::Chapter(self.content.chapter.id),
-                self.typeset_chapter_key(),
-            );
-        }
-        // export: capítulo.
-        push(
-            StageKind::Export,
-            UnitScope::Chapter(self.content.chapter.id),
-            self.export_key(),
-        );
-
-        drop(push);
-        units.sort_by(|a, b| (a.key.stage, &a.key.scope).cmp(&(b.key.stage, &b.key.scope)));
-        units
     }
 }
 
-/// Calcula todas las unidades modelables del capítulo con su huella
-/// canónica. Orden determinista por etapa (orden de §5) y alcance.
+/// Imagen de origen y sistema de coordenadas de una página.
+fn hash_page_image(h: &mut FingerprintHasher, page: &PageContent) {
+    hash_page_source(h, &page.page);
+    hash_page_dims(h, &page.page);
+}
+
+/// Máscara y su aptitud, que también cambia si el editor confirma una
+/// provisional.
+fn hash_mask(h: &mut FingerprintHasher, mask: &OptionalField<MaskRef>) {
+    hash_value(h, mask, hash_mask_ref);
+    hash_bool(h, allows_cleaning(mask));
+}
+
+fn allows_cleaning(mask: &OptionalField<MaskRef>) -> bool {
+    mask.tracked().is_some_and(Tracked::allows_cleaning)
+}
+
+fn effective_key(region: RegionId) -> UnitKey {
+    UnitKey::new(
+        StageKind::EffectiveClassification,
+        UnitScope::Region(region),
+    )
+}
+
+fn budget_key(region: RegionId) -> UnitKey {
+    UnitKey::new(StageKind::Budget, UnitScope::Region(region))
+}
+
+/// Regiones de una página en orden de lectura.
+fn ordered(page: &PageContent) -> Vec<&TextRegion> {
+    let mut regions: Vec<&TextRegion> = page.regions.iter().collect();
+    regions.sort_by_key(|region| (region.reading_order(), region.id()));
+    regions
+}
+
+/// Regiones de una página en un orden que no depende de la lectura.
+fn by_id(page: &PageContent) -> Vec<&TextRegion> {
+    let mut regions: Vec<&TextRegion> = page.regions.iter().collect();
+    regions.sort_by_key(|region| region.id());
+    regions
+}
+
+/// Regiones del guion: todas salvo las que descartó el editor.
+fn script_regions(page: &PageContent) -> impl Iterator<Item = &TextRegion> {
+    ordered(page)
+        .into_iter()
+        .filter(|region| *region.kind().value() != RegionKind::Ignore)
+}
+
+/// Calcula todas las unidades modelables del capítulo con su huella canónica
+/// y su estado frente a lo persistido. Orden determinista por etapa (orden de
+/// §5) y alcance.
 pub fn compute_plan(
     content: &ChapterContent,
     series: &SeriesSnapshot,
     config: &PipelineConfig,
-) -> Vec<PlannedUnit> {
-    PlanContext::new(content, series, config).plan()
-}
-
-/// Huella de la unidad `bible`, útil para comprobar el prefijo del capítulo.
-pub fn bible_input_key(
-    content: &ChapterContent,
-    series: &SeriesSnapshot,
-    config: &PipelineConfig,
-) -> Fingerprint {
-    PlanContext::new(content, series, config).bible_key
+    states: &UnitStates,
+) -> Vec<UnitPlan> {
+    let planner = Planner::new(content, series, config, states);
+    STAGE_ORDER
+        .into_iter()
+        .flat_map(|stage| planner.units(stage))
+        .filter_map(|key| planner.plan(&key))
+        .collect()
 }

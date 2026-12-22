@@ -5,7 +5,7 @@
 | S1.1 | Verificada en Windows | `musubi-domain` con tipos, protección de ediciones humanas por tipos y contratos de etapa. 99 pruebas del dominio |
 | S1.2 | Verificada en Windows | `musubi-store` con migraciones de `project.sqlite` y `series.sqlite`, historial, recursos inmutables por huella y recuperación. 76 pruebas del almacén |
 | S1.3 | Verificada en Windows | Reconciliación con fusiones, divisiones, conflictos y orden persistido, revisión por página y capítulo. 282 pruebas (1 ignorada) |
-| S1.4 | Verificada en Windows | Orquestación con caché por huella, reanudación, cancelación y contrato de escritura del pipeline. 337 pruebas (1 ignorada); 34 de integración del pipeline |
+| S1.4 | Verificada en Windows | Orquestación con caché por huella, reanudación, cancelación y contrato de escritura del pipeline. Corregida el 2026-12-22: 433 pruebas (4 ignoradas) |
 | S1.5 | Pendiente | Comandos editoriales e historial |
 | S1.6 | Pendiente | Creación, reanudación e inspección en CLI |
 
@@ -187,6 +187,8 @@ La salida final, con los códigos de salida, está en `target/s1-3/comprobacione
 
 ## S1.4 Orquestación, caché y reanudación
 
+> **Entrega corregida el 2026-12-22.** Una revisión independiente posterior a la integración del PR #7 encontró incumplimientos de §5, §5.1 y §6.5. Lo que sigue describe la primera entrega; donde difiera, vale [Correcciones de S1.4](#correcciones-de-s14).
+
 Verificación del 2026-12-18 en Windows x64 con Rust 1.100.0 (`x86_64-pc-windows-msvc`). El SHA-256 del lockfile probado es `B838B9E19F632554C13E2FCB4FFBD76B94F9431EF768C5C792E80EDB1B2DF4E6`. Implementó `pipeline-cli` en `crates/musubi-pipeline/` (`cancel`, `config`, `fingerprint`, `orchestrator`, `progress`, `stages`, `unit` y la suite de integración `tests/s1_4.rs`); `domain-store` añadió en `musubi-domain`/`musubi-store` los helpers `preserves_human_decisions`/`is_pure_proposal`, la precondición `Precondition::Pipeline` con alcances declarados y las pruebas `pipeline_writes.rs`; el coordinador ajustó el workspace (`musubi-store` y `tokio` con features mínimas), reparó errores de compilación y formato, movió las pruebas a integración y ejecutó las comprobaciones y las revisiones.
 
 | Comprobación | Resultado |
@@ -204,7 +206,7 @@ La salida final, con los códigos de salida, está en `target/s1-4/comprobacione
 **Criterio de cierre.**
 - Una interrupción controlada después de confirmar una unidad permite reabrir el proyecto y reutilizarla sin volver a ejecutarla; las unidades pendientes siguen el plan recalculado.
 - La cancelación detiene la admisión de trabajo nuevo, descarta los resultados en vuelo y conserva las unidades ya confirmadas; una edición humana posterior al inicio de una etapa (en la misma página, en otra página del prefijo, en la guía del capítulo, en `source_language` o en el alcance de un lote) impide confirmar el resultado atrasado con `ScopeConflict`/`Discarded` y conserva la edición.
-- La tabla de invalidación con dos páginas y prefijo de capítulo comprueba por separado caja, máscara de globo, máscara de texto, orden, tipografía, fuente, texto, parche, dimensiones, versión/ajustes de etapa, clasificación efectiva, `Tracked`, imágenes remotas condicionales y notas al final del capítulo, con conjuntos exactos de unidades afectadas y sin llamadas remotas por una edición.
+- La tabla de invalidación con dos páginas y prefijo de capítulo comprueba por separado caja, máscara de globo, máscara de texto, orden, tipografía, fuente, texto, parche, dimensiones, versión/ajustes de etapa, clasificación efectiva, `Tracked`, imágenes remotas condicionales y notas al final del capítulo. Solo una parte usaba conjuntos exactos y no cubría todas las filas de §5.1; lo completan las correcciones.
 - La protección de decisiones humanas se comprueba en la confirmación real del pipeline: `Precondition::Pipeline` rechaza cambios humanos, aprobaciones, sustituciones/borrados, `put_*` existentes, `remove_*`, `archive_*`, `restore_*`, `apply_*_plan` y creaciones no puras, y rechaza escrituras fuera de los alcances declarados. Las pruebas tabulares cubren los campos de región, nota, página, viñeta y parche.
 - El intento remoto incierto se persiste antes del envío, sobrevive a la reapertura sin reintento automático y solo se relanza con `relaunch(key)` o `relaunch_uncertain()`. Sin consentimiento o con `local_only` no se despacha; `local_only` combinado con autorización se rechaza.
 - La concurrencia respeta `pages_in_flight` y `cpu_tasks` (incluidas las páginas de unidades de capítulo y lotes), serializa las unidades que comparten alcance, captura pánicos de `StageDriver::execute` sin bloquear el gestor y la entrada asíncrona no bloquea el runtime.
@@ -214,15 +216,15 @@ La salida final, con los códigos de salida, está en `target/s1-4/comprobacione
 - **Plan y huellas (§5.1).** `compute_plan`/`plan_project` modelan las 14 etapas de S1.4 (sin `Ingest`, que es S2.1). Las huellas usan `FingerprintHasher` con etiquetas de contexto e incluyen decisiones humanas, configuración/versiones por etapa, `Tracked` con confianza y procedencia, y las dependencias efectivas: `bible` y `effective_classification`; `clean` depende de la clasificación efectiva; `budget` incluye origen, dimensiones, número de página, máscaras y configuración; la parte variable de `translate` incluye `effective_classification_key` y `budget_fit_key` (dimensiones, número de página, geometría, tipo, máscaras, guía y tipografía, sin imagen de origen); `sfx_anchor` y `typeset` incluyen la clasificación efectiva; `remote_images` es `false` por defecto (D2) y solo añade huellas de imagen cuando se activa; las notas con `NoteDestination::ChapterEnd` añaden la unidad `Typeset` de capítulo.
 - **Confirmación y vigencia (§4.4, §5, §6.2).** `Precondition::Pipeline` verifica las revisiones de partida declaradas y aplica el modo de escritura del pipeline; `ChapterWriter` separa los alcances declarados (`guarded`) del modo pipeline (`pipeline`). `CheckedByCaller` no comprueba alcances y queda reservado a estados de unidad, invalidación e intentos inciertos. La instantánea coherente (`ChapterContent`, serie, conflictos y `Revisions`) se captura antes del plan/despacho, se refresca tras cada confirmación y la precondición usa las revisiones de esa instantánea. `unit_revision_scopes` deriva de las dependencias efectivas de la huella: `Bible`, `Translate`, `EffectiveClassification`, `Clean`, `ResolveNotes`, `Export`, `Typeset`, `Budget` y `SfxAnchor` → todas las páginas + `Chapter`; `Ocr` → su página + `Chapter`; las etapas puramente locales, solo su página.
 - **Concurrencia y cancelación (§3.2, §5).** El planificador no despacha a la vez unidades que comparten alcance, cuenta páginas reales incluidas las de capítulo y lotes, y documenta que una unidad que por sí sola supera el límite se ejecuta sola. Los trabajadores capturan pánicos de `execute` como `StageError::Panicked`; los pánicos de `produced_assets`/`apply` no se capturan (documentado en `stages.rs`). `CancellationToken` detiene la admisión y descarta resultados tardíos; el progreso distingue `Cancelled` de `Discarded` y las trazas solo llevan IDs de capítulo/etapa/alcance.
-- **Remotas, `Export` y errores (§6.5, §6.6).** `PipelineConfig` incluye `remote_target` y `remote_images`; el consentimiento valida capítulo, destino y modalidad de texto/imágenes antes de despachar y antes de persistir `Uncertain`. `local_only` y la autorización no se combinan; las etapas locales nunca reciben autorización. `StageKind::Export` se planifica y conserva su huella, pero su driver no se despacha (`UnitOutcome::DeferredExport`) hasta disponer de la validación de instantánea aprobada de S1.5/S6.6. `PipelineError`, `StageVersion`, `StageSettings` y `PipelineConfig` no exponen rutas, causas crudas de E/S, destinos ni valores sensibles; `StageKind::is_remote()` es la única fuente de verdad remota.
+- **Remotas, `Export` y errores (§6.5, §6.6).** `PipelineConfig` incluye `remote_target` y `remote_images`; el consentimiento valida capítulo, destino y modalidad de texto/imágenes antes de despachar y antes de persistir `Uncertain`. `local_only` y la autorización no se combinan; las etapas locales nunca reciben autorización. `StageKind::Export` se planifica y conserva su huella, pero su driver no se despacha (`UnitOutcome::DeferredExport`) hasta disponer de la validación de instantánea aprobada de S1.5/S6.5. `PipelineError`, `StageVersion`, `StageSettings` y `PipelineConfig` no exponen rutas, causas crudas de E/S, destinos ni valores sensibles; `StageKind::is_remote()` es la única fuente de verdad remota.
 - **Dominio y almacén.** `preserves_human_decisions`/`is_pure_proposal` en las entidades y `Precondition::Pipeline` en el almacén permiten que una confirmación automática solo proponga o retire propuestas en campos automáticos, conserve humanas/descartes/aprobaciones y limites las escrituras a los alcances comprobados.
 
 **Decisiones y supuestos (coordinador, 2026-12-18).**
-- **Invalidación conservadora.** `Translate` depende de `budget_fit_key` y de `effective_classification_key`, de modo que geometría, máscara, tipografía o un cambio de versión/ajustes de clasificación efectiva pueden marcarlo obsoleto aunque el `max_chars` final no cambie. Se acepta como cota segura mientras no se persista la salida `max_chars`; S5.3/S5.4 decidirán si se propaga por huella de salida.
+- **Invalidación conservadora (sustituida el 2026-12-22).** `Translate` depende de `budget_fit_key` y de `effective_classification_key`, de modo que geometría, máscara, tipografía o un cambio de versión/ajustes de clasificación efectiva pueden marcarlo obsoleto aunque el `max_chars` final no cambie. Se acepta como cota segura mientras no se persista la salida `max_chars`; S5.3/S5.4 decidirán si se propaga por huella de salida.
 - **Alcances de solo lectura y serialización.** Los alcances incluyen dependencias de lectura (por eso las etapas con capítulo/todas las páginas se serializan entre sí). Es correcto para la vigencia y los límites; separar alcances de lectura y escritura queda como optimización para S2/S6.
-- **Retirada de aprobaciones.** Queda diferida a S1.5/S6.4 (contrato de aprobación y revisión de región/nota) y a la compuerta final de S6.6; S1.4 no calcula todavía esa revisión.
-- **`Ingest` y `Export`.** `Ingest` no se planifica hasta S2.1. `Export` no se despacha como etapa genérica; se implementará con la validación de aprobaciones y páginas sin rotulación en S1.5/S6.6.
-- **Remotas e incertidumbre.** Una ejecución con autorización válida se considera petición explícita para ejecutar unidades remotas `Stale`; sin autorización o con `local_only` se difieren. `Uncertain` se persiste antes de despachar la unidad remota y se mantiene aunque cambien las entradas, para evitar dobles cargos; es una postura conservadora (una cancelación antes de `execute` también puede dejar `Uncertain`). La distinción fina `Unavailable`/`Uncertain` y la garantía de imágenes sin permiso se cerrarán en S5.4.
+- **Retirada de aprobaciones.** Queda diferida a S1.5/S6.4 (contrato de aprobación y revisión de región/nota) y a la compuerta final de S6.5; S1.4 no calcula todavía esa revisión.
+- **`Ingest` y `Export`.** `Ingest` no se planifica hasta S2.1. `Export` no se despacha como etapa genérica; se implementará con la validación de aprobaciones y páginas sin rotulación en S1.5/S6.5.
+- **Remotas e incertidumbre.** La primera entrega consideraba que una autorización válida pedía también relanzar las remotas `Stale`. El usuario lo descartó el 2026-12-22 (ver correcciones). `Uncertain` se persiste antes de despachar la unidad remota y se mantiene aunque cambien las entradas, para evitar dobles cargos; es una postura conservadora (una cancelación antes de `execute` también puede dejar `Uncertain`). La distinción fina `Unavailable`/`Uncertain` y la garantía de imágenes sin permiso se cerrarán en S5.4.
 - **Proveedor local.** `ProviderTarget::Local` (D4, post-MVP) queda pendiente de definir en S5: hoy el pipeline exige autorización para despachar remotas y `check_consent` del dominio considera `Local` sin consentimiento.
 - **Pánicos.** El contrato garantiza captura en `StageDriver::execute`; un pánico en `produced_assets` o `apply` no se convierte en `StageError::Panicked`. El hook estándar de Rust puede imprimir el payload antes de capturarlo; los adaptadores no deben incluir texto editorial, rutas ni secretos en sus mensajes de pánico (hook de redacción pendiente en CLI/Desktop).
 
@@ -230,10 +232,76 @@ La salida final, con los códigos de salida, está en `target/s1-4/comprobacione
 
 **Pendiente.**
 - S1.5: deshacer/rehacer sobre `project_events`, contrato de aprobación ligado a la revisión y retirada de aprobaciones/«sin rotulación» al invalidar; S1.6 conectará la API de orquestación con `musubi run`/`inspect` y la reanudación en CLI.
-- S2.1/S2.2: planificar `Ingest`, integrar los adaptadores reales de visión/OCR y llamar a `reconcile_regions`/`reconcile_panels` con los conflictos de `Project::conflicts`; cubrir allí las mutaciones de reconciliación en el flujo completo.
-- S5.4: validar las respuestas remotas (§9/Apéndice A), distinguir `Unavailable` de `Uncertain`, definir `ProviderTarget::Local`, garantizar que no se adjuntan imágenes sin `remote_images` y decidir si las remotas obsoletas exigen relanzamiento explícito.
-- S6.4/S6.6: validación de la instantánea aprobada e instantánea congelada antes de exportar, y retirada de aprobaciones obsoletas antes de permitir la exportación final.
-- Deuda de S1.4: separar alcances de lectura/escritura para recuperar paralelismo, refresco incremental y registro de unidades descartadas al refrescar, captura de pánicos en `produced_assets`/`apply`, hook de pánico redactado, compuerta negativa determinista en concurrencia y claridad de `ConcurrencyLimits::default`.
+- S2.1: planificar `Ingest`. S3.1–S3.5: integrar los adaptadores reales de visión y OCR, que reconcilian con `ChapterWriter::reconcile_regions` y `reconcile_panels`.
+- S5.4: validar las respuestas remotas (§9/Apéndice A), distinguir `Unavailable` de `Uncertain`, definir `ProviderTarget::Local`, garantizar que no se adjuntan imágenes sin `remote_images`.
+- S6.4/S6.5: validación de la instantánea aprobada e instantánea congelada antes de exportar, y retirada de aprobaciones obsoletas antes de permitir la exportación final.
+- Deuda de S1.4: separar alcances de lectura/escritura para recuperar paralelismo, captura de pánicos en `produced_assets`/`apply`, hook de pánico redactado y claridad de `ConcurrencyLimits::default`.
 - Siguen pendientes de S1.2: compactación de recursos y coste de `quick_check`/comparación de esquema; CI multiplataforma antes de cerrar la Fase 1.
+
+### Correcciones de S1.4
+
+Verificación del 2026-12-22 en Windows x64 con Rust 1.100.0. El lockfile no cambia (SHA-256 `B838B9E19F632554C13E2FCB4FFBD76B94F9431EF768C5C792E80EDB1B2DF4E6`). `domain-store` amplió el almacén y `pipeline-cli` corrigió el orquestador y las huellas.
+
+**Origen.** Cuatro revisores que no participaron en la primera entrega no aprobaron S1.4. Siete fallos se reprodujeron con pruebas sobre `6d3c317`, y ocho errores introducidos a propósito no los detectaba ninguna prueba del pipeline. Aún no existe un proveedor remoto real, así que no hubo envíos ni cargos.
+
+| Fallo reproducido | Corrección |
+|-------------------|------------|
+| Tras una edición, los lotes remotos restantes se enviaban con el texto anterior | Un conflicto o un cambio de alcance obliga a releer y replanificar antes de admitir otra unidad |
+| Dos aperturas enviaban el mismo lote | Bloqueo `remote.lock` por ejecución remota y relectura de la unidad en la transacción previa al envío |
+| `translate` se enviaba aunque fallara la biblia | Las etapas remotas exigen vigentes sus dependencias; si no, la unidad queda `Blocked` |
+| Una escena compuesta sin arte limpio se reutilizaba al recuperarse `clean` | La huella de un consumidor usa el resultado de la dependencia, no su clave de entrada |
+| `panels_order` se invalidaba con su propia salida | Ninguna huella incluye la salida de su etapa ni de una posterior, salvo decisiones humanas |
+| Las regiones nuevas no recibían su unidad `detect` | Cada etapa se replanifica hasta que no queda nada ejecutable |
+| Deshacer una edición obligaba a pagar otra vez la traducción | Una unidad `Stale` cuya clave y salidas vuelven a coincidir se reutiliza |
+
+**Decisiones del usuario (2026-12-22).**
+- Autorizar el envío remoto no equivale a pedir que se relancen las unidades obsoletas: hace falta `relaunch(key)` o `relaunch_stale` ([contexto.md](../../contexto.md) §5.1). Por la misma regla de §5.1, el código exige lo mismo a una unidad remota que perdió sus recursos.
+- La geometría, las máscaras y la tipografía no invalidan `translate` si no cambia `max_chars`.
+- Un proyecto admite una sola ejecución remota a la vez (§6.5).
+- La nota de implementación que S1.4 había añadido a `contexto.md` §6.7 se retira de la especificación. Su contenido vigente está en este registro.
+
+**Diseño.**
+- **Resultado por unidad.** `UnitResult` (`None`, `MaxChars` o `Digest`) se guarda con el estado de la unidad. `project.sqlite` pasa a la versión 2 con una migración que solo añade columnas a `work_units`.
+- **Biblia obsoleta.** La clasificación efectiva distingue biblia vigente, obsoleta y ausente, y recibe el resultado obsoleto marcado como tal para poder conservar el arte protegido (§5). No escribe `region.kind`, así que no retroalimenta la pasada A.
+- **Etapas locales.** Nunca esperan a una remota: la dependencia entra como ausente y se recalcula cuando se recupera.
+- **Reconciliación.** `ChapterWriter::reconcile_regions` y `reconcile_panels` leen la página, calculan el plan y lo aplican en la misma transacción, con las protecciones de §4.4. Son la vía de `detect` y `panels_order`.
+- **Conflictos.** Si cambia una revisión pero la clave recalculada es idéntica, se reintenta la confirmación sin volver a ejecutar. Si cambió, se descarta. Un resultado remoto descartado queda `Uncertain`.
+- **Apertura simultánea.** Las primeras aperturas de una base v1 se esperan entre sí y migran una sola vez. Toda migración nueva debe fallar si se repite.
+- **Envíos.** Una unidad remota se envía como máximo una vez por ejecución, sea cual sea su estado.
+- **Errores y cancelación.** Un resultado rechazado por su contenido marca la unidad y la ejecución sigue; solo un fallo del almacén la detiene. La cancelación se comprueba también dentro de la transacción. `run_async` cancela al soltar el futuro y devuelve siempre el proyecto.
+- **Autorización.** Se consulta antes de cada envío y se puede revocar durante la ejecución. `ProviderTarget::Local` no se despacha (D4).
+
+**Pruebas.** `tests/invalidation.rs` compara el conjunto exacto de unidades por cada fila de §5.1, con dos páginas y dos regiones por página. `tests/execution.rs` cubre los siete fallos, las decisiones y una interrupción con un proceso hijo que muere dentro del orquestador. `tests/chain.rs` encadena todas las etapas y exige que una segunda ejecución no llame a ninguna.
+
+| Comprobación | Resultado |
+|--------------|-----------|
+| `cargo fmt --all -- --check` | Aprobada |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings`, también con `--all-features` | Aprobada |
+| `cargo test --locked --workspace` | Aprobada. 433 pruebas superadas y 4 ignoradas (tres procesos hijos y la medición manual) |
+| `cargo deny --locked check` | Aprobada |
+| `cargo metadata --locked --format-version 1 --no-deps` | Dependencias internas conformes a §3.1, sin cambios |
+| Errores introducidos a propósito | Se detectan los 19: los ocho que antes pasaban y 11 propuestos durante las revisiones |
+
+La salida con los códigos de salida está en `target/s1-4/comprobaciones-correcciones-r3.txt`, y la de los errores a propósito, en `target/s1-4/mutaciones-r3.txt`.
+
+**Medición.** Con 40 páginas y 400 regiones y ejecutores sin cálculo, la primera ejecución confirma 2642 unidades en 24,6 s en release (unos 9 ms por unidad); sin cambios tarda 0,26 s. Hay que descontarlo del objetivo de tiempo de procesado cuando existan etapas reales.
+
+**Revisiones.** Dos rondas de `spec-conformance`, `rust-quality`, `test-qa` y `security-privacy`.
+- **Primera ronda.** Aprobaron `rust-quality` y `security-privacy`. `spec-conformance` señaló que el guion leía una incidencia que escribe `translate`, que confirmar una máscara provisional no invalidaba `budget`, que la banda no incluía el ordinal de una nota de fondo y que un lote podía enviarse con el OCR obsoleto. `test-qa` pidió pruebas para cinco casos de §5.1.
+- **Segunda ronda.** Aprobaron las cuatro, sin hallazgos bloqueantes. Después se añadieron las pruebas recomendadas por `test-qa`, sin cambiar el comportamiento.
+
+**Pendiente.**
+- S1.5: retirar las aprobaciones afectadas al quedar obsoleta una dependencia y dejar la unidad `Pending` al reactivar propuestas.
+- S5.1 y S5.4: confirmar si, con `remote_images` activo y permiso solo de texto, se bloquea el envío (comportamiento actual) o se envía solo el texto. Antes de S5.1, `StageInput` debe dar acceso al permiso vigente y no a una copia, para que una revocación alcance los reintentos internos del adaptador.
+- Antes de S5.4, decisión del usuario: un lote exige el OCR vigente de sus páginas, pero el guion que envía puede incluir texto de otra página con el OCR obsoleto. Si ese OCR da después otro texto, la biblia y el lote quedan obsoletos.
+- S1.6: registrar todas las etapas al montar la CLI. `panels_order` y `classify` solo bloquean un envío si su ejecutor está registrado.
+- S6.2: si la composición llega a exigir máscaras aptas, `typeset` y `sfx_anchor` deben incluir la aptitud en su huella. Confirmar también que la sección final identifica las notas por página y región, como la banda.
+- S3.5: el OCR debe declarar siempre la confianza de una lectura dudosa. La huella del guion no lee la incidencia `LowOcrConfidence`, porque `translate` también la escribe.
+- S5.3: la biblia debe declarar siempre un `Digest`, y falta el formato del resultado de la clasificación efectiva, que solo puede ser `None` si confirma el tipo guardado sin duda de limpieza.
+- S5: `TranslationPrefix.style` lleva la guía completa; conviene usar `LinguisticGuide` para que el prompt no lea algo que la huella no cubre.
+- Rendimiento: `ocr` y las etapas que leen todo el capítulo se ejecutan de una en una, porque comparten alcances.
+- Linux y macOS: `remote.lock` y la migración simultánea solo se han probado en Windows; la segunda, con hilos y no con procesos. Las pruebas de enlaces simbólicos solo se compilan en Unix. Queda sin reproducir la sospecha de una carrera con un enlace colgante al crear un bloqueo en Unix.
+- Windows: sigue la deuda de S1.2 sobre enlaces duros, que también afecta a los archivos de bloqueo.
+- Almacén: si otra apertura retiene la base más de cinco segundos durante la migración, el error indica una migración fallida y no una espera agotada.
 
 La siguiente tarea planificada es [S1.5, comandos editoriales e historial](../../plan-de-trabajo.md#s15-comandos-editoriales-e-historial).

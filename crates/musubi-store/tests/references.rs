@@ -446,7 +446,11 @@ fn a_unit_cannot_record_an_unconfirmed_output() {
         input_key: Some(hash(93)),
     };
     assert_rejected(&mut fixture, FOREIGN_KEY, |writer| {
-        writer.put_unit_state(&unit, &[common::asset_ref(&published, AssetRole::CleanArt)])
+        writer.put_unit_state(
+            &unit,
+            &[common::asset_ref(&published, AssetRole::CleanArt)],
+            musubi_domain::UnitResult::None,
+        )
     });
     assert!(fixture.project.unit_states().unwrap().is_empty());
 }

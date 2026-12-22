@@ -3,6 +3,7 @@
 //! La API acepta un callback o un canal mediante [`ProgressSink`]. Los
 //! eventos solo llevan etapa, unidad, estado y contadores.
 
+use std::collections::BTreeSet;
 use std::sync::mpsc::Sender;
 
 use musubi_domain::StageKind;
@@ -27,7 +28,9 @@ pub enum UnitProgress {
     Discarded,
     /// Omisión intencional vigente.
     Skipped,
-    /// Pendiente (por ejemplo, una remota sin consentimiento).
+    /// No se despachó ([`crate::UnitOutcome::Blocked`]).
+    Blocked,
+    /// Pendiente: una remota sin consentimiento o sin relanzar.
     Pending,
     /// Etapa remota diferida por `--local-only`.
     Deferred,
@@ -35,7 +38,9 @@ pub enum UnitProgress {
     Interrupted,
 }
 
-/// Evento de progreso de una unidad.
+/// Evento de progreso de una unidad. `total` cuenta las unidades conocidas de
+/// la etapa, que puede crecer si la propia etapa crea regiones; `completed`,
+/// las que ya tienen resultado, incluida la del evento.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProgressEvent {
     pub sequence: u64,
@@ -75,36 +80,63 @@ impl ProgressSink for tokio::sync::mpsc::UnboundedSender<ProgressEvent> {
     }
 }
 
-/// Emisor interno que asigna la secuencia y omite el envío si no hay destino.
+/// Emisor interno: asigna la secuencia, lleva la cuenta de la etapa en curso y
+/// omite el envío si no hay destino.
 pub(crate) struct Emitter<'a> {
     sink: Option<&'a dyn ProgressSink>,
     sequence: u64,
+    known: BTreeSet<UnitKey>,
+    settled: BTreeSet<UnitKey>,
 }
 
 impl<'a> Emitter<'a> {
     pub(crate) fn new(sink: Option<&'a dyn ProgressSink>) -> Self {
-        Self { sink, sequence: 0 }
+        Self {
+            sink,
+            sequence: 0,
+            known: BTreeSet::new(),
+            settled: BTreeSet::new(),
+        }
     }
 
-    pub(crate) fn emit(
-        &mut self,
-        stage: StageKind,
-        unit: &UnitKey,
-        state: UnitProgress,
-        completed: usize,
-        total: usize,
-    ) {
+    pub(crate) fn begin_stage(&mut self) {
+        self.known.clear();
+        self.settled.clear();
+    }
+
+    /// Anuncia las unidades que aún no se conocían.
+    pub(crate) fn planned<'k>(&mut self, units: impl Iterator<Item = &'k UnitKey>) {
+        let new: Vec<&UnitKey> = units
+            .filter(|unit| self.known.insert((*unit).clone()))
+            .collect();
+        for unit in new {
+            self.emit(unit, UnitProgress::Planned);
+        }
+    }
+
+    pub(crate) fn started(&mut self, unit: &UnitKey) {
+        self.emit(unit, UnitProgress::Started);
+    }
+
+    /// Anuncia el resultado de una unidad, ya contado en `completed`. Una
+    /// unidad que se repite no se cuenta dos veces.
+    pub(crate) fn settled(&mut self, unit: &UnitKey, state: UnitProgress) {
+        self.settled.insert(unit.clone());
+        self.emit(unit, state);
+    }
+
+    fn emit(&mut self, unit: &UnitKey, state: UnitProgress) {
         let Some(sink) = self.sink else {
             return;
         };
         self.sequence += 1;
         sink.emit(ProgressEvent {
             sequence: self.sequence,
-            stage,
+            stage: unit.stage,
             unit: unit.clone(),
             state,
-            completed,
-            total,
+            completed: self.settled.len(),
+            total: self.known.len(),
         });
     }
 }

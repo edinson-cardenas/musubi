@@ -10,10 +10,10 @@ use std::num::NonZeroU32;
 
 use common::{Fixture, command, fixture, hash, model, rect};
 use musubi_domain::{
-    AssetRole, AutomaticProvenance, BackgroundTreatment, ChapterId, CulturalNote, EditorialText,
-    MaskQuality, NoteAnchor, NoteBandPosition, NoteDisposition, Page, PageContent, PageDimensions,
-    PageId, Panel, PanelId, PatchAction, PatchId, PhysicalSize, PixelSize, Point, Proposal,
-    ProposalOutcome, RegionGeometry, RegionId, RegionKind, Register, ResolutionOrigin,
+    AssetRole, AutomaticProvenance, BackgroundTreatment, ChapterId, CleanPatch, CulturalNote,
+    EditorialText, MaskQuality, NoteAnchor, NoteBandPosition, NoteDisposition, Page, PageContent,
+    PageDimensions, PageId, Panel, PanelId, PatchAction, PatchId, PhysicalSize, PixelSize, Point,
+    Proposal, ProposalOutcome, RegionGeometry, RegionId, RegionKind, Register, ResolutionOrigin,
     ReviewStatus, StageKind, TextRegion, Tracked, UnitScope, UnitState, UnitStatus,
 };
 use musubi_store::{ChapterWriter, Precondition, RevisionScope, StoreError};
@@ -1131,7 +1131,7 @@ fn pipeline_precondition_allows_proposals_retractions_and_unit_state() {
                 Ok(())
             })?;
             writer.put_region(&pure_region)?;
-            writer.put_unit_state(&unit, &[])
+            writer.put_unit_state(&unit, &[], musubi_domain::UnitResult::None)
         })
         .unwrap();
     assert!(committed.changed);
@@ -1897,4 +1897,180 @@ fn pipeline_page_creation_rejects_every_editorial_field() {
             writer.put_page(page)
         });
     }
+}
+
+/// Una escritura fuera de los alcances declarados no persiste aunque el
+/// cierre ignore el error y confirme lo demás (§6.2).
+#[test]
+fn an_ignored_scope_rejection_leaves_nothing_written() {
+    type Write<'a> = (
+        &'static str,
+        &'a dyn Fn(&mut ChapterWriter<'_>) -> Result<(), StoreError>,
+    );
+    let mut fixture = fixture();
+    let chapter = fixture.content.chapter.id;
+    // Se declara solo la página 2; todo lo demás toca la 1.
+    let (undeclared, declared) = (fixture.page_id(0), fixture.page_id(1));
+    let far_region = fixture.content.pages[0].regions[0].id();
+    let near_region = fixture.content.pages[1].regions[0].id();
+    let automatic_panel = fixture.content.pages[0].panels[1].id();
+    let near_note = fixture.content.notes[1].id();
+    let patch = fixture.content.patches[1];
+    assert_eq!(patch.page_id, undeclared);
+    let new_region = detected_region(&mut fixture, undeclared, 5);
+    let new_panel = detected_panel(&mut fixture, undeclared);
+    let new_note = detected_note(&mut fixture, chapter, far_region);
+    let new_patch = CleanPatch {
+        id: PatchId::generate(&mut fixture.ids),
+        ..patch
+    };
+
+    let put_region = |writer: &mut ChapterWriter<'_>| writer.put_region(&new_region);
+    let put_panel = |writer: &mut ChapterWriter<'_>| writer.put_panel(&new_panel);
+    let put_note = |writer: &mut ChapterWriter<'_>| writer.put_note(&new_note);
+    let update_region = |writer: &mut ChapterWriter<'_>| {
+        writer.update_region(far_region, |region| {
+            let _ = region.source_text_mut().propose(model(
+                EditorialText::new("otra lectura"),
+                0.9,
+                90,
+            ));
+            Ok(())
+        })
+    };
+    let update_panel = |writer: &mut ChapterWriter<'_>| {
+        writer.update_panel(automatic_panel, |panel| {
+            panel.set_reading_order(9);
+            Ok(())
+        })
+    };
+    let update_page = |writer: &mut ChapterWriter<'_>| {
+        writer.update_page(undeclared, |page| {
+            page.set_region_sequence_by_human(Vec::new());
+            Ok(())
+        })
+    };
+    // La nota está en la página declarada y su anclaje pasa a la otra.
+    let move_note = |writer: &mut ChapterWriter<'_>| {
+        writer.update_note(near_note, |note| {
+            note.anchor_mut().set_by_human(
+                NoteAnchor::Background {
+                    region_id: far_region,
+                },
+                None,
+            );
+            Ok(())
+        })
+    };
+    let put_patch = |writer: &mut ChapterWriter<'_>| writer.put_patch(&new_patch);
+    let update_patch = |writer: &mut ChapterWriter<'_>| {
+        writer.update_patch(patch.id, |patch| {
+            patch.source_hash = hash(91);
+            Ok(())
+        })
+    };
+    let automatic: [Write<'_>; 5] = [
+        ("put_region", &put_region),
+        ("put_panel", &put_panel),
+        ("put_note", &put_note),
+        ("update_region", &update_region),
+        ("update_panel", &update_panel),
+    ];
+    let editorial: [Write<'_>; 4] = [
+        ("update_page", &update_page),
+        ("move_note", &move_note),
+        ("put_patch", &put_patch),
+        ("update_patch", &update_patch),
+    ];
+    let cases = automatic
+        .iter()
+        .flat_map(|write| [(write, true), (write, false)])
+        .chain(editorial.iter().map(|write| (write, false)));
+    for (index, ((name, write), pipeline)) in cases.enumerate() {
+        let (mut expected, revisions) = fixture.project.load().unwrap();
+        let scopes = [RevisionScope::Page(declared)];
+        let precondition = if pipeline {
+            revisions.expect_pipeline(scopes)
+        } else {
+            revisions.expect(scopes)
+        }
+        .unwrap();
+        let text = EditorialText::new(format!("propuesta {index}"));
+        let committed = fixture
+            .project
+            .commit(precondition, &command("pipeline.translate"), |writer| {
+                assert_eq!(write(writer), Err(StoreError::UnguardedWrite), "{name}");
+                writer.update_region(near_region, |region| {
+                    let outcome = region
+                        .translation_mut()
+                        .propose(model(text.clone(), 0.9, 92));
+                    assert!(outcome.is_applied());
+                    Ok(())
+                })
+            })
+            .unwrap();
+
+        // Solo se confirmó la escritura permitida, también en el historial.
+        let _ = expected.pages[1].regions[0]
+            .translation_mut()
+            .propose(model(text, 0.9, 92));
+        let (after, after_revisions) = fixture.project.load().unwrap();
+        assert_eq!(after, expected, "{name}, pipeline: {pipeline}");
+        assert_eq!(after_revisions.page(undeclared), revisions.page(undeclared));
+        assert_eq!(after_revisions.page(declared), Some(committed.version));
+        let history = fixture.project.history().unwrap();
+        let changes = &history.last().unwrap().changes;
+        assert_eq!(changes.len(), 1, "{name}, pipeline: {pipeline}");
+        assert_eq!(changes[0].entity_id, near_region.to_string());
+    }
+}
+
+/// Una página nueva con un elemento de otra página no declarada se rechaza
+/// entera: tampoco queda la página si el cierre ignora el error.
+#[test]
+fn an_ignored_rejection_of_new_page_content_leaves_no_page() {
+    let mut fixture = fixture();
+    let undeclared = fixture.page_id(0);
+    let near_region = fixture.content.pages[1].regions[0].id();
+    let page_id = PageId::generate(&mut fixture.ids);
+    let source = fixture
+        .project
+        .assets()
+        .publish(page_id, b"tercera")
+        .unwrap();
+    let page = Page::new(
+        page_id,
+        fixture.content.chapter.id,
+        NonZeroU32::new(3).unwrap(),
+        common::dimensions(),
+        ResolutionOrigin::Declared,
+        common::asset_ref(&source, AssetRole::SourceImage),
+    );
+    let content = PageContent {
+        page,
+        panels: vec![detected_panel(&mut fixture, undeclared)],
+        regions: Vec::new(),
+    };
+    let (mut expected, revisions) = fixture.project.load().unwrap();
+    let text = model(EditorialText::new("propuesta"), 0.9, 93);
+    let precondition = revisions
+        .expect_pipeline([RevisionScope::Page(fixture.page_id(1))])
+        .unwrap();
+    fixture
+        .project
+        .commit(precondition, &command("pipeline.ingest"), |writer| {
+            writer.confirm_asset(&source)?;
+            assert_eq!(
+                writer.insert_page_content(&content),
+                Err(StoreError::UnguardedWrite)
+            );
+            assert_eq!(writer.page(page_id)?, None);
+            writer.update_region(near_region, |region| {
+                let _ = region.translation_mut().propose(text.clone());
+                Ok(())
+            })
+        })
+        .unwrap();
+    let _ = expected.pages[1].regions[0].translation_mut().propose(text);
+    assert_eq!(fixture.project.load().unwrap().0, expected);
 }

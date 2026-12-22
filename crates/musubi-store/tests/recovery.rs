@@ -64,6 +64,7 @@ fn interruption_child_process() {
                     writer.put_unit_state(
                         &clean_unit(*page, 1 + u8::try_from(index).unwrap()),
                         &[common::asset_ref(&asset, AssetRole::CleanArt)],
+                        musubi_domain::UnitResult::None,
                     )
                 },
             )
@@ -78,6 +79,7 @@ fn interruption_child_process() {
             writer.put_unit_state(
                 &clean_unit(pages[0], 9),
                 &[common::asset_ref(&derived, AssetRole::CleanArt)],
+                musubi_domain::UnitResult::None,
             )?;
             // Corte: el proceso termina sin confirmar, revertir ni cerrar.
             std::process::exit(CHILD_EXIT);

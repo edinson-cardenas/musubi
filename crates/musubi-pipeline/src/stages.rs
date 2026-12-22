@@ -18,7 +18,9 @@ use std::sync::Arc;
 
 use musubi_domain::stages::AdapterFailure;
 use musubi_domain::stages::translation::RemoteAuthorization;
-use musubi_domain::{AssetRole, ChapterContent, Fingerprint, PageId, StageKind};
+use musubi_domain::{
+    AssetRef, AssetRole, ChapterContent, Fingerprint, PageId, StageKind, UnitResult,
+};
 use musubi_store::{ChapterWriter, PageConflicts, PublishedAsset, SeriesSnapshot, StoreError};
 
 use crate::cancel::CancellationToken;
@@ -71,15 +73,54 @@ impl fmt::Debug for ProducedAsset {
 /// publicar y confirmar los recursos producidos. Debe aplicar solo propuestas
 /// de dominio mediante los editores de campo; los campos protegidos y las
 /// aprobaciones no se tocan.
+///
+/// **De qué puede depender.** Solo de las entradas que forman la huella de la
+/// unidad y de lo que lea en la propia transacción. Si otro cambio avanzó una
+/// revisión sin alterar esas entradas, el pipeline repite `apply` sobre el
+/// estado nuevo sin volver a ejecutar la etapa; por eso no puede escribir
+/// valores calculados con otros datos de [`StageInput`]. Un texto que el
+/// editor cambió entretanto se respeta con `propose`, que lo deja intacto.
+///
+/// **Reconciliación.** `detect` y `panels_order` aplican sus detecciones con
+/// [`ChapterWriter::reconcile_regions`] y [`ChapterWriter::reconcile_panels`],
+/// que calculan el plan dentro de la transacción (§4.4).
+///
+/// **Clasificación efectiva.** No escribe `region.kind`: ese campo es una
+/// entrada de `bible`, y cambiarlo haría que la biblia dependiera de su propia
+/// sugerencia (§5). Su valor va en [`StageOutcome::result`] como
+/// [`UnitResult::Digest`] hasta que S5.3 defina su formato. Solo puede declarar
+/// [`UnitResult::None`] si confirma el tipo guardado en la región y no hay
+/// ninguna duda que impida limpiarla: con una duda debe declarar un `Digest`
+/// que la incluya, o la limpieza se daría por permitida (§5).
 pub trait StageOutcome: Send {
     /// Recursos que el pipeline publicará antes de abrir la transacción de
     /// confirmación. Se publican en el orden devuelto y se pasan a `apply`.
     ///
     /// El orquestador no captura pánicos en este método: los pánicos de
     /// `produced_assets` o `apply` son errores internos del ejecutor y no se
-    /// convierten en [`StageError::Panicked`].
+    /// convierten en [`StageError::Panicked`]. Detienen la ejecución;
+    /// [`crate::Orchestrator::run_async`] los devuelve como
+    /// [`crate::PipelineError::BackgroundTask`] junto con el proyecto.
     fn produced_assets(&self) -> Vec<ProducedAsset> {
         Vec::new()
+    }
+
+    /// Resultado de la unidad que no es un recurso ni un campo de una entidad.
+    ///
+    /// Es lo único, junto con los recursos y los campos escritos, que ven las
+    /// etapas que dependen de esta: un [`UnitResult::Digest`] debe resumir
+    /// todo lo que leerán. El de una escena (`typeset`) cubre también su base
+    /// de arte, limpia u original (§6.6). Si la etapa guarda su resultado en las entidades,
+    /// debe devolver [`UnitResult::None`]; un resumen invalidaría a todos sus
+    /// consumidores con cada cambio.
+    fn result(&self) -> UnitResult {
+        UnitResult::None
+    }
+
+    /// La etapa omitió la unidad a propósito, por ejemplo una región
+    /// `Ignore`. Se guarda como `Skipped`, que no queda pendiente.
+    fn is_skipped(&self) -> bool {
+        false
     }
 
     /// Aplica los cambios de dominio dentro de la transacción. El pipeline
@@ -88,7 +129,9 @@ pub trait StageOutcome: Send {
     ///
     /// Como en [`StageOutcome::produced_assets`], un pánico en `apply` no se
     /// captura como [`StageError::Panicked`]; debe devolverse un
-    /// [`StoreError`] para revertir la transacción.
+    /// [`StoreError`] para revertir la transacción. Un error atribuible al
+    /// contenido propuesto ([`musubi_store::ErrorOrigin::Content`]) deja la
+    /// unidad `Failed` y la ejecución sigue; un fallo del almacén la detiene.
     fn apply(
         &self,
         writer: &mut ChapterWriter<'_>,
@@ -109,6 +152,20 @@ impl StageOutcome for NoopOutcome {
     }
 }
 
+/// Resultado de una dependencia directa.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DependencyResult {
+    pub key: UnitKey,
+    /// El resultado corresponde a las entradas actuales. Solo la
+    /// clasificación efectiva recibe uno que no lo está: el de la biblia
+    /// anterior. No puede aplicar sus sugerencias, pero si señalaban arte
+    /// protegido debe registrar `LowKindConfidence` y conservar los píxeles
+    /// (§5). Sus recursos pueden faltar.
+    pub current: bool,
+    pub outputs: Vec<AssetRef>,
+    pub result: UnitResult,
+}
+
 /// Datos del dominio que recibe un ejecutor fuera de toda transacción.
 ///
 /// No incluye el almacén ni los bytes de los recursos: los adaptadores de
@@ -118,17 +175,22 @@ pub struct StageInput<'a> {
     pub unit: &'a UnitKey,
     pub input_key: Fingerprint,
     pub chapter: &'a ChapterContent,
-    /// Conflictos de reconciliación persistidos por página. La etapa de
-    /// detección debe pasarlos a `reconcile_regions` y `reconcile_panels`
-    /// para conservar los IDs reservados y registrar los conflictos
-    /// resultantes en la misma confirmación (§4.4, S1.3).
+    /// Conflictos de reconciliación persistidos por página (§4.4). Son
+    /// informativos: `reconcile_regions` y `reconcile_panels` leen los
+    /// vigentes dentro de la transacción.
     pub conflicts: &'a BTreeMap<PageId, PageConflicts>,
     pub series: &'a SeriesSnapshot,
     pub config: &'a PipelineConfig,
+    /// Salidas y resultados de las dependencias directas. Una que falta no
+    /// está vigente: la etapa trabaja sin ella (§5 «modo local»). La
+    /// clasificación efectiva recibe además la biblia obsoleta, marcada en
+    /// [`DependencyResult::current`]; si falta, nunca hubo ninguna.
+    pub dependencies: &'a [DependencyResult],
     pub cancel: &'a CancellationToken,
     /// Autorización remota vigente. Es `None` en toda etapa local y en las
     /// remotas sin consentimiento válido para el destino y las modalidades
-    /// efectivas de [`PipelineConfig`].
+    /// efectivas de [`PipelineConfig`]. Solo permite imágenes si la
+    /// configuración las adjunta.
     pub authorization: Option<&'a RemoteAuthorization>,
 }
 
@@ -146,8 +208,8 @@ pub trait StageDriver: Send + Sync {
     /// `catch_unwind` un pánico lanzado por `execute` y lo convierte en
     /// [`StageError::Panicked`], que se trata como fallo técnico de la etapa
     /// (la unidad local queda `Failed` o la remota `Uncertain`). Los pánicos
-    /// en [`StageOutcome::produced_assets`] o [`StageOutcome::apply`] no se
-    /// capturan.
+    /// en [`StageOutcome::produced_assets`] o [`StageOutcome::apply`] detienen
+    /// la ejecución.
     fn execute(&self, input: &StageInput<'_>) -> Result<Box<dyn StageOutcome>, StageError>;
 }
 
