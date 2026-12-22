@@ -378,7 +378,7 @@ Se invalidan las unidades que leen el valor cambiado. Si una salida derivada cam
 | Fuente, tamaño o guía tipográfica | Presupuestos, etiquetas y escenas que usen esa configuración. B queda obsoleta solo en las unidades cuyas entradas efectivas cambien |
 | Parche de limpieza | Arte limpio y revisión de la página, según la base de arte que se incluya en la escena |
 
-`bible` y `translate` se relanzan solo a petición del usuario. Cuando una dependencia queda obsoleta se retiran las aprobaciones afectadas antes de permitir una exportación final.
+`bible` y `translate` se relanzan solo a petición del usuario. Autorizar el envío remoto no equivale a esa petición: la autorización permite enviar las unidades pendientes, y las obsoletas requieren además pedir su relanzamiento (decisión del 2026-12-22). Cuando una dependencia queda obsoleta se retiran las aprobaciones afectadas antes de permitir una exportación final.
 
 ---
 
@@ -476,7 +476,7 @@ Sin dependencias de E/S. El dominio contiene las reglas puras de edición, recon
 
 **Proveedor y consentimiento.** El trait `TranslationProvider` abstrae DeepSeek y el adaptador compatible con la API de OpenAI del Sprint 5. Modelo, URL base, capacidades y tarifas se definen en la configuración. El proveedor local queda para después del MVP (D4).
 
-* Por defecto, el proyecto trabaja con el envío remoto desactivado. El consentimiento identifica proyecto, destino efectivo y modalidad autorizada. La interfaz indica el proveedor, la URL de destino y qué se enviará. Las imágenes requieren una autorización independiente de la de texto. Se valida el permiso antes de cada envío, incluidos los reintentos. El pipeline pasa la autorización en cada petición y el adaptador la vuelve a comprobar antes de cada intento, reintento o lote subdividido. Cambiar de destino requiere una autorización para el nuevo destino.
+* Por defecto, el proyecto trabaja con el envío remoto desactivado. El consentimiento identifica proyecto, destino efectivo y modalidad autorizada. La interfaz indica el proveedor, la URL de destino y qué se enviará. Las imágenes requieren una autorización independiente de la de texto. Se valida el permiso antes de cada envío, incluidos los reintentos. El pipeline pasa la autorización en cada petición y el adaptador la vuelve a comprobar antes de cada intento, reintento o lote subdividido. Cambiar de destino requiere una autorización para el nuevo destino. Un proyecto admite una sola ejecución remota a la vez (decisión del 2026-12-22).
 * Sin consentimiento de texto, las pasadas remotas quedan pendientes. La CLI devuelve un error claro si se solicitan. Se puede continuar en modo local (§6.8).
 * Los logs e informes operativos NUNCA contienen el guion, traducciones, imágenes, cuerpos de petición o respuesta ni secretos. Para cada llamada se registran modelo y versión informada, versión del prompt, latencia, tokens de entrada, salida y caché y coste estimado.
 
@@ -566,7 +566,6 @@ Sin dependencias de E/S. El dominio contiene las reglas puras de edición, recon
 * Orquesta las etapas del §5 y gestiona la caché, la reanudación, los eventos de progreso y la cancelación.
 * Expone la misma API de procesamiento, revisión y exportación a la CLI y al Desktop. Aprobar requiere una acción editorial sobre la revisión vista. El pipeline valida el comando y el estado de exportación.
 * No contiene lógica de visión, traducción ni layout.
-* **Notas de implementación de S1.4 (2026-12-18).** La confirmación por unidad usa `Precondition::Pipeline`: comprueba las revisiones de los alcances declarados, limita las escrituras a ellos y aplica las reglas de propuesta automática del §4.4. Los alcances de revisión de una unidad son las dependencias efectivas de su huella; por ello las etapas que leen el guion de todo el capítulo declaran todas las páginas y el capítulo. La parte variable de `translate`, `budget` y `sfx_anchor` incluye la clasificación efectiva, y el presupuesto de `translate` incluye dimensiones y número de página sin la imagen de origen cuando `remote_images` está desactivado. El intento incierto se persiste antes de despachar la unidad remota y se conserva aunque cambien las entradas, para evitar dobles cargos. La retirada de aprobaciones afectadas al invalidar queda diferida a S1.5/S6.4/S6.6, cuando exista la revisión de región/nota y la compuerta de exportación final. `Ingest` no se planifica hasta S2.1 y `Export` no se despacha como etapa genérica hasta S1.5/S6.6.
 
 ### 6.8 `musubi-cli` (`clap`)
 ```text

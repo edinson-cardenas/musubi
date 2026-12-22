@@ -17,12 +17,19 @@
 //!
 //! Las migraciones son de solo avance: una versión nueva añade una entrada al
 //! final de la lista y nunca modifica las anteriores.
+//!
+//! Varias aperturas pueden migrar a la vez la misma base. La versión y el
+//! esquema se leen en una misma instantánea, y cada migración espera al
+//! bloqueo de escritura. Quien llega tarde intenta repetir una migración ya
+//! aplicada, falla sin cambiar nada y sigue con la versión que encuentra. Por
+//! eso una migración repetida debe fallar siempre: lo comprueba la prueba
+//! `a_repeated_migration_always_fails`.
 
 use std::path::Path;
 use std::time::Duration;
 
 use rusqlite::config::DbConfig;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use rusqlite_migration::{M, Migrations};
 
 use crate::error::{DatabaseKind, StoreError};
@@ -261,6 +268,25 @@ WHEN NEW.id IS NOT OLD.id OR NEW.series_id IS NOT OLD.series_id
 BEGIN SELECT RAISE(ABORT, 'immutable'); END;
 "#;
 
+/// Resultado de las unidades de trabajo que no es un recurso ni un campo de
+/// una entidad (`UnitResult`). Las unidades anteriores quedan sin resultado
+/// (`none`), así que el pipeline las trata como un resultado distinto y
+/// recalcula lo que dependa de él.
+///
+/// * `result_kind` distingue «sin resultado» de un `max_chars` que no aplica,
+///   que también deja `result_max_chars` a `NULL`.
+/// * Cada valor solo puede acompañar a su tipo, y una huella no puede faltar.
+const PROJECT_V2: &str = r#"
+ALTER TABLE work_units ADD COLUMN result_kind TEXT NOT NULL DEFAULT 'none'
+    CHECK (result_kind IN ('none', 'max_chars', 'digest'));
+ALTER TABLE work_units ADD COLUMN result_max_chars INTEGER
+    CHECK (result_max_chars IS NULL
+           OR (result_kind = 'max_chars' AND result_max_chars BETWEEN 1 AND 4294967295));
+ALTER TABLE work_units ADD COLUMN result_digest BLOB
+    CHECK ((result_kind = 'digest') = (result_digest IS NOT NULL)
+           AND (result_digest IS NULL OR length(result_digest) = 32));
+"#;
+
 /// Esquema inicial de `series.sqlite`. Cada versión confirmada de la serie
 /// guarda su instantánea completa, que los capítulos copian al adoptarla.
 const SERIES_V1: &str = r#"
@@ -305,7 +331,7 @@ WHEN NEW.id IS NOT OLD.id
 BEGIN SELECT RAISE(ABORT, 'immutable'); END;
 "#;
 
-const PROJECT_MIGRATIONS: &[M<'static>] = &[M::up(PROJECT_V1)];
+const PROJECT_MIGRATIONS: &[M<'static>] = &[M::up(PROJECT_V1), M::up(PROJECT_V2)];
 const SERIES_MIGRATIONS: &[M<'static>] = &[M::up(SERIES_V1)];
 
 impl DatabaseKind {
@@ -369,20 +395,46 @@ pub(crate) fn open(
     })?;
     harden(&connection)?;
     connection.busy_timeout(BUSY_TIMEOUT)?;
-    let version = check_identity(&connection, kind)?;
-    if version > 0 {
-        check_integrity(&connection)?;
-        check_schema(&connection, kind, version)?;
-    }
+    let mut version = verify(&connection, kind)?;
     configure(&connection)?;
-    Migrations::from_slice(kind.migrations()).to_latest(&mut connection)?;
-    let application_id: i32 =
-        connection.pragma_query_value(None, "application_id", |row| row.get(0))?;
-    if application_id != kind.application_id() {
-        return Err(StoreError::WrongDatabase { expected: kind });
+    // Cada vuelta avanza la versión, así que hay como mucho una por
+    // migración pendiente.
+    while version < kind.schema_version() {
+        let migrated = migrate(&mut connection, kind);
+        let found = verify(&connection, kind)?;
+        if found <= version {
+            return Err(migrated.err().unwrap_or(StoreError::Migration));
+        }
+        // Si la migración falló pero la versión avanzó, la aplicó otra
+        // apertura mientras esta esperaba.
+        version = found;
     }
-    check_schema(&connection, kind, kind.schema_version())?;
     Ok(connection)
+}
+
+/// Comprueba la identidad, la integridad y el esquema en una única
+/// instantánea y devuelve la versión, que es 0 en una base vacía. Así una
+/// migración simultánea no puede cambiar el esquema entre la lectura de la
+/// versión y la comparación.
+fn verify(connection: &Connection, kind: DatabaseKind) -> Result<i64, StoreError> {
+    let snapshot = connection.unchecked_transaction()?;
+    let version = check_identity(&snapshot, kind)?;
+    if version > 0 {
+        check_integrity(&snapshot)?;
+        check_schema(&snapshot, kind, version)?;
+    }
+    Ok(version)
+}
+
+/// Aplica las migraciones pendientes en una transacción que toma el bloqueo
+/// de escritura al empezar: espera a otra apertura que esté migrando en lugar
+/// de chocar con ella a mitad.
+fn migrate(connection: &mut Connection, kind: DatabaseKind) -> Result<(), StoreError> {
+    connection.set_transaction_behavior(TransactionBehavior::Immediate);
+    let result = Migrations::from_slice(kind.migrations()).to_latest(connection);
+    // Las lecturas usan el comportamiento por defecto de la conexión.
+    connection.set_transaction_behavior(TransactionBehavior::Deferred);
+    Ok(result?)
 }
 
 /// Protecciones frente a un esquema o unas páginas manipulados. Se aplican
@@ -530,6 +582,52 @@ mod tests {
         Migrations::from_slice(SERIES_MIGRATIONS)
             .validate()
             .unwrap();
+    }
+
+    #[test]
+    fn a_repeated_migration_always_fails() {
+        for kind in [DatabaseKind::Project, DatabaseKind::Series] {
+            for (index, _) in kind.migrations().iter().enumerate() {
+                let mut connection = Connection::open_in_memory().unwrap();
+                let migrations = Migrations::from_slice(kind.migrations());
+                migrations.to_version(&mut connection, index + 1).unwrap();
+                connection
+                    .pragma_update(None, "user_version", i64::try_from(index).unwrap())
+                    .unwrap();
+                assert!(
+                    migrations.to_version(&mut connection, index + 1).is_err(),
+                    "{kind:?} {index}"
+                );
+            }
+        }
+    }
+
+    /// Una apertura encuentra la versión 1 mientras otra la está migrando y
+    /// confirma después: espera y continúa con la base migrada.
+    #[test]
+    fn an_opening_waits_for_a_migration_in_progress() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("project.sqlite");
+        let mut first = Connection::open(&path).unwrap();
+        Migrations::from_slice(PROJECT_MIGRATIONS)
+            .to_version(&mut first, 1)
+            .unwrap();
+        configure(&first).unwrap();
+        let migrating = first
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        migrating.execute_batch(PROJECT_V2).unwrap();
+        migrating.pragma_update(None, "user_version", 2).unwrap();
+
+        let second = std::thread::spawn({
+            let path = path.clone();
+            move || open(&path, DatabaseKind::Project, OpenMode::Existing).map(drop)
+        });
+        // Da tiempo a la segunda apertura a leer la versión 1 y esperar. Si no
+        // llegara, la prueba pasaría igual: nunca falla por tiempo.
+        std::thread::sleep(Duration::from_millis(300));
+        migrating.commit().unwrap();
+        assert_eq!(second.join().unwrap(), Ok(()));
     }
 
     #[test]

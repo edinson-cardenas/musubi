@@ -4,921 +4,13 @@
 //!
 //! Cada prueba crea un proyecto real en un directorio temporal con dos
 //! páginas, una región por página y un parche de limpieza, sin red ni
-//! servicios externos. Usan la API pública de `musubi-pipeline` desde
-//! `tests/s1_4.rs`.
+//! servicios externos. La tabla de §5.1 está en `tests/invalidation.rs`.
 
-#![allow(dead_code)]
+mod support;
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error as StdError;
-use std::num::NonZeroU32;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
 
-use musubi_domain::stages::AdapterFailure;
-use musubi_domain::stages::translation::{Modalities, ProviderTarget, RemoteAuthorization};
-use musubi_domain::style::NotePolicy;
-use musubi_domain::{
-    AssetRef, AssetRole, AutomaticProvenance, Chapter, ChapterContent, ChapterId, ChapterStyle,
-    CleanPatch, Confidence, EditorialText, Fingerprint, MaskExtent, MaskQuality, MaskRef,
-    NoteDestination, Page, PageContent, PageDimensions, PageId, Panel, PanelId, PatchAction,
-    PatchId, PhysicalSize, PixelSize, Proposal, Rect, RegionGeometry, RegionId, RegionKind,
-    ResolutionOrigin, ReviewStatus, SequentialIdGenerator, Series, SeriesId, SourceLanguage,
-    StageKind, StyleGuide, TargetLanguage, TextRegion, Tracked, UnitScope, UnitState, UnitStatus,
-};
-use musubi_store::{
-    AssetKey, AssetReport, ChapterWriter, CommandKind, Precondition, Project, ProjectRevision,
-    PublishedAsset, RevisionScope, SeriesStore, StoreError, StoredUnit,
-};
-
-use musubi_pipeline::{
-    CallbackProgress, CancellationToken, ConcurrencyLimits, ConfigError, FontSpec, NoopOutcome,
-    Orchestrator, PipelineConfig, PipelineError, PlanState, ProducedAsset, ProgressEvent,
-    ProgressSink, RunOptions, RunReport, StageDriver, StageError, StageInput, StageOutcome,
-    StageSettings, StageVersion, TypographyConfig, UnitKey, UnitOutcome, UnitPlan, UnitProgress,
-    plan_project,
-};
-
-// ---------------------------------------------------------------------------
-// Datos sintéticos
-
-fn hash(byte: u8) -> Fingerprint {
-    Fingerprint::from_bytes([byte; 32])
-}
-
-fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
-    Rect::new(x, y, width, height).unwrap()
-}
-
-fn dimensions() -> PageDimensions {
-    PageDimensions::new(
-        PixelSize::new(1000, 1500).unwrap(),
-        PhysicalSize::new(515.9, 728.5).unwrap(),
-    )
-}
-
-fn command(name: &str) -> CommandKind {
-    CommandKind::new(name).unwrap()
-}
-
-fn mask_ref(asset: &PublishedAsset, role: AssetRole, quality: MaskQuality) -> MaskRef {
-    MaskRef {
-        asset: AssetRef {
-            page_id: asset.page_id(),
-            role,
-            fingerprint: asset.fingerprint(),
-        },
-        extent: MaskExtent::FullPage,
-        quality,
-    }
-}
-
-fn asset_ref_path(root: &Path, asset: &AssetRef) -> PathBuf {
-    root.join("pages")
-        .join(asset.page_id.to_string())
-        .join("assets")
-        .join(asset.fingerprint.to_hex())
-}
-
-fn make_writable(path: &Path) {
-    let mut permissions = std::fs::metadata(path).unwrap().permissions();
-    #[allow(clippy::permissions_set_readonly_false)]
-    permissions.set_readonly(false);
-    std::fs::set_permissions(path, permissions).unwrap();
-}
-
-fn test_target() -> ProviderTarget {
-    ProviderTarget::remote("prueba", "https://example.invalid").unwrap()
-}
-
-fn authorization_with(chapter_id: ChapterId, text: bool, images: bool) -> RemoteAuthorization {
-    RemoteAuthorization {
-        chapter_id,
-        target: test_target(),
-        modalities: Modalities { text, images },
-    }
-}
-
-fn authorization(chapter_id: ChapterId) -> RemoteAuthorization {
-    authorization_with(chapter_id, true, false)
-}
-
-fn remote_config(limits: ConcurrencyLimits) -> PipelineConfig {
-    let mut config = PipelineConfig::new(limits);
-    config.set_remote_target(Some(test_target()));
-    config
-}
-
-/// Compuerta con tiempo límite para coordinar hilos sin esperas activas ni
-/// barreras que puedan colgar una prueba.
-struct Gate {
-    released: Mutex<bool>,
-    ready: Condvar,
-}
-
-impl Gate {
-    fn new() -> Arc<Self> {
-        Arc::new(Self {
-            released: Mutex::new(false),
-            ready: Condvar::new(),
-        })
-    }
-
-    fn release(&self) {
-        let mut released = self
-            .released
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *released = true;
-        self.ready.notify_all();
-    }
-
-    /// Espera hasta que la compuerta se abra. Devuelve `false` si vence el
-    /// tiempo límite.
-    fn wait(&self, timeout: Duration) -> bool {
-        let mut released = self
-            .released
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let deadline = Instant::now() + timeout;
-        while !*released {
-            let now = Instant::now();
-            if now >= deadline {
-                return false;
-            }
-            let (guard, _) = self
-                .ready
-                .wait_timeout(released, deadline - now)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            released = guard;
-        }
-        true
-    }
-}
-
-/// Punto de encuentro determinista para `parties` trabajadores. Si no llegan
-/// todos antes del plazo, devuelve `false` para que la prueba falle de forma
-/// explícita.
-struct Rendezvous {
-    state: Mutex<usize>,
-    ready: Condvar,
-    parties: usize,
-}
-
-impl Rendezvous {
-    fn new(parties: usize) -> Arc<Self> {
-        Arc::new(Self {
-            state: Mutex::new(0),
-            ready: Condvar::new(),
-            parties,
-        })
-    }
-
-    fn arrive(&self, timeout: Duration) -> bool {
-        let mut arrived = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *arrived += 1;
-        self.ready.notify_all();
-        let deadline = Instant::now() + timeout;
-        while *arrived < self.parties {
-            let now = Instant::now();
-            if now >= deadline {
-                return false;
-            }
-            let (guard, _) = self
-                .ready
-                .wait_timeout(arrived, deadline - now)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            arrived = guard;
-        }
-        true
-    }
-}
-
-fn unit_key(stage: StageKind, scope: UnitScope) -> UnitKey {
-    UnitKey::new(stage, scope)
-}
-
-fn plan_entry(plan: &[UnitPlan], stage: StageKind, scope: UnitScope) -> &UnitPlan {
-    plan.iter()
-        .find(|entry| entry.unit.key.stage == stage && entry.unit.key.scope == scope)
-        .expect("la unidad debe estar en el plan")
-}
-
-fn fingerprint_of(plan: &[UnitPlan], stage: StageKind, scope: UnitScope) -> Fingerprint {
-    plan_entry(plan, stage, scope).unit.input_key
-}
-
-fn scope_kind(scope: &UnitScope) -> &'static str {
-    match scope {
-        UnitScope::Page(_) => "page",
-        UnitScope::Region(_) => "region",
-        UnitScope::Batch(_) => "batch",
-        UnitScope::Chapter(_) => "chapter",
-    }
-}
-
-/// Normaliza los resultados comparables de dos proyectos con IDs distintos:
-/// etapa, forma de alcance y resultado, sin comparar IDs ni huellas ligadas a
-/// ellos.
-fn normalized_outcomes(report: &RunReport) -> Vec<String> {
-    let mut normalized: Vec<String> = report
-        .units
-        .iter()
-        .map(|unit| {
-            format!(
-                "{:?}/{}:{:?}",
-                unit.key.stage,
-                scope_kind(&unit.key.scope),
-                unit.outcome
-            )
-        })
-        .collect();
-    normalized.sort();
-    normalized
-}
-
-struct Fixture {
-    directory: tempfile::TempDir,
-    root: PathBuf,
-    project: Option<Project>,
-    chapter_id: ChapterId,
-    page_ids: [PageId; 2],
-    panel_ids: [PanelId; 2],
-    region_ids: [RegionId; 2],
-    patch_id: PatchId,
-}
-
-impl Fixture {
-    fn project(&self) -> &Project {
-        self.project
-            .as_ref()
-            .expect("el proyecto debe estar abierto")
-    }
-
-    fn project_mut(&mut self) -> &mut Project {
-        self.project
-            .as_mut()
-            .expect("el proyecto debe estar abierto")
-    }
-
-    fn take_project(&mut self) -> Project {
-        self.project.take().expect("el proyecto debe estar abierto")
-    }
-
-    fn close(&mut self) {
-        self.project = None;
-    }
-
-    fn reopen(&mut self) -> AssetReport {
-        self.project = None;
-        let (project, report) = Project::open(&self.root).expect("reabrir el proyecto");
-        self.project = Some(project);
-        report
-    }
-
-    fn edit_region(&mut self, region_id: RegionId, edit: impl FnOnce(&mut TextRegion)) {
-        let command = command("test.edit-region");
-        let precondition = self.project().revisions().unwrap().expect_all();
-        self.project_mut()
-            .commit(precondition, &command, |writer| {
-                writer.update_region(region_id, |region| {
-                    edit(region);
-                    Ok(())
-                })
-            })
-            .unwrap();
-    }
-
-    fn replace_region_mask(
-        &mut self,
-        region_id: RegionId,
-        page_id: PageId,
-        role: AssetRole,
-        bytes: &[u8],
-    ) {
-        let published = self.project_mut().assets().publish(page_id, bytes).unwrap();
-        let mask = mask_ref(&published, role, MaskQuality::Usable);
-        let command = command("test.replace-region-mask");
-        let precondition = self.project().revisions().unwrap().expect_all();
-        self.project_mut()
-            .commit(precondition, &command, |writer| {
-                writer.confirm_asset(&published)?;
-                writer.update_region(region_id, |region| {
-                    match role {
-                        AssetRole::BubbleMask => {
-                            region.bubble_mask_mut().set_by_human(mask, Some(hash(11)));
-                        }
-                        AssetRole::TextMask => {
-                            region.text_mask_mut().set_by_human(mask, Some(hash(12)));
-                        }
-                        _ => {}
-                    }
-                    Ok(())
-                })
-            })
-            .unwrap();
-    }
-
-    fn replace_patch_mask(&mut self, patch_id: PatchId, page_id: PageId, bytes: &[u8]) {
-        let published = self.project_mut().assets().publish(page_id, bytes).unwrap();
-        let mask = mask_ref(&published, AssetRole::PatchMask, MaskQuality::Usable);
-        let command = command("test.replace-patch-mask");
-        let precondition = self.project().revisions().unwrap().expect_all();
-        self.project_mut()
-            .commit(precondition, &command, |writer| {
-                writer.confirm_asset(&published)?;
-                writer.update_patch(patch_id, |patch| {
-                    patch.mask = mask;
-                    Ok(())
-                })
-            })
-            .unwrap();
-    }
-
-    fn add_region_to_page(&mut self, page_id: PageId, panel_id: PanelId) -> RegionId {
-        let mut ids = SequentialIdGenerator::new(1_764_548_000_000);
-        let region_id = RegionId::generate(&mut ids);
-        let mut region = TextRegion::new(
-            region_id,
-            page_id,
-            Tracked::from_proposal(Proposal::new(
-                RegionGeometry::from_bbox(rect(300.0, 300.0, 120.0, 90.0)),
-                AutomaticProvenance::Heuristic,
-            )),
-            Tracked::from_proposal(Proposal::new(
-                RegionKind::DialogueBubble,
-                AutomaticProvenance::Heuristic,
-            )),
-            1,
-        )
-        .unwrap();
-        region.panel_id_mut().set_by_human(panel_id, Some(hash(20)));
-        let command = command("test.add-region");
-        let precondition = self.project().revisions().unwrap().expect_all();
-        self.project_mut()
-            .commit(precondition, &command, |writer| {
-                writer.put_region(&region)?;
-                writer.update_page(page_id, |page| {
-                    let mut sequence = page.region_sequence().to_vec();
-                    sequence.push(region_id);
-                    page.set_region_sequence_by_human(sequence);
-                    Ok(())
-                })
-            })
-            .unwrap();
-        region_id
-    }
-
-    fn region(&self, page_id: PageId, region_id: RegionId) -> TextRegion {
-        let (page, _) = self.project().page(page_id).unwrap();
-        page.regions
-            .into_iter()
-            .find(|region| region.id() == region_id)
-            .expect("la región debe existir")
-    }
-
-    fn page_revision(&self, page_id: PageId) -> ProjectRevision {
-        self.project()
-            .page(page_id)
-            .unwrap()
-            .1
-            .page(page_id)
-            .expect("la página debe tener revisión")
-    }
-
-    fn set_unit_state(&mut self, state: UnitState, outputs: &[AssetRef]) {
-        let command = command("test.unit-state");
-        self.project_mut()
-            .commit(Precondition::CheckedByCaller, &command, |writer| {
-                writer.put_unit_state(&state, outputs)
-            })
-            .unwrap();
-    }
-
-    fn unit_state(&self, stage: StageKind, scope: UnitScope) -> Option<StoredUnit> {
-        self.project()
-            .unit_states()
-            .unwrap()
-            .into_iter()
-            .find(|unit| unit.state.stage == stage && unit.state.scope == scope)
-    }
-
-    fn unit_status(&self, stage: StageKind, scope: UnitScope) -> Option<UnitStatus> {
-        self.unit_state(stage, scope).map(|unit| unit.state.status)
-    }
-}
-
-fn fixture() -> Fixture {
-    fixture_with_style(StyleGuide::default())
-}
-
-fn fixture_with_style(style: StyleGuide) -> Fixture {
-    fixture_with_parts(
-        style,
-        [dimensions(), dimensions()],
-        b"source-1",
-        b"source-2",
-    )
-}
-
-fn fixture_with_parts(
-    style: StyleGuide,
-    page_dimensions: [PageDimensions; 2],
-    source_1_bytes: &[u8],
-    source_2_bytes: &[u8],
-) -> Fixture {
-    let directory = tempfile::tempdir().unwrap();
-    let root = directory.path().join("Serie_cap01.musubi");
-    let mut ids = SequentialIdGenerator::new(1_764_547_200_000);
-
-    let series = Series {
-        id: SeriesId::generate(&mut ids),
-        name: "Serie de prueba".to_owned(),
-        style,
-    };
-    let series_path = directory.path().join("serie.sqlite");
-    let snapshot = {
-        let store = SeriesStore::create(&series_path, &series).unwrap();
-        store.current().unwrap()
-    };
-    let chapter = Chapter {
-        id: ChapterId::generate(&mut ids),
-        series_id: series.id,
-        source_language: SourceLanguage::Japanese,
-        style: ChapterStyle::default(),
-    };
-    let mut project = Project::create(&root, &chapter, &snapshot).unwrap();
-
-    let page_ids = [PageId::generate(&mut ids), PageId::generate(&mut ids)];
-    let source_1 = project
-        .assets()
-        .publish(page_ids[0], source_1_bytes)
-        .unwrap();
-    let source_2 = project
-        .assets()
-        .publish(page_ids[1], source_2_bytes)
-        .unwrap();
-    let text_mask_1 = project
-        .assets()
-        .publish(page_ids[0], b"text-mask-1")
-        .unwrap();
-    let bubble_mask_1 = project
-        .assets()
-        .publish(page_ids[0], b"bubble-mask-1")
-        .unwrap();
-    let text_mask_2 = project
-        .assets()
-        .publish(page_ids[1], b"text-mask-2")
-        .unwrap();
-    let bubble_mask_2 = project
-        .assets()
-        .publish(page_ids[1], b"bubble-mask-2")
-        .unwrap();
-    let patch_mask_1 = project
-        .assets()
-        .publish(page_ids[0], b"patch-mask-1")
-        .unwrap();
-
-    let mut page_1 = Page::new(
-        page_ids[0],
-        chapter.id,
-        NonZeroU32::new(1).unwrap(),
-        page_dimensions[0],
-        ResolutionOrigin::Declared,
-        AssetRef {
-            page_id: source_1.page_id(),
-            role: AssetRole::SourceImage,
-            fingerprint: source_1.fingerprint(),
-        },
-    );
-    let panel_1 = Panel::new(
-        PanelId::generate(&mut ids),
-        page_ids[0],
-        Tracked::human(
-            RegionGeometry::from_bbox(rect(0.0, 0.0, 1000.0, 700.0)),
-            Some(hash(1)),
-        ),
-        0,
-    );
-    let mut region_1 = TextRegion::new(
-        RegionId::generate(&mut ids),
-        page_ids[0],
-        Tracked::from_proposal(Proposal::new(
-            RegionGeometry::from_bbox(rect(100.0, 100.0, 200.0, 150.0)),
-            AutomaticProvenance::Heuristic,
-        )),
-        Tracked::from_proposal(Proposal::new(
-            RegionKind::DialogueBubble,
-            AutomaticProvenance::Heuristic,
-        )),
-        0,
-    )
-    .unwrap();
-    region_1
-        .panel_id_mut()
-        .set_by_human(panel_1.id(), Some(hash(2)));
-    region_1
-        .source_text_mut()
-        .set_by_human(EditorialText::new("texto humano 1"), Some(hash(3)));
-    region_1
-        .translation_mut()
-        .set_by_human(EditorialText::new("traducción humana 1"), Some(hash(4)));
-    let _ = region_1.text_mask_mut().propose(Proposal::new(
-        mask_ref(&text_mask_1, AssetRole::TextMask, MaskQuality::Usable),
-        AutomaticProvenance::Model,
-    ));
-    let _ = region_1.bubble_mask_mut().propose(Proposal::new(
-        mask_ref(&bubble_mask_1, AssetRole::BubbleMask, MaskQuality::Usable),
-        AutomaticProvenance::Model,
-    ));
-    region_1.approve(hash(5), hash(5)).unwrap();
-    page_1.set_region_sequence_by_human(vec![region_1.id()]);
-
-    let mut page_2 = Page::new(
-        page_ids[1],
-        chapter.id,
-        NonZeroU32::new(2).unwrap(),
-        page_dimensions[1],
-        ResolutionOrigin::Declared,
-        AssetRef {
-            page_id: source_2.page_id(),
-            role: AssetRole::SourceImage,
-            fingerprint: source_2.fingerprint(),
-        },
-    );
-    let panel_2 = Panel::new(
-        PanelId::generate(&mut ids),
-        page_ids[1],
-        Tracked::from_proposal(Proposal::new(
-            RegionGeometry::from_bbox(rect(0.0, 0.0, 1000.0, 800.0)),
-            AutomaticProvenance::Heuristic,
-        )),
-        0,
-    );
-    let mut region_2 = TextRegion::new(
-        RegionId::generate(&mut ids),
-        page_ids[1],
-        Tracked::from_proposal(Proposal::new(
-            RegionGeometry::from_bbox(rect(120.0, 120.0, 220.0, 140.0)),
-            AutomaticProvenance::Heuristic,
-        )),
-        Tracked::from_proposal(Proposal::new(
-            RegionKind::DialogueBubble,
-            AutomaticProvenance::Heuristic,
-        )),
-        0,
-    )
-    .unwrap();
-    let _ = region_2.source_text_mut().propose(Proposal::new(
-        EditorialText::new("texto fuente 2"),
-        AutomaticProvenance::Model,
-    ));
-    let _ = region_2.translation_mut().propose(Proposal::new(
-        EditorialText::new("traducción 2"),
-        AutomaticProvenance::Model,
-    ));
-    let _ = region_2.text_mask_mut().propose(Proposal::new(
-        mask_ref(&text_mask_2, AssetRole::TextMask, MaskQuality::Usable),
-        AutomaticProvenance::Model,
-    ));
-    let _ = region_2.bubble_mask_mut().propose(Proposal::new(
-        mask_ref(&bubble_mask_2, AssetRole::BubbleMask, MaskQuality::Usable),
-        AutomaticProvenance::Model,
-    ));
-    page_2.set_region_sequence_by_human(vec![region_2.id()]);
-
-    let patch_id = PatchId::generate(&mut ids);
-    let patch = CleanPatch {
-        id: patch_id,
-        page_id: page_ids[0],
-        source_hash: source_1.fingerprint(),
-        mask: mask_ref(&patch_mask_1, AssetRole::PatchMask, MaskQuality::Usable),
-        action: PatchAction::Restore,
-    };
-
-    let content = ChapterContent {
-        chapter: chapter.clone(),
-        pages: vec![
-            PageContent {
-                page: page_1,
-                panels: vec![panel_1],
-                regions: vec![region_1],
-            },
-            PageContent {
-                page: page_2,
-                panels: vec![panel_2],
-                regions: vec![region_2],
-            },
-        ],
-        notes: Vec::new(),
-        patches: vec![patch],
-    };
-    content.validate().unwrap();
-
-    let assets = [
-        &source_1,
-        &source_2,
-        &text_mask_1,
-        &bubble_mask_1,
-        &text_mask_2,
-        &bubble_mask_2,
-        &patch_mask_1,
-    ];
-    project
-        .commit(
-            Precondition::expected([(RevisionScope::Chapter, ProjectRevision::FIRST)]),
-            &command("chapter.import"),
-            |writer| {
-                for asset in assets {
-                    writer.confirm_asset(asset)?;
-                }
-                for page in &content.pages {
-                    writer.insert_page_content(page)?;
-                }
-                for patch in &content.patches {
-                    writer.put_patch(patch)?;
-                }
-                Ok(())
-            },
-        )
-        .unwrap();
-
-    let region_ids = [
-        content.pages[0].regions[0].id(),
-        content.pages[1].regions[0].id(),
-    ];
-    let panel_ids = [
-        content.pages[0].panels[0].id(),
-        content.pages[1].panels[0].id(),
-    ];
-
-    Fixture {
-        directory,
-        root,
-        project: Some(project),
-        chapter_id: chapter.id,
-        page_ids,
-        panel_ids,
-        region_ids,
-        patch_id,
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Dobles de etapa y resultados
-
-#[allow(clippy::type_complexity)]
-struct TestDriver {
-    stage: StageKind,
-    calls: Arc<AtomicUsize>,
-    handler: Box<
-        dyn for<'a> Fn(&StageInput<'a>) -> Result<Box<dyn StageOutcome>, StageError> + Send + Sync,
-    >,
-}
-
-impl TestDriver {
-    fn new<F>(stage: StageKind, handler: F) -> Arc<Self>
-    where
-        F: for<'a> Fn(&StageInput<'a>) -> Result<Box<dyn StageOutcome>, StageError>
-            + Send
-            + Sync
-            + 'static,
-    {
-        Arc::new(Self {
-            stage,
-            calls: Arc::new(AtomicUsize::new(0)),
-            handler: Box::new(handler),
-        })
-    }
-
-    fn calls(&self) -> usize {
-        self.calls.load(Ordering::SeqCst)
-    }
-}
-
-impl StageDriver for TestDriver {
-    fn stage(&self) -> StageKind {
-        self.stage
-    }
-
-    fn execute(&self, input: &StageInput<'_>) -> Result<Box<dyn StageOutcome>, StageError> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        (self.handler)(input)
-    }
-}
-
-fn noop() -> Result<Box<dyn StageOutcome>, StageError> {
-    Ok(Box::new(NoopOutcome))
-}
-
-struct CleanArtOutcome {
-    page_id: PageId,
-    bytes: Vec<u8>,
-}
-
-impl StageOutcome for CleanArtOutcome {
-    fn produced_assets(&self) -> Vec<ProducedAsset> {
-        vec![ProducedAsset {
-            page_id: self.page_id,
-            role: AssetRole::CleanArt,
-            bytes: self.bytes.clone(),
-        }]
-    }
-
-    fn apply(
-        &self,
-        _writer: &mut ChapterWriter<'_>,
-        _published: &[PublishedAsset],
-    ) -> Result<(), StoreError> {
-        Ok(())
-    }
-}
-
-struct ProposeSourceTextOutcome {
-    region_id: RegionId,
-    text: String,
-    provenance: AutomaticProvenance,
-}
-
-impl StageOutcome for ProposeSourceTextOutcome {
-    fn apply(
-        &self,
-        writer: &mut ChapterWriter<'_>,
-        _published: &[PublishedAsset],
-    ) -> Result<(), StoreError> {
-        writer.update_region(self.region_id, |region| {
-            let _ = region.source_text_mut().propose(Proposal::new(
-                EditorialText::new(self.text.clone()),
-                self.provenance,
-            ));
-            Ok(())
-        })
-    }
-}
-
-struct ProposeKindOutcome {
-    region_id: RegionId,
-    kind: RegionKind,
-}
-
-impl StageOutcome for ProposeKindOutcome {
-    fn apply(
-        &self,
-        writer: &mut ChapterWriter<'_>,
-        _published: &[PublishedAsset],
-    ) -> Result<(), StoreError> {
-        writer.update_region(self.region_id, |region| {
-            let _ = region
-                .kind_mut()
-                .propose(Proposal::new(self.kind, AutomaticProvenance::Model));
-            Ok(())
-        })
-    }
-}
-
-struct ProposeWithConfidenceOutcome {
-    region_id: RegionId,
-    text: String,
-    confidence: f32,
-}
-
-impl StageOutcome for ProposeWithConfidenceOutcome {
-    fn apply(
-        &self,
-        writer: &mut ChapterWriter<'_>,
-        _published: &[PublishedAsset],
-    ) -> Result<(), StoreError> {
-        let confidence = Confidence::new(self.confidence).unwrap();
-        writer.update_region(self.region_id, |region| {
-            let _ = region.source_text_mut().propose(
-                Proposal::new(
-                    EditorialText::new(self.text.clone()),
-                    AutomaticProvenance::Model,
-                )
-                .with_confidence(confidence),
-            );
-            Ok(())
-        })
-    }
-}
-
-/// Propone un valor y luego devuelve error: la transacción debe revertir por
-/// completo (estado, huella y confianza atómicos).
-struct ProposeAndFailOutcome {
-    region_id: RegionId,
-    text: String,
-}
-
-impl StageOutcome for ProposeAndFailOutcome {
-    fn apply(
-        &self,
-        writer: &mut ChapterWriter<'_>,
-        _published: &[PublishedAsset],
-    ) -> Result<(), StoreError> {
-        writer.update_region(self.region_id, |region| {
-            let _ = region.source_text_mut().propose(
-                Proposal::new(
-                    EditorialText::new(self.text.clone()),
-                    AutomaticProvenance::Model,
-                )
-                .with_confidence(Confidence::new(0.5).unwrap()),
-            );
-            Ok(())
-        })?;
-        Err(StoreError::NotFound {
-            entity: "fallo de prueba",
-        })
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-enum ForbiddenEdit {
-    SetByHumanProtected,
-    SetByHumanAutomatic,
-    ConfirmByHuman,
-    Approve,
-    MarkReviewed,
-    PutRegion,
-    RemoveRegion,
-}
-
-struct ForbiddenEditOutcome {
-    region_id: RegionId,
-    protected_region: RegionId,
-    edit: ForbiddenEdit,
-}
-
-impl StageOutcome for ForbiddenEditOutcome {
-    fn apply(
-        &self,
-        writer: &mut ChapterWriter<'_>,
-        _published: &[PublishedAsset],
-    ) -> Result<(), StoreError> {
-        match self.edit {
-            ForbiddenEdit::SetByHumanProtected => {
-                writer.update_region(self.protected_region, |region| {
-                    region
-                        .source_text_mut()
-                        .set_by_human(EditorialText::new("cambio humano no permitido"), None);
-                    Ok(())
-                })
-            }
-            ForbiddenEdit::SetByHumanAutomatic => writer.update_region(self.region_id, |region| {
-                region
-                    .source_text_mut()
-                    .set_by_human(EditorialText::new("decisión humana no permitida"), None);
-                Ok(())
-            }),
-            ForbiddenEdit::ConfirmByHuman => writer.update_region(self.region_id, |region| {
-                region
-                    .source_text_mut()
-                    .confirm_by_human(Some(hash(90)))
-                    .map_err(|_| StoreError::UnguardedWrite)
-            }),
-            ForbiddenEdit::Approve => writer.update_region(self.region_id, |region| {
-                region
-                    .approve(hash(91), hash(91))
-                    .map_err(|_| StoreError::UnguardedWrite)
-            }),
-            ForbiddenEdit::MarkReviewed => writer.update_region(self.region_id, |region| {
-                region
-                    .mark_reviewed(hash(92), hash(92))
-                    .map_err(|_| StoreError::UnguardedWrite)
-            }),
-            ForbiddenEdit::PutRegion => {
-                let mut region = writer.region(self.region_id)?.ok_or(StoreError::NotFound {
-                    entity: "la región",
-                })?;
-                region
-                    .source_text_mut()
-                    .set_by_human(EditorialText::new("put no permitido"), None);
-                writer.put_region(&region)
-            }
-            ForbiddenEdit::RemoveRegion => writer.remove_region(self.region_id),
-        }
-    }
-}
-
-fn clean_art_driver() -> Arc<TestDriver> {
-    TestDriver::new(
-        StageKind::Clean,
-        |input| -> Result<Box<dyn StageOutcome>, StageError> {
-            let page_id = match &input.unit.scope {
-                UnitScope::Page(page_id) => *page_id,
-                _ => panic!("Clean debe planificarse por página"),
-            };
-            Ok(Box::new(CleanArtOutcome {
-                page_id,
-                bytes: format!("clean-{page_id}").into_bytes(),
-            }))
-        },
-    )
-}
+use support::*;
 
 // ---------------------------------------------------------------------------
 // 1. Interrupción controlada y reanudación tras reabrir
@@ -1058,7 +150,7 @@ fn cancel_between_units_keeps_confirmed_and_stops_admission() {
         cancel: token,
         ..RunOptions::default()
     };
-    let sink: &dyn crate::ProgressSink = &callback;
+    let sink: &dyn ProgressSink = &callback;
     let report = orchestrator
         .run_blocking(fx.project_mut(), &options, Some(sink))
         .unwrap();
@@ -1178,81 +270,134 @@ fn cancel_during_unit_discards_late_result() {
 // 3. Edición posterior al inicio de la etapa
 
 #[test]
-fn edit_after_start_discards_stale_result_and_keeps_human_edit() {
+fn an_input_edited_after_the_start_discards_the_late_result() {
     let mut fx = fixture();
-    let p1 = fx.page_ids[0];
-    let r1 = fx.region_ids[0];
+    let p2 = fx.page_ids[1];
+    let r2 = fx.region_ids[1];
     let root = fx.root.clone();
     let config = PipelineConfig::new(ConcurrencyLimits::new(1, 1).unwrap());
-    let edited_revision = Arc::new(Mutex::new(None::<ProjectRevision>));
-    let handler_revision = Arc::clone(&edited_revision);
-
-    let driver = TestDriver::new(
-        StageKind::Ocr,
-        move |input| -> Result<Box<dyn StageOutcome>, StageError> {
-            if input.unit.scope != UnitScope::Region(r1) {
-                return noop();
-            }
-            let (mut other, _) = Project::open(&root).unwrap();
-            let command = CommandKind::new("test.concurrent-edit").unwrap();
-            let precondition = other.revisions().unwrap().expect_all();
-            other
-                .commit(precondition, &command, |writer| {
-                    writer.update_region(r1, |region| {
-                        region
-                            .source_text_mut()
-                            .set_by_human(EditorialText::new("edición humana concurrente"), None);
-                        Ok(())
-                    })
+    let key = unit_key(StageKind::Ocr, UnitScope::Region(r2));
+    let edited_box = RegionGeometry::from_bbox(rect(140.0, 140.0, 220.0, 140.0));
+    let handler_box = edited_box.clone();
+    let attempts = AtomicUsize::new(0);
+    let driver = TestDriver::new(StageKind::Ocr, move |input| {
+        if input.unit.scope != UnitScope::Region(r2) {
+            return noop();
+        }
+        let text = if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+            edit_from_another_opening(&root, |writer| {
+                writer.update_region(r2, |region| {
+                    region
+                        .geometry_mut()
+                        .set_by_human(handler_box.clone(), None);
+                    Ok(())
                 })
-                .unwrap();
-            *handler_revision
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-                other.page(p1).unwrap().1.page(p1);
-            Ok(Box::new(ProposeSourceTextOutcome {
-                region_id: r1,
-                text: "propuesta atrasada".to_owned(),
-                provenance: AutomaticProvenance::Model,
-            }))
-        },
+            });
+            "propuesta atrasada"
+        } else {
+            // El resultado atrasado no dejó ni estado ni propuesta.
+            let (other, _) = Project::open(&root).unwrap();
+            let states = other.unit_states().unwrap();
+            assert!(
+                states
+                    .iter()
+                    .all(|unit| unit.state.scope != UnitScope::Region(r2))
+            );
+            let region = &input.chapter.pages[1].regions[0];
+            assert_eq!(region.geometry().value(), &handler_box);
+            assert_eq!(
+                region.source_text().value().unwrap().as_str(),
+                "texto fuente 2"
+            );
+            "propuesta vigente"
+        };
+        Ok(Box::new(ProposeSourceTextOutcome {
+            region_id: r2,
+            text: text.to_owned(),
+            provenance: AutomaticProvenance::Model,
+        }))
+    });
+    let mut orchestrator = Orchestrator::new(config.clone());
+    orchestrator.register_shared(driver.clone());
+    let events = EventLog::default();
+    let report = orchestrator
+        .run_blocking(fx.project_mut(), &RunOptions::default(), Some(&events))
+        .unwrap();
+    assert_eq!(
+        events.of(&key),
+        [
+            UnitProgress::Planned,
+            UnitProgress::Started,
+            UnitProgress::Discarded,
+            UnitProgress::Started,
+            UnitProgress::Confirmed,
+        ]
     );
-    let mut orchestrator = Orchestrator::new(config);
+    assert_eq!(report.outcome_for(&key), Some(UnitOutcome::Executed));
+    assert_eq!(report.discarded, 0);
+    assert_eq!(driver.calls(), 3);
+
+    let region = fx.region(p2, r2);
+    assert_eq!(region.geometry().value(), &edited_box);
+    assert!(region.geometry().is_protected());
+    assert_eq!(
+        region.source_text().value().unwrap().as_str(),
+        "propuesta vigente"
+    );
+    let plan = plan_project(fx.project(), &config).unwrap();
+    assert_eq!(
+        plan_entry(&plan, key.stage, key.scope).state,
+        PlanState::Current
+    );
+}
+
+/// Corregir el texto fuente no cambia lo que lee el OCR: el resultado se
+/// confirma sobre la edición sin repetir la lectura y sin pisarla.
+#[test]
+fn an_edit_outside_the_inputs_keeps_the_result_and_the_human_text() {
+    let mut fx = fixture();
+    let p2 = fx.page_ids[1];
+    let r2 = fx.region_ids[1];
+    let root = fx.root.clone();
+    let config = PipelineConfig::new(ConcurrencyLimits::new(1, 1).unwrap());
+    let driver = TestDriver::new(StageKind::Ocr, move |input| {
+        if input.unit.scope != UnitScope::Region(r2) {
+            return noop();
+        }
+        edit_from_another_opening(&root, |writer| {
+            writer.update_region(r2, |region| {
+                region
+                    .source_text_mut()
+                    .set_by_human(EditorialText::new("edición humana concurrente"), None);
+                Ok(())
+            })
+        });
+        Ok(Box::new(ProposeSourceTextOutcome {
+            region_id: r2,
+            text: "propuesta de la máquina".to_owned(),
+            provenance: AutomaticProvenance::Model,
+        }))
+    });
+    let mut orchestrator = Orchestrator::new(config.clone());
     orchestrator.register_shared(driver.clone());
     let report = orchestrator
         .run_blocking(fx.project_mut(), &RunOptions::default(), None)
         .unwrap();
-    assert_eq!(
-        report.outcome_for(&unit_key(StageKind::Ocr, UnitScope::Region(r1))),
-        Some(UnitOutcome::Discarded)
-    );
-    assert_eq!(report.discarded, 1);
-    assert_eq!(
-        fx.unit_status(StageKind::Ocr, UnitScope::Region(r1)),
-        None,
-        "la unidad descartada no queda vigente ni cambia su estado"
-    );
-    assert_eq!(
-        fx.unit_state(StageKind::Ocr, UnitScope::Region(r1)),
-        None,
-        "no se guardan salidas de una confirmación descartada"
-    );
-    let expected_revision = edited_revision
-        .lock()
-        .unwrap()
-        .expect("el doble capturó la revisión posterior a la edición");
-    assert_eq!(
-        fx.page_revision(p1),
-        expected_revision,
-        "el resultado atrasado no crea revisión"
-    );
+    assert_eq!(report.executed, 2);
+    assert_eq!(report.discarded, 0);
+    assert_eq!(driver.calls(), 2);
 
-    let region = fx.region(p1, r1);
+    let region = fx.region(p2, r2);
     assert_eq!(
         region.source_text().value().unwrap().as_str(),
         "edición humana concurrente"
     );
-    assert!(region.source_text().tracked().unwrap().is_protected());
+    assert!(region.source_text().is_human_decision());
+    let plan = plan_project(fx.project(), &config).unwrap();
+    assert_eq!(
+        plan_entry(&plan, StageKind::Ocr, UnitScope::Region(r2)).state,
+        PlanState::Current
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1479,6 +624,7 @@ fn uncertain_remote_attempt_is_not_retried_without_explicit_relaunch() {
             noop()
         }
     });
+    fx.confirm_stages(&config, &BIBLE_INPUTS);
     let mut orchestrator = Orchestrator::new(config.clone());
     orchestrator.register_shared(driver.clone());
 
@@ -1625,238 +771,27 @@ fn uncertain_remote_attempt_is_not_retried_without_explicit_relaunch() {
 }
 
 // ---------------------------------------------------------------------------
-// 6. Tabla de invalidación
-
-fn key_map(plan: &[UnitPlan]) -> BTreeMap<UnitKey, Fingerprint> {
-    plan.iter()
-        .map(|entry| (entry.unit.key.clone(), entry.unit.input_key))
-        .collect()
-}
-
-fn changed_keys(
-    before: &BTreeMap<UnitKey, Fingerprint>,
-    after: &BTreeMap<UnitKey, Fingerprint>,
-) -> BTreeSet<UnitKey> {
-    assert_eq!(before.len(), after.len());
-    after
-        .iter()
-        .filter(|(key, value)| before.get(*key) != Some(*value))
-        .map(|(key, _)| (*key).clone())
-        .collect()
-}
-
-fn expected_keys(items: &[(StageKind, UnitScope)]) -> BTreeSet<UnitKey> {
-    items
-        .iter()
-        .map(|(stage, scope)| UnitKey::new(*stage, scope.clone()))
-        .collect()
-}
-
-#[test]
-fn invalidation_table_is_local_and_prefix_aware() {
-    let mut fx = fixture();
-    let p1 = fx.page_ids[0];
-    let p2 = fx.page_ids[1];
-    let r1 = fx.region_ids[0];
-    let r2 = fx.region_ids[1];
-    let ch = fx.chapter_id;
-    let config = PipelineConfig::default();
-
-    let plan_base = plan_project(fx.project(), &config).unwrap();
-    let base = key_map(&plan_base);
-
-    // (a) Caja/geometría de una región.
-    fx.edit_region(r1, |region| {
-        region.geometry_mut().set_by_human(
-            RegionGeometry::from_bbox(rect(110.0, 110.0, 210.0, 160.0)),
-            Some(hash(10)),
-        );
-    });
-    let after = key_map(&plan_project(fx.project(), &config).unwrap());
-    assert_eq!(
-        changed_keys(&base, &after),
-        expected_keys(&[
-            (StageKind::Detect, UnitScope::Region(r1)),
-            (StageKind::BubbleSeg, UnitScope::Region(r1)),
-            (StageKind::PanelsOrder, UnitScope::Page(p1)),
-            (StageKind::Classify, UnitScope::Region(r1)),
-            (StageKind::Ocr, UnitScope::Region(r1)),
-            (StageKind::Budget, UnitScope::Region(r1)),
-            (StageKind::Translate, UnitScope::Batch(vec![p1])),
-            (StageKind::SfxAnchor, UnitScope::Page(p1)),
-            (StageKind::Typeset, UnitScope::Page(p1)),
-            (StageKind::Export, UnitScope::Chapter(ch)),
-        ])
-    );
-
-    // (b) Máscara de globo de una región.
-    let before = key_map(&plan_project(fx.project(), &config).unwrap());
-    fx.replace_region_mask(r1, p1, AssetRole::BubbleMask, b"bubble-mask-1-v2");
-    let after = key_map(&plan_project(fx.project(), &config).unwrap());
-    assert_eq!(
-        changed_keys(&before, &after),
-        expected_keys(&[
-            (StageKind::Classify, UnitScope::Region(r1)),
-            (StageKind::EffectiveClassification, UnitScope::Region(r1)),
-            (StageKind::Clean, UnitScope::Page(p1)),
-            (StageKind::Budget, UnitScope::Region(r1)),
-            (StageKind::Translate, UnitScope::Batch(vec![p1])),
-            (StageKind::SfxAnchor, UnitScope::Page(p1)),
-            (StageKind::Typeset, UnitScope::Page(p1)),
-            (StageKind::Export, UnitScope::Chapter(ch)),
-        ])
-    );
-
-    // (b') Máscara de texto: además de la máscara de globo, afecta a la
-    // segmentación de globos.
-    let before = key_map(&plan_project(fx.project(), &config).unwrap());
-    fx.replace_region_mask(r1, p1, AssetRole::TextMask, b"text-mask-1-v2");
-    let after = key_map(&plan_project(fx.project(), &config).unwrap());
-    assert_eq!(
-        changed_keys(&before, &after),
-        expected_keys(&[
-            (StageKind::BubbleSeg, UnitScope::Region(r1)),
-            (StageKind::Classify, UnitScope::Region(r1)),
-            (StageKind::EffectiveClassification, UnitScope::Region(r1)),
-            (StageKind::Clean, UnitScope::Page(p1)),
-            (StageKind::Budget, UnitScope::Region(r1)),
-            (StageKind::Translate, UnitScope::Batch(vec![p1])),
-            (StageKind::SfxAnchor, UnitScope::Page(p1)),
-            (StageKind::Typeset, UnitScope::Page(p1)),
-            (StageKind::Export, UnitScope::Chapter(ch)),
-        ])
-    );
-
-    // (c) Orden/secuencia de lectura: prefijo del capítulo. La limpieza y la
-    // composición dependen de la clasificación efectiva y de la biblia.
-    let before = key_map(&plan_project(fx.project(), &config).unwrap());
-    fx.edit_region(r1, |region| {
-        region.set_reading_order(5);
-    });
-    let after = key_map(&plan_project(fx.project(), &config).unwrap());
-    assert_eq!(
-        changed_keys(&before, &after),
-        expected_keys(&[
-            (StageKind::PanelsOrder, UnitScope::Page(p1)),
-            (StageKind::Bible, UnitScope::Chapter(ch)),
-            (StageKind::EffectiveClassification, UnitScope::Region(r1)),
-            (StageKind::EffectiveClassification, UnitScope::Region(r2)),
-            (StageKind::Clean, UnitScope::Page(p1)),
-            (StageKind::Clean, UnitScope::Page(p2)),
-            (StageKind::Budget, UnitScope::Region(r1)),
-            (StageKind::Budget, UnitScope::Region(r2)),
-            (StageKind::Translate, UnitScope::Batch(vec![p1])),
-            (StageKind::Translate, UnitScope::Batch(vec![p2])),
-            (StageKind::ResolveNotes, UnitScope::Chapter(ch)),
-            (StageKind::SfxAnchor, UnitScope::Page(p1)),
-            (StageKind::SfxAnchor, UnitScope::Page(p2)),
-            (StageKind::Typeset, UnitScope::Page(p1)),
-            (StageKind::Typeset, UnitScope::Page(p2)),
-            (StageKind::Export, UnitScope::Chapter(ch)),
-        ])
-    );
-
-    // (d) Fuente/tipografía en la configuración.
-    let before = key_map(&plan_project(fx.project(), &config).unwrap());
-    let mut typography_config = config.clone();
-    typography_config.set_typography(TypographyConfig {
-        font: Some(FontSpec {
-            family: "Prueba".to_owned(),
-            fingerprint: hash(77),
-            face_index: 0,
-        }),
-        ..TypographyConfig::default()
-    });
-    let after = key_map(&plan_project(fx.project(), &typography_config).unwrap());
-    assert_eq!(
-        changed_keys(&before, &after),
-        expected_keys(&[
-            (StageKind::Budget, UnitScope::Region(r1)),
-            (StageKind::Budget, UnitScope::Region(r2)),
-            (StageKind::Translate, UnitScope::Batch(vec![p1])),
-            (StageKind::Translate, UnitScope::Batch(vec![p2])),
-            (StageKind::SfxAnchor, UnitScope::Page(p1)),
-            (StageKind::SfxAnchor, UnitScope::Page(p2)),
-            (StageKind::Typeset, UnitScope::Page(p1)),
-            (StageKind::Typeset, UnitScope::Page(p2)),
-            (StageKind::Export, UnitScope::Chapter(ch)),
-        ])
-    );
-
-    // (e) Texto fuente.
-    let before = key_map(&plan_project(fx.project(), &config).unwrap());
-    fx.edit_region(r1, |region| {
-        region
-            .source_text_mut()
-            .set_by_human(EditorialText::new("texto actualizado 1"), Some(hash(13)));
-    });
-    let after = key_map(&plan_project(fx.project(), &config).unwrap());
-    assert_eq!(
-        changed_keys(&before, &after),
-        expected_keys(&[
-            (StageKind::Bible, UnitScope::Chapter(ch)),
-            (StageKind::EffectiveClassification, UnitScope::Region(r1)),
-            (StageKind::EffectiveClassification, UnitScope::Region(r2)),
-            (StageKind::Clean, UnitScope::Page(p1)),
-            (StageKind::Clean, UnitScope::Page(p2)),
-            (StageKind::Budget, UnitScope::Region(r1)),
-            (StageKind::Budget, UnitScope::Region(r2)),
-            (StageKind::Translate, UnitScope::Batch(vec![p1])),
-            (StageKind::Translate, UnitScope::Batch(vec![p2])),
-            (StageKind::SfxAnchor, UnitScope::Page(p1)),
-            (StageKind::SfxAnchor, UnitScope::Page(p2)),
-            (StageKind::Typeset, UnitScope::Page(p1)),
-            (StageKind::Typeset, UnitScope::Page(p2)),
-            (StageKind::Export, UnitScope::Chapter(ch)),
-        ])
-    );
-
-    // (f) Parche de limpieza.
-    let before = key_map(&plan_project(fx.project(), &config).unwrap());
-    let patch_id = fx.patch_id;
-    fx.replace_patch_mask(patch_id, p1, b"patch-mask-1-v2");
-    let after = key_map(&plan_project(fx.project(), &config).unwrap());
-    assert_eq!(
-        changed_keys(&before, &after),
-        expected_keys(&[
-            (StageKind::Clean, UnitScope::Page(p1)),
-            (StageKind::Typeset, UnitScope::Page(p1)),
-            (StageKind::Export, UnitScope::Chapter(ch)),
-        ])
-    );
-}
+// 6. Invalidación de unidades remotas
 
 #[test]
 fn edit_marks_remote_units_stale_without_calling_drivers() {
     let mut fx = fixture();
     let ch = fx.chapter_id;
-    let config = PipelineConfig::default();
-    let plan = plan_project(fx.project(), &config).unwrap();
-    let mut remote_units: Vec<(StageKind, UnitScope)> = Vec::new();
-    remote_units.push((StageKind::Bible, UnitScope::Chapter(ch)));
-    for entry in &plan {
-        if entry.unit.key.stage == StageKind::Translate {
-            remote_units.push((StageKind::Translate, entry.unit.key.scope.clone()));
-        }
-    }
-    assert_eq!(remote_units.len(), 3);
+    let config = remote_config(ConcurrencyLimits::new(1, 1).unwrap());
+    fx.confirm_stages(&config, &TRANSLATE_INPUTS);
+    fx.confirm_stages(&config, &[StageKind::Translate]);
+    let remote_units = [
+        (StageKind::Bible, UnitScope::Chapter(ch)),
+        (StageKind::Translate, UnitScope::Batch(vec![fx.page_ids[0]])),
+        (StageKind::Translate, UnitScope::Batch(vec![fx.page_ids[1]])),
+    ];
+    let plan_current = plan_project(fx.project(), &config).unwrap();
     for (stage, scope) in &remote_units {
-        let key = fingerprint_of(&plan, *stage, scope.clone());
-        fx.set_unit_state(
-            UnitState {
-                stage: *stage,
-                scope: scope.clone(),
-                status: UnitStatus::Current,
-                input_key: Some(key),
-            },
-            &[],
+        assert_eq!(
+            plan_entry(&plan_current, *stage, scope.clone()).state,
+            PlanState::Current
         );
     }
-    let plan_current = plan_project(fx.project(), &config).unwrap();
-    assert_eq!(
-        plan_entry(&plan_current, StageKind::Bible, UnitScope::Chapter(ch)).state,
-        PlanState::Current
-    );
 
     // Una edición de texto fuente cambia el prefijo y marca obsoletas las
     // unidades remotas sin ejecutarlas.
@@ -2292,6 +1227,7 @@ async fn async_entry_does_not_block_worker_and_matches_blocking_result() {
     };
     let (async_result, _) = tokio::join!(run_future, checker);
     let (project_async, async_report) = async_result.unwrap();
+    let async_report = async_report.unwrap();
     assert!(
         observed_timer.load(Ordering::SeqCst),
         "el temporizador async debe avanzar mientras la etapa bloqueante corre"
@@ -2434,7 +1370,7 @@ fn pipeline_confirmation_rejects_forbidden_edits() {
         let rev_p2 = fx.page_revision(p2);
         let region_p1_before = fx.region(p1, r1);
         let region_p2_before = fx.region(p2, r2);
-        let commit_before = fx.project().revisions().unwrap().commit();
+        let scopes_before = fx.project().revisions().unwrap().scopes().clone();
         let driver = TestDriver::new(StageKind::ResolveNotes, move |_input| {
             Ok(Box::new(ForbiddenEditOutcome {
                 region_id: r2,
@@ -2445,25 +1381,21 @@ fn pipeline_confirmation_rejects_forbidden_edits() {
         let mut orchestrator =
             Orchestrator::new(PipelineConfig::new(ConcurrencyLimits::new(1, 1).unwrap()));
         orchestrator.register_shared(driver);
-        let result = orchestrator.run_blocking(fx.project_mut(), &RunOptions::default(), None);
-        assert!(
-            matches!(
-                &result,
-                Err(PipelineError::Store(StoreError::UnguardedWrite))
-            ),
-            "la edición prohibida {edit:?} debe fallar con UnguardedWrite: {result:?}"
-        );
+        let report = orchestrator
+            .run_blocking(fx.project_mut(), &RunOptions::default(), None)
+            .unwrap();
+        assert_eq!(report.failed, 1, "{edit:?}");
         assert_eq!(
             fx.unit_status(StageKind::ResolveNotes, UnitScope::Chapter(chapter)),
-            None,
-            "una confirmación rechazada no guarda estado"
+            Some(UnitStatus::Failed),
+            "la edición prohibida {edit:?} solo hace fallar su unidad"
         );
         assert_eq!(fx.page_revision(p1), rev_p1);
         assert_eq!(fx.page_revision(p2), rev_p2);
         assert_eq!(
-            fx.project().revisions().unwrap().commit(),
-            commit_before,
-            "la transacción fallida no crea revisión"
+            fx.project().revisions().unwrap().scopes(),
+            &scopes_before,
+            "la transacción fallida no avanza ningún alcance"
         );
         assert_eq!(fx.region(p1, r1), region_p1_before);
         assert_eq!(fx.region(p2, r2), region_p2_before);
@@ -2474,64 +1406,49 @@ fn pipeline_confirmation_rejects_forbidden_edits() {
 // 10. Vigencia coherente de entradas y alcances
 
 #[test]
-fn edit_triggered_on_planned_event_prevents_confirmation_with_old_inputs() {
+fn an_edit_between_plan_and_dispatch_is_never_confirmed_with_old_inputs() {
     let mut fx = fixture();
-    let p1 = fx.page_ids[0];
     let r1 = fx.region_ids[0];
     let root = fx.root.clone();
-    let edited_revision = Arc::new(Mutex::new(None::<ProjectRevision>));
-    let callback_revision = Arc::clone(&edited_revision);
-    let edited = Arc::new(AtomicBool::new(false));
-    let callback_edited = Arc::clone(&edited);
-    let driver = TestDriver::new(StageKind::Ocr, |_input| noop());
+    let key = unit_key(StageKind::Ocr, UnitScope::Region(r1));
+    let edited = AtomicBool::new(false);
+    let log = EventLog::default();
+    let events = log.clone();
+    let planned = key.clone();
     let callback = CallbackProgress(move |event: ProgressEvent| {
         if event.state == UnitProgress::Planned
-            && event.unit == unit_key(StageKind::Ocr, UnitScope::Region(r1))
-            && !callback_edited.swap(true, Ordering::SeqCst)
+            && event.unit == planned
+            && !edited.swap(true, Ordering::SeqCst)
         {
-            let (mut other, _) = Project::open(&root).unwrap();
-            let command = CommandKind::new("test.planned-edit").unwrap();
-            let precondition = other.revisions().unwrap().expect_all();
-            other
-                .commit(precondition, &command, |writer| {
-                    writer.update_region(r1, |region| {
-                        region
-                            .source_text_mut()
-                            .set_by_human(EditorialText::new("edición antes del despacho"), None);
-                        Ok(())
-                    })
+            edit_from_another_opening(&root, |writer| {
+                writer.update_region(r1, |region| {
+                    region.geometry_mut().set_by_human(
+                        RegionGeometry::from_bbox(rect(130.0, 130.0, 200.0, 150.0)),
+                        None,
+                    );
+                    Ok(())
                 })
-                .unwrap();
-            *callback_revision
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-                other.page(p1).unwrap().1.page(p1);
+            });
         }
+        events.emit(event);
     });
-    let mut orchestrator =
-        Orchestrator::new(PipelineConfig::new(ConcurrencyLimits::new(1, 1).unwrap()));
+    let driver = TestDriver::new(StageKind::Ocr, |_input| noop());
+    let config = PipelineConfig::new(ConcurrencyLimits::new(1, 1).unwrap());
+    let mut orchestrator = Orchestrator::new(config.clone());
     orchestrator.register_shared(driver);
     let report = orchestrator
         .run_blocking(fx.project_mut(), &RunOptions::default(), Some(&callback))
         .unwrap();
+    assert!(log.of(&key).contains(&UnitProgress::Discarded));
+    assert_eq!(report.outcome_for(&key), Some(UnitOutcome::Executed));
+    let plan = plan_project(fx.project(), &config).unwrap();
+    let entry = plan_entry(&plan, StageKind::Ocr, UnitScope::Region(r1));
+    assert_eq!(entry.state, PlanState::Current);
     assert_eq!(
-        report.outcome_for(&unit_key(StageKind::Ocr, UnitScope::Region(r1))),
-        Some(UnitOutcome::Discarded)
+        report.unit(&key).unwrap().input_key,
+        entry.unit.input_key,
+        "solo se confirma el resultado calculado con la geometría nueva"
     );
-    assert_eq!(report.discarded, 1);
-    assert_eq!(fx.unit_status(StageKind::Ocr, UnitScope::Region(r1)), None);
-    assert_eq!(
-        fx.region(p1, r1).source_text().value().unwrap().as_str(),
-        "edición antes del despacho"
-    );
-    assert_eq!(
-        fx.page_revision(p1),
-        edited_revision
-            .lock()
-            .unwrap()
-            .expect("el callback capturó la revisión")
-    );
-    assert!(edited.load(Ordering::SeqCst));
 }
 
 #[test]
@@ -2565,16 +1482,28 @@ fn edit_outside_translate_batch_discards_late_result() {
             noop()
         },
     );
+    fx.confirm_stages(&config, &TRANSLATE_INPUTS);
     let mut orchestrator = Orchestrator::new(config);
-    orchestrator.register_shared(driver);
+    orchestrator.register_shared(driver.clone());
     let options = RunOptions::default().with_authorization(authorization(chapter));
     let report = orchestrator
         .run_blocking(fx.project_mut(), &options, None)
         .unwrap();
-    assert_eq!(
-        report.outcome_for(&unit_key(StageKind::Translate, UnitScope::Batch(vec![p1]))),
-        Some(UnitOutcome::Discarded)
+    let discarded = report
+        .unit(&unit_key(StageKind::Translate, UnitScope::Batch(vec![p1])))
+        .unwrap();
+    assert_eq!(discarded.outcome, UnitOutcome::Discarded);
+    assert!(
+        discarded.uncertain,
+        "el informe avisa del envío sin resultado"
     );
+    assert_eq!(report.uncertain, 1);
+    // La edición dejó obsoleta la biblia: el lote siguiente no se envía.
+    assert_eq!(
+        report.outcome_for(&unit_key(StageKind::Translate, UnitScope::Batch(vec![p2]))),
+        Some(UnitOutcome::Blocked)
+    );
+    assert_eq!(driver.calls(), 1);
     assert_eq!(
         fx.unit_status(StageKind::Translate, UnitScope::Batch(vec![p1])),
         Some(UnitStatus::Uncertain),
@@ -2593,59 +1522,65 @@ fn edit_outside_translate_batch_discards_late_result() {
 }
 
 #[test]
-fn chapter_guide_change_during_typeset_or_budget_discards_late_result() {
+fn a_guide_change_during_typeset_or_budget_only_discards_what_reads_it() {
+    let larger_font = |style: &mut StyleGuide| {
+        style.typography.font_size =
+            Some(musubi_domain::style::FontSizeRange::new(8.0, 20.0).unwrap());
+    };
+    // El idioma de destino no cambia la tipografía ni las medidas.
+    let other_target = |style: &mut StyleGuide| style.target = TargetLanguage::EuropeanSpanish;
     for stage in [StageKind::Typeset, StageKind::Budget] {
-        let mut fx = fixture();
-        let root = fx.root.clone();
-        let edited = Arc::new(AtomicBool::new(false));
-        let handler_edited = Arc::clone(&edited);
-        let first_key = {
-            let plan = plan_project(
-                fx.project(),
-                &PipelineConfig::new(ConcurrencyLimits::new(1, 1).unwrap()),
-            )
-            .unwrap();
-            plan.into_iter()
+        for (discarded, change) in [
+            (true, &larger_font as &dyn Fn(&mut StyleGuide)),
+            (false, &other_target),
+        ] {
+            let mut fx = fixture();
+            let config = PipelineConfig::new(ConcurrencyLimits::new(1, 1).unwrap());
+            let first = plan_project(fx.project(), &config)
+                .unwrap()
+                .into_iter()
                 .find(|entry| entry.unit.key.stage == stage)
                 .expect("la etapa debe planificarse")
                 .unit
-                .key
-        };
-        let driver = TestDriver::new(stage, move |_input| {
-            if !handler_edited.swap(true, Ordering::SeqCst) {
-                let (mut other, _) = Project::open(&root).unwrap();
-                let (content, _) = other.load().unwrap();
-                let mut updated = content.chapter.clone();
-                updated.style = ChapterStyle {
-                    target: Some(TargetLanguage::EuropeanSpanish),
-                };
-                let command = CommandKind::new("test.chapter-style-edit").unwrap();
-                let precondition = other.revisions().unwrap().expect_all();
-                other
-                    .commit(precondition, &command, |writer| {
-                        writer.put_chapter(&updated)
-                    })
-                    .unwrap();
-            }
-            noop()
-        });
-        let mut orchestrator =
-            Orchestrator::new(PipelineConfig::new(ConcurrencyLimits::new(1, 1).unwrap()));
-        orchestrator.register_shared(driver);
-        let report = orchestrator
-            .run_blocking(fx.project_mut(), &RunOptions::default(), None)
-            .unwrap();
-        assert_eq!(
-            report.outcome_for(&first_key),
-            Some(UnitOutcome::Discarded),
-            "un cambio de guía de capítulo invalida {stage:?}"
-        );
-        assert_eq!(fx.unit_status(stage, first_key.scope.clone()), None);
-        let (content, _) = fx.project().load().unwrap();
-        assert_eq!(
-            content.chapter.style.target,
-            Some(TargetLanguage::EuropeanSpanish)
-        );
+                .key;
+            let started = Gate::new();
+            let release = Gate::new();
+            let handler_started = Arc::clone(&started);
+            let handler_release = Arc::clone(&release);
+            let driver = TestDriver::new(stage, move |_input| {
+                handler_started.release();
+                assert!(handler_release.wait(Duration::from_secs(5)));
+                noop()
+            });
+            let mut orchestrator = Orchestrator::new(config);
+            orchestrator.register_shared(driver.clone());
+            let events = EventLog::default();
+            let sink = events.clone();
+            let root = fx.root.clone();
+            let series_path = fx.series_path.clone();
+            let mut project = fx.take_project();
+            let run = std::thread::spawn(move || {
+                orchestrator
+                    .run_blocking(&mut project, &RunOptions::default(), Some(&sink))
+                    .unwrap()
+            });
+            assert!(started.wait(Duration::from_secs(5)));
+            let (mut other, _) = Project::open(&root).unwrap();
+            adopt_series(&mut other, &series_path, |writer| {
+                let mut style = writer.current()?.series().style.clone();
+                change(&mut style);
+                writer.set_style(&style)
+            });
+            release.release();
+            let report = run.join().unwrap();
+            assert_eq!(
+                events.of(&first).contains(&UnitProgress::Discarded),
+                discarded,
+                "{stage:?}"
+            );
+            assert_eq!(report.outcome_for(&first), Some(UnitOutcome::Executed));
+            assert_eq!(driver.calls(), if discarded { 3 } else { 2 });
+        }
     }
 }
 
@@ -2657,7 +1592,17 @@ fn typeset_page_discards_result_after_edit_on_other_page() {
     let r1 = fx.region_ids[0];
     let r2 = fx.region_ids[1];
     let root = fx.root.clone();
-    let config = PipelineConfig::new(ConcurrencyLimits::new(1, 1).unwrap());
+    // El tipo efectivo de p1 depende de la biblia, que lee el guion de p2.
+    let config = remote_config(ConcurrencyLimits::new(1, 1).unwrap());
+    fx.confirm_stages(
+        &config,
+        &[
+            StageKind::Ocr,
+            StageKind::Bible,
+            StageKind::EffectiveClassification,
+        ],
+    );
+    let attempts = AtomicUsize::new(0);
     let started = Gate::new();
     let release = Gate::new();
     let handler_started = Arc::clone(&started);
@@ -2665,7 +1610,9 @@ fn typeset_page_discards_result_after_edit_on_other_page() {
     let driver = TestDriver::new(
         StageKind::Typeset,
         move |input| -> Result<Box<dyn StageOutcome>, StageError> {
-            if input.unit.scope == UnitScope::Page(p1) {
+            if input.unit.scope == UnitScope::Page(p1)
+                && attempts.fetch_add(1, Ordering::SeqCst) == 0
+            {
                 handler_started.release();
                 assert!(
                     handler_release.wait(Duration::from_secs(5)),
@@ -2684,11 +1631,13 @@ fn typeset_page_discards_result_after_edit_on_other_page() {
     let kind_before = *fx.region(p1, r1).kind().value();
     let mut orchestrator = Orchestrator::new(config.clone());
     orchestrator.register_shared(driver.clone());
+    let events = EventLog::default();
+    let sink = events.clone();
     let project = fx.take_project();
     let run_thread = std::thread::spawn(move || {
         let mut project = project;
         let report = orchestrator
-            .run_blocking(&mut project, &RunOptions::default(), None)
+            .run_blocking(&mut project, &RunOptions::default(), Some(&sink))
             .unwrap();
         (project, report, driver)
     });
@@ -2710,34 +1659,21 @@ fn typeset_page_discards_result_after_edit_on_other_page() {
             })
         })
         .unwrap();
-    let commit_after_edit = other.revisions().unwrap().commit();
     drop(other);
     release.release();
 
     let (project, report, _) = run_thread.join().unwrap();
     let key = unit_key(StageKind::Typeset, UnitScope::Page(p1));
-    assert_eq!(
-        report.outcome_for(&key),
-        Some(UnitOutcome::Discarded),
+    assert!(
+        events.of(&key).contains(&UnitProgress::Discarded),
         "Typeset p1 debe descartarse si cambia una página de su huella"
     );
-    assert_eq!(
-        project.revisions().unwrap().commit(),
-        commit_after_edit,
-        "el resultado descartado no crea revisión"
-    );
+    assert_eq!(report.outcome_for(&key), Some(UnitOutcome::Executed));
     let plan = plan_project(&project, &config).unwrap();
     assert_eq!(
-        plan_entry(&plan, StageKind::Typeset, UnitScope::Page(p1)).state,
-        PlanState::Pending,
-        "la unidad descartada no queda vigente"
-    );
-    let states = project.unit_states().unwrap();
-    assert!(
-        states.iter().all(|unit| {
-            !(unit.state.stage == StageKind::Typeset && unit.state.scope == UnitScope::Page(p1))
-        }),
-        "la unidad descartada no guarda estado ni salida"
+        report.unit(&key).unwrap().input_key,
+        fingerprint_of(&plan, StageKind::Typeset, UnitScope::Page(p1)),
+        "solo se confirma la escena calculada con las entradas nuevas"
     );
     let (page_1, _) = project.page(p1).unwrap();
     assert_eq!(page_1.page.id(), p1);
@@ -2775,6 +1711,7 @@ fn ocr_discards_result_after_chapter_source_language_change() {
     let r1 = fx.region_ids[0];
     let root = fx.root.clone();
     let config = PipelineConfig::new(ConcurrencyLimits::new(1, 1).unwrap());
+    let attempts = AtomicUsize::new(0);
     let started = Gate::new();
     let release = Gate::new();
     let handler_started = Arc::clone(&started);
@@ -2782,7 +1719,9 @@ fn ocr_discards_result_after_chapter_source_language_change() {
     let driver = TestDriver::new(
         StageKind::Ocr,
         move |input| -> Result<Box<dyn StageOutcome>, StageError> {
-            if input.unit.scope == UnitScope::Region(r1) {
+            if input.unit.scope == UnitScope::Region(r1)
+                && attempts.fetch_add(1, Ordering::SeqCst) == 0
+            {
                 handler_started.release();
                 assert!(
                     handler_release.wait(Duration::from_secs(5)),
@@ -2801,11 +1740,13 @@ fn ocr_discards_result_after_chapter_source_language_change() {
     let kind_before = *fx.region(p1, r1).kind().value();
     let mut orchestrator = Orchestrator::new(config.clone());
     orchestrator.register_shared(driver.clone());
+    let events = EventLog::default();
+    let sink = events.clone();
     let project = fx.take_project();
     let run_thread = std::thread::spawn(move || {
         let mut project = project;
         let report = orchestrator
-            .run_blocking(&mut project, &RunOptions::default(), None)
+            .run_blocking(&mut project, &RunOptions::default(), Some(&sink))
             .unwrap();
         (project, report, driver)
     });
@@ -2825,34 +1766,21 @@ fn ocr_discards_result_after_chapter_source_language_change() {
             writer.put_chapter(&updated)
         })
         .unwrap();
-    let commit_after_edit = other.revisions().unwrap().commit();
     drop(other);
     release.release();
 
     let (project, report, _) = run_thread.join().unwrap();
     let key = unit_key(StageKind::Ocr, UnitScope::Region(r1));
-    assert_eq!(
-        report.outcome_for(&key),
-        Some(UnitOutcome::Discarded),
+    assert!(
+        events.of(&key).contains(&UnitProgress::Discarded),
         "Ocr debe descartarse si cambia el idioma de origen del capítulo"
     );
-    assert_eq!(
-        project.revisions().unwrap().commit(),
-        commit_after_edit,
-        "el resultado descartado no crea revisión"
-    );
+    assert_eq!(report.outcome_for(&key), Some(UnitOutcome::Executed));
     let plan = plan_project(&project, &config).unwrap();
     assert_eq!(
-        plan_entry(&plan, StageKind::Ocr, UnitScope::Region(r1)).state,
-        PlanState::Pending,
-        "la unidad descartada no queda vigente"
-    );
-    let states = project.unit_states().unwrap();
-    assert!(
-        states.iter().all(|unit| {
-            !(unit.state.stage == StageKind::Ocr && unit.state.scope == UnitScope::Region(r1))
-        }),
-        "la unidad descartada no guarda estado ni salida"
+        report.unit(&key).unwrap().input_key,
+        fingerprint_of(&plan, StageKind::Ocr, UnitScope::Region(r1)),
+        "solo se confirma la lectura hecha con el idioma nuevo"
     );
     let (page_1, _) = project.page(p1).unwrap();
     let region_1 = page_1
@@ -2884,6 +1812,7 @@ fn remote_interruption_leaves_uncertain_without_automatic_retry() {
         StageKind::Bible,
         |_input| -> Result<Box<dyn StageOutcome>, StageError> { Err(StageError::Interrupted) },
     );
+    fx.confirm_stages(&config, &BIBLE_INPUTS);
     let mut orchestrator = Orchestrator::new(config);
     orchestrator.register_shared(driver.clone());
     let options = RunOptions::default().with_authorization(authorization(chapter));
@@ -2915,6 +1844,8 @@ fn remote_consent_checks_target_and_image_modality_before_uncertain() {
     let chapter = fx.chapter_id;
     let key = unit_key(StageKind::Bible, UnitScope::Chapter(chapter));
     let driver = TestDriver::new(StageKind::Bible, |_input| noop());
+
+    fx.confirm_stages(&PipelineConfig::default(), &BIBLE_INPUTS);
 
     // Sin destino configurado no se despacha aunque haya autorización.
     let mut orchestrator =
@@ -3019,7 +1950,7 @@ fn local_only_rejects_authorization_and_local_stage_receives_none() {
 
     let invalid = RunOptions {
         local_only: true,
-        authorization: Some(authorization(chapter)),
+        authorization: Some(authorization(chapter).into()),
         ..RunOptions::default()
     };
     let result = orchestrator.run_blocking(fx.project_mut(), &invalid, None);
@@ -3104,7 +2035,6 @@ fn publish_and_apply_failures_do_not_confirm_units() {
     let chapter = fx.chapter_id;
     let before_region = fx.region(p2, r2);
     let before_revision = fx.page_revision(p2);
-    let before_commit = fx.project().revisions().unwrap().commit();
     let driver = TestDriver::new(StageKind::ResolveNotes, move |_input| {
         Ok(Box::new(ProposeAndFailOutcome {
             region_id: r2,
@@ -3114,20 +2044,16 @@ fn publish_and_apply_failures_do_not_confirm_units() {
     let mut orchestrator =
         Orchestrator::new(PipelineConfig::new(ConcurrencyLimits::new(1, 1).unwrap()));
     orchestrator.register_shared(driver);
-    let result = orchestrator.run_blocking(fx.project_mut(), &RunOptions::default(), None);
-    assert!(matches!(
-        result,
-        Err(PipelineError::Store(StoreError::NotFound {
-            entity: "fallo de prueba"
-        }))
-    ));
+    let report = orchestrator
+        .run_blocking(fx.project_mut(), &RunOptions::default(), None)
+        .unwrap();
+    assert_eq!(report.failed, 1);
     assert_eq!(
         fx.unit_status(StageKind::ResolveNotes, UnitScope::Chapter(chapter)),
-        None
+        Some(UnitStatus::Failed)
     );
     assert_eq!(fx.region(p2, r2), before_region);
     assert_eq!(fx.page_revision(p2), before_revision);
-    assert_eq!(fx.project().revisions().unwrap().commit(), before_commit);
 
     // Fallo de publicación: la unidad local queda Failed sin salida.
     let mut fx = fixture();
@@ -3177,130 +2103,7 @@ fn publish_and_apply_failures_do_not_confirm_units() {
 }
 
 // ---------------------------------------------------------------------------
-// 16. Huellas: biblia/clasificación efectiva, budget, Tracked y remote_images
-
-#[test]
-fn bible_change_invalidates_effective_clean_typeset_and_export() {
-    let fx = fixture();
-    let p1 = fx.page_ids[0];
-    let p2 = fx.page_ids[1];
-    let r1 = fx.region_ids[0];
-    let r2 = fx.region_ids[1];
-    let chapter = fx.chapter_id;
-    let config = PipelineConfig::default();
-    let before = key_map(&plan_project(fx.project(), &config).unwrap());
-    let mut changed_config = config.clone();
-    changed_config.set_version(StageVersion::new(
-        StageKind::Bible,
-        "2",
-        "modelo",
-        "prompt",
-        "esquema",
-    ));
-    let after = key_map(&plan_project(fx.project(), &changed_config).unwrap());
-    let changed = changed_keys(&before, &after);
-    for key in expected_keys(&[
-        (StageKind::Bible, UnitScope::Chapter(chapter)),
-        (StageKind::EffectiveClassification, UnitScope::Region(r1)),
-        (StageKind::EffectiveClassification, UnitScope::Region(r2)),
-        (StageKind::Clean, UnitScope::Page(p1)),
-        (StageKind::Clean, UnitScope::Page(p2)),
-        (StageKind::Budget, UnitScope::Region(r1)),
-        (StageKind::Budget, UnitScope::Region(r2)),
-        (StageKind::Translate, UnitScope::Batch(vec![p1])),
-        (StageKind::Translate, UnitScope::Batch(vec![p2])),
-        (StageKind::SfxAnchor, UnitScope::Page(p1)),
-        (StageKind::SfxAnchor, UnitScope::Page(p2)),
-        (StageKind::Typeset, UnitScope::Page(p1)),
-        (StageKind::Typeset, UnitScope::Page(p2)),
-        (StageKind::Export, UnitScope::Chapter(chapter)),
-    ]) {
-        assert!(changed.contains(&key), "debe cambiar {key:?}");
-    }
-}
-
-#[test]
-fn effective_classification_config_invalidates_all_derived_units() {
-    let fx = fixture();
-    let p1 = fx.page_ids[0];
-    let p2 = fx.page_ids[1];
-    let r1 = fx.region_ids[0];
-    let r2 = fx.region_ids[1];
-    let chapter = fx.chapter_id;
-    let config = PipelineConfig::default();
-    let base = key_map(&plan_project(fx.project(), &config).unwrap());
-
-    let mut versioned = config.clone();
-    versioned.set_version(StageVersion::new(
-        StageKind::EffectiveClassification,
-        "2",
-        "modelo",
-        "prompt",
-        "esquema",
-    ));
-    let mut configured = config.clone();
-    configured.set_stage_setting(StageKind::EffectiveClassification, "umbral", "0.6");
-
-    for (label, changed_config) in [("versión", versioned), ("ajustes", configured)] {
-        let changed = changed_keys(
-            &base,
-            &key_map(&plan_project(fx.project(), &changed_config).unwrap()),
-        );
-        assert_eq!(
-            changed,
-            expected_keys(&[
-                (StageKind::EffectiveClassification, UnitScope::Region(r1)),
-                (StageKind::EffectiveClassification, UnitScope::Region(r2)),
-                (StageKind::Clean, UnitScope::Page(p1)),
-                (StageKind::Clean, UnitScope::Page(p2)),
-                (StageKind::Budget, UnitScope::Region(r1)),
-                (StageKind::Budget, UnitScope::Region(r2)),
-                (StageKind::SfxAnchor, UnitScope::Page(p1)),
-                (StageKind::SfxAnchor, UnitScope::Page(p2)),
-                (StageKind::Translate, UnitScope::Batch(vec![p1])),
-                (StageKind::Translate, UnitScope::Batch(vec![p2])),
-                (StageKind::Typeset, UnitScope::Page(p1)),
-                (StageKind::Typeset, UnitScope::Page(p2)),
-                (StageKind::Export, UnitScope::Chapter(chapter)),
-            ]),
-            "un cambio de {label} de EffectiveClassification debe invalidar sus derivados"
-        );
-    }
-}
-
-#[test]
-fn effective_kind_change_invalidates_clean_typeset_and_export() {
-    let mut fx = fixture();
-    let p2 = fx.page_ids[1];
-    let r2 = fx.region_ids[1];
-    let chapter = fx.chapter_id;
-    let config = PipelineConfig::default();
-    let before = key_map(&plan_project(fx.project(), &config).unwrap());
-    // En S1.4 la sugerencia de biblia no se persiste en la región; el tipo
-    // efectivo se modela con el tipo vigente y la huella de la biblia. Un
-    // cambio de tipo o de biblia que cambie el tipo efectivo invalida la
-    // limpieza y, a través del arte limpio, la composición y la exportación.
-    fx.edit_region(r2, |region| {
-        region
-            .kind_mut()
-            .set_by_human(RegionKind::NarrationBox, None);
-    });
-    let changed = changed_keys(
-        &before,
-        &key_map(&plan_project(fx.project(), &config).unwrap()),
-    );
-    for key in expected_keys(&[
-        (StageKind::EffectiveClassification, UnitScope::Region(r2)),
-        (StageKind::Clean, UnitScope::Page(p2)),
-        (StageKind::Budget, UnitScope::Region(r2)),
-        (StageKind::Translate, UnitScope::Batch(vec![p2])),
-        (StageKind::SfxAnchor, UnitScope::Page(p2)),
-        (StageKind::Typeset, UnitScope::Page(p2)),
-        (StageKind::Export, UnitScope::Chapter(chapter)),
-    ]) {
-        assert!(changed.contains(&key), "debe cambiar {key:?}");
-    }
-}
+// 16. Huellas: budget, Tracked y remote_images
 
 #[test]
 fn budget_uses_source_dimensions_and_text_mask() {
@@ -3332,8 +2135,8 @@ fn budget_uses_source_dimensions_and_text_mask() {
         assert!(!source_changed.contains(&unit_key(StageKind::Translate, batch)));
     }
 
-    // Cambiar solo las dimensiones de p1 invalida su presupuesto y su lote,
-    // pero no los de p2.
+    // Cambiar solo las dimensiones de p1 invalida su presupuesto, pero no el
+    // de p2. El lote depende del `max_chars` guardado, no de las dimensiones.
     let other_dimensions = PageDimensions::new(
         PixelSize::new(1200, 1800).unwrap(),
         PhysicalSize::new(600.0, 900.0).unwrap(),
@@ -3354,14 +2157,12 @@ fn budget_uses_source_dimensions_and_text_mask() {
         StageKind::Budget,
         UnitScope::Region(base_fx.region_ids[1])
     )));
-    assert!(dimensions_changed.contains(&unit_key(
-        StageKind::Translate,
-        UnitScope::Batch(vec![base_fx.page_ids[0]])
-    )));
-    assert!(!dimensions_changed.contains(&unit_key(
-        StageKind::Translate,
-        UnitScope::Batch(vec![base_fx.page_ids[1]])
-    )));
+    for page in base_fx.page_ids {
+        assert!(!dimensions_changed.contains(&unit_key(
+            StageKind::Translate,
+            UnitScope::Batch(vec![page])
+        )));
+    }
 
     let mut fx = fixture();
     let r1 = fx.region_ids[0];
@@ -3489,7 +2290,7 @@ fn remote_images_are_hashed_only_when_enabled() {
 }
 
 // ---------------------------------------------------------------------------
-// 17. Versiones/ajustes de etapa y notas al final del capítulo
+// 17. Versiones y ajustes de etapa
 
 #[test]
 fn stage_version_and_settings_invalidate_only_their_units() {
@@ -3530,52 +2331,13 @@ fn stage_version_and_settings_invalidate_only_their_units() {
     );
 }
 
-#[test]
-fn chapter_end_notes_plan_and_confirm_chapter_typeset() {
-    let style = StyleGuide {
-        notes: NotePolicy {
-            destination: NoteDestination::ChapterEnd,
-            ..NotePolicy::default()
-        },
-        ..StyleGuide::default()
-    };
-    let mut fx = fixture_with_style(style);
-    let chapter = fx.chapter_id;
-    let config = PipelineConfig::new(ConcurrencyLimits::new(2, 2).unwrap());
-    let plan = plan_project(fx.project(), &config).unwrap();
-    assert_eq!(
-        plan_entry(&plan, StageKind::Typeset, UnitScope::Chapter(chapter)).state,
-        PlanState::Pending
-    );
-    let default_fx = fixture();
-    let default_plan = plan_project(default_fx.project(), &PipelineConfig::default()).unwrap();
-    assert!(
-        default_plan
-            .iter()
-            .all(|entry| !(entry.unit.key.stage == StageKind::Typeset
-                && matches!(entry.unit.key.scope, UnitScope::Chapter(_))))
-    );
-
-    let driver = TestDriver::new(StageKind::Typeset, |_input| noop());
-    let mut orchestrator = Orchestrator::new(config);
-    orchestrator.register_shared(driver);
-    let report = orchestrator
-        .run_blocking(fx.project_mut(), &RunOptions::default(), None)
-        .unwrap();
-    assert_eq!(report.executed, 3);
-    assert_eq!(
-        fx.unit_status(StageKind::Typeset, UnitScope::Chapter(chapter)),
-        Some(UnitStatus::Current)
-    );
-}
-
 // ---------------------------------------------------------------------------
 // 18. Redacción de Debug y errores seguros
 
 #[test]
 fn stage_settings_and_version_debug_redact_values() {
-    let mut settings = crate::StageSettings::new();
-    settings.set("endpoint", "https://secreto.example/ruta-privada");
+    let mut settings = StageSettings::new();
+    settings.set("clave-secreto", "https://secreto.example/ruta-privada");
     let version = StageVersion::new(
         StageKind::Bible,
         "1",
@@ -3586,10 +2348,18 @@ fn stage_settings_and_version_debug_redact_values() {
     let mut config = remote_config(ConcurrencyLimits::new(1, 1).unwrap());
     config.set_stage_setting(
         StageKind::Bible,
-        "endpoint",
+        "clave-secreto",
         "https://secreto.example/ruta-privada",
     );
     config.set_version(version.clone());
+    config.set_typography(TypographyConfig {
+        font: Some(FontSpec {
+            family: "familia-secreto".to_owned(),
+            fingerprint: hash(77),
+            face_index: 0,
+        }),
+        ..TypographyConfig::default()
+    });
     for rendered in [
         format!("{settings:?}"),
         format!("{version:?}"),
@@ -3642,7 +2412,7 @@ fn pipeline_error_formatting_and_source_do_not_expose_paths() {
     assert!(!rendered_error_chain(&store_error).contains(secret));
 
     let variants = [
-        PipelineError::Config(crate::ConfigError::ZeroLimit { field: "cpu_tasks" }),
+        PipelineError::Config(ConfigError::ZeroLimit { field: "cpu_tasks" }),
         PipelineError::BackgroundTask,
         PipelineError::InvalidOptions("opción inválida"),
         PipelineError::UnstableSnapshot,

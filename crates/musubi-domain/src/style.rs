@@ -226,6 +226,22 @@ pub struct StyleGuide {
     pub typography: TypographyGuide,
 }
 
+/// Parte lingüística de una guía de estilo: lo que condiciona el texto que se
+/// pide a la biblia y a la traducción (§2, §6.5).
+///
+/// No incluye la tipografía ni el destino de las notas, que solo cambian la
+/// composición. Un cambio en ellos no debe dejar obsoleta una propuesta
+/// remota (§5.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LinguisticGuide {
+    pub target: TargetLanguage,
+    pub honorifics: HonorificPolicy,
+    pub quotes: QuoteStyle,
+    /// Longitud máxima de la explicación de una nota.
+    pub note_max_chars: NonZeroU32,
+    pub background: BackgroundPolicy,
+}
+
 /// Ajustes propios del capítulo sobre la guía de la serie (§2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct ChapterStyle {
@@ -241,6 +257,31 @@ impl StyleGuide {
             effective.target = target;
         }
         effective
+    }
+
+    /// Parte lingüística de la guía.
+    pub fn linguistic(&self) -> LinguisticGuide {
+        // La desestructuración completa obliga a decidir si un ajuste nuevo
+        // de la guía condiciona el texto.
+        let Self {
+            target,
+            honorifics,
+            quotes,
+            notes:
+                NotePolicy {
+                    max_chars,
+                    destination: _,
+                },
+            background,
+            typography: _,
+        } = self;
+        LinguisticGuide {
+            target: *target,
+            honorifics: *honorifics,
+            quotes: *quotes,
+            note_max_chars: *max_chars,
+            background: *background,
+        }
     }
 }
 
@@ -276,6 +317,29 @@ mod tests {
         });
         assert_eq!(spain.target, TargetLanguage::EuropeanSpanish);
         assert!(spain.honorifics.italic);
+    }
+
+    #[test]
+    fn the_linguistic_guide_ignores_composition_settings() {
+        let guide = StyleGuide::default();
+        let mut composition = guide.clone();
+        composition.typography.font_size = Some(FontSizeRange::new(8.0, 14.0).unwrap());
+        composition.typography.inner_margin = MarginRatio::new(0.2).unwrap();
+        composition.notes.destination = NoteDestination::ChapterEnd;
+        assert_eq!(composition.linguistic(), guide.linguistic());
+
+        let changes: [fn(&mut StyleGuide); 5] = [
+            |guide| guide.target = TargetLanguage::EuropeanSpanish,
+            |guide| guide.honorifics.italic = true,
+            |guide| guide.quotes.primary.open = '“',
+            |guide| guide.notes.max_chars = NonZeroU32::new(100).unwrap(),
+            |guide| guide.background.decorative = BackgroundTreatment::Label,
+        ];
+        for change in changes {
+            let mut changed = guide.clone();
+            change(&mut changed);
+            assert_ne!(changed.linguistic(), guide.linguistic());
+        }
     }
 
     #[test]

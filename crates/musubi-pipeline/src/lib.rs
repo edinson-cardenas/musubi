@@ -26,30 +26,36 @@ use musubi_store::StoreError;
 use musubi_typeset::{DraftError, DraftPage, write_draft};
 use thiserror::Error;
 
+pub mod authorization;
 pub mod cancel;
+mod canonical;
 pub mod config;
 pub mod fingerprint;
 pub mod orchestrator;
 pub mod progress;
+pub mod report;
+mod run;
 pub mod stages;
 pub mod unit;
+mod view;
 
+pub use authorization::AuthorizationHandle;
 pub use cancel::CancellationToken;
 pub use config::{
     ConcurrencyLimits, ConfigError, FontSpec, PipelineConfig, StageSettings, StageVersion,
     TypographyConfig,
 };
-pub use fingerprint::{bible_input_key, compute_plan};
+pub use fingerprint::compute_plan;
 pub use musubi_domain::{StageKind, UnitScope, UnitState, UnitStatus};
 pub use musubi_typeset::DraftLabel;
-pub use orchestrator::{
-    Orchestrator, RunOptions, RunReport, UnitOutcome, UnitReport, classify_plan, plan_project,
-};
+pub use orchestrator::{Orchestrator, RunOptions, plan_project};
 pub use progress::{CallbackProgress, ProgressEvent, ProgressSink, UnitProgress};
+pub use report::{RunReport, UnitOutcome, UnitReport};
 pub use stages::{
-    NoopOutcome, ProducedAsset, StageDriver, StageError, StageInput, StageOutcome, StageRegistry,
+    DependencyResult, NoopOutcome, ProducedAsset, StageDriver, StageError, StageInput,
+    StageOutcome, StageRegistry,
 };
-pub use unit::{PlanState, PlannedUnit, UnitKey, UnitPlan};
+pub use unit::{PlanState, PlannedUnit, UnitKey, UnitPlan, UnitStates};
 
 /// Categoría segura de un fallo de ingesta. No contiene rutas ni causas de
 /// E/S crudas.

@@ -22,13 +22,14 @@ use musubi_domain::style::{
 use musubi_domain::{
     AssetRef, AssetRole, AutomaticProvenance, BackgroundTreatment, Chapter, ChapterStyle,
     CleanPatch, Confidence, ConflictReason, CulturalNote, CulturalNoteParts, EditorialText,
-    Fingerprint, Issue, LlmFlag, MaskExtent, MaskQuality, MaskRef, NoteAnchor, NoteBandPosition,
-    NoteDestination, NoteDisposition, OptionalField, Page, PageDimensions, PageParts, Panel,
-    PanelConflictRecord, PanelDetection, PanelParts, PatchAction, PendingProposal, PersistedField,
-    PersistedTracked, PhysicalSize, PixelPoint, PixelRect, PixelSize, Point, Polygon, Proposal,
-    Provenance, ReconciliationConflict, Rect, RegionConflictRecord, RegionDetection,
-    RegionGeometry, RegionKind, Register, ResolutionOrigin, Review, ReviewStatus, Series,
-    SourceLanguage, StateError, StyleGuide, TargetLanguage, TextRegion, TextRegionParts, Tracked,
+    Fingerprint, Issue, LinguisticGuide, LlmFlag, MaskExtent, MaskQuality, MaskRef, NoteAnchor,
+    NoteBandPosition, NoteDestination, NoteDisposition, OptionalField, Page, PageDimensions,
+    PageParts, Panel, PanelConflictRecord, PanelDetection, PanelParts, PatchAction,
+    PendingProposal, PersistedField, PersistedTracked, PhysicalSize, PixelPoint, PixelRect,
+    PixelSize, Point, Polygon, Proposal, Provenance, ReconciliationConflict, Rect,
+    RegionConflictRecord, RegionDetection, RegionGeometry, RegionKind, Register, ResolutionOrigin,
+    Review, ReviewStatus, Series, SourceLanguage, StateError, StyleGuide, TargetLanguage,
+    TextRegion, TextRegionParts, Tracked,
 };
 use serde_json::{Map, Value, json};
 
@@ -881,30 +882,54 @@ fn decode_quote_pair(value: &Value) -> Decoded<QuotePair> {
     }
 }
 
+fn honorifics(value: HonorificPolicy) -> Value {
+    json!({
+        "preserve": value.preserve,
+        "standalone_lowercase": value.standalone_lowercase,
+        "italic": value.italic,
+        "macrons": value.macrons,
+    })
+}
+
+fn quotes(value: QuoteStyle) -> Value {
+    json!({
+        "primary": quote_pair(value.primary),
+        "nested": quote_pair(value.nested),
+    })
+}
+
+fn background_policy(value: BackgroundPolicy) -> Value {
+    json!({
+        "relevant": background(value.relevant),
+        "decorative": background(value.decorative),
+    })
+}
+
+/// Forma canónica de la parte lingüística de la guía. Solo se usa para
+/// calcular su huella.
+pub(crate) fn linguistic_guide(value: &LinguisticGuide) -> Value {
+    json!({
+        "target": target(value.target),
+        "honorifics": honorifics(value.honorifics),
+        "quotes": quotes(value.quotes),
+        "note_max_chars": value.note_max_chars.get(),
+        "background": background_policy(value.background),
+    })
+}
+
 pub(crate) fn style(value: &StyleGuide) -> Value {
     let font_size = value.typography.font_size.map_or(Value::Null, |range| {
         json!([f32_json(range.min_pt()), f32_json(range.max_pt())])
     });
     json!({
         "target": target(value.target),
-        "honorifics": {
-            "preserve": value.honorifics.preserve,
-            "standalone_lowercase": value.honorifics.standalone_lowercase,
-            "italic": value.honorifics.italic,
-            "macrons": value.honorifics.macrons,
-        },
-        "quotes": {
-            "primary": quote_pair(value.quotes.primary),
-            "nested": quote_pair(value.quotes.nested),
-        },
+        "honorifics": honorifics(value.honorifics),
+        "quotes": quotes(value.quotes),
         "notes": {
             "max_chars": value.notes.max_chars.get(),
             "destination": name_value(destination_name(value.notes.destination)),
         },
-        "background": {
-            "relevant": background(value.background.relevant),
-            "decorative": background(value.background.decorative),
-        },
+        "background": background_policy(value.background),
         "typography": {
             "font_size": font_size,
             "inner_margin": f32_json(value.typography.inner_margin.value()),

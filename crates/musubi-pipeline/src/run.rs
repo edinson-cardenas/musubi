@@ -1,0 +1,963 @@
+//! Motor de una ejecución (§5, §6.7).
+//!
+//! El motor conserva el [`Project`] en su propio hilo. Los trabajadores solo
+//! calculan con datos del dominio y devuelven un [`StageOutcome`]; el motor
+//! publica los recursos y confirma cada unidad en una transacción corta.
+//!
+//! **Rondas.** Cada etapa se planifica, ejecuta lo que está listo y vuelve a
+//! planificarse hasta que no queda nada que ejecutar. Así entran las regiones
+//! que crea `detect` y se repite lo que una edición dejó atrasado. Dentro de
+//! una ronda solo se admiten unidades cuyos alcances no cambiaron desde la
+//! lectura; las demás esperan a la siguiente, que lee los datos nuevos. Las
+//! repeticiones están acotadas: [`MAX_ADMISSIONS`] por unidad y un solo envío
+//! por unidad remota.
+//!
+//! **Entradas vigentes.** Una confirmación comprueba, dentro de la
+//! transacción, la cancelación, las revisiones de los alcances que lee la
+//! unidad y sus dependencias directas. Si algo cambió, se recalcula la huella:
+//! con la misma se repite la confirmación sin volver a ejecutar la etapa; con
+//! otra, el resultado se descarta.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fmt::Display;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::thread;
+
+use musubi_domain::stages::translation::RemoteAuthorization;
+use musubi_domain::{
+    AssetRef, ChapterContent, Fingerprint, PageId, StageKind, UnitResult, UnitScope, UnitStatus,
+};
+use musubi_store::{
+    ChapterWriter, CommandKind, Committed, ErrorOrigin, Precondition, Project, RevisionScope,
+    StoreError, StoredUnit,
+};
+
+use crate::PipelineError;
+use crate::config::{ConcurrencyLimits, PipelineConfig};
+use crate::fingerprint::Planner;
+use crate::orchestrator::RunOptions;
+use crate::progress::{Emitter, ProgressSink};
+use crate::report::{ReportBuilder, RunReport, UnitOutcome};
+use crate::stages::{
+    DependencyResult, StageDriver, StageError, StageInput, StageOutcome, StageRegistry,
+};
+use crate::unit::{PlanState, PlannedUnit, UnitKey, UnitPlan};
+use crate::view::{ChapterSnapshot, ChapterView};
+
+/// Veces que se admite una unidad en una ejecución. Una local se repite si sus
+/// entradas cambian mientras se calcula; una remota, solo si cambian antes de
+/// enviarla.
+const MAX_ADMISSIONS: usize = 3;
+
+/// Veces que se intenta confirmar un mismo resultado si otros cambios avanzan
+/// las revisiones sin alterar sus entradas.
+const CONFIRM_ATTEMPTS: usize = 4;
+
+/// Motivo por el que la ejecución deja de admitir y confirmar unidades.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stop {
+    Cancelled,
+    Interrupted,
+}
+
+/// Lo que ya se hizo con una unidad en esta ejecución.
+#[derive(Default)]
+struct Attempts {
+    admitted: usize,
+    /// Se envió al proveedor: no se repite en la misma ejecución.
+    sent: bool,
+    /// Entradas con las que falló: repetirlas daría el mismo fallo.
+    failed: Option<Fingerprint>,
+}
+
+/// Dependencia directa con lo que había persistido de ella al planificar.
+struct Dependency {
+    key: UnitKey,
+    stored: Option<StoredUnit>,
+    /// Lo que recibe el ejecutor.
+    result: Option<DependencyResult>,
+}
+
+/// Unidad planificada con lo necesario para admitirla y confirmarla.
+struct Candidate {
+    plan: UnitPlan,
+    blocked: bool,
+    dependencies: Vec<Dependency>,
+}
+
+/// Unidad lista para admitirse o en vuelo.
+struct Task {
+    plan: UnitPlan,
+    dependencies: Vec<Dependency>,
+    pages: Vec<PageId>,
+    /// Alcances que lee la unidad. Dos unidades que comparten alguno no se
+    /// ejecutan a la vez.
+    scopes: BTreeSet<RevisionScope>,
+    precondition: Precondition,
+}
+
+/// Trabajo para un hilo.
+struct Job {
+    unit: PlannedUnit,
+    snapshot: Arc<ChapterSnapshot>,
+    dependencies: Vec<DependencyResult>,
+    authorization: Option<RemoteAuthorization>,
+}
+
+enum Disposition {
+    Ready,
+    /// Espera a otra unidad.
+    Blocked,
+    Settled(UnitOutcome),
+    /// Conserva el resultado que ya tiene en esta ejecución.
+    Keep,
+}
+
+pub(crate) struct Run<'a> {
+    project: &'a mut Project,
+    config: &'a PipelineConfig,
+    registry: &'a StageRegistry,
+    options: &'a RunOptions,
+    view: ChapterView,
+    emitter: Emitter<'a>,
+    report: ReportBuilder,
+    attempts: BTreeMap<UnitKey, Attempts>,
+    stop: Option<Stop>,
+    unit_command: CommandKind,
+    state_command: CommandKind,
+}
+
+impl<'a> Run<'a> {
+    pub(crate) fn new(
+        project: &'a mut Project,
+        config: &'a PipelineConfig,
+        registry: &'a StageRegistry,
+        options: &'a RunOptions,
+        progress: Option<&'a dyn ProgressSink>,
+    ) -> Result<Self, PipelineError> {
+        let view = ChapterView::load(project)?;
+        Ok(Self {
+            project,
+            config,
+            registry,
+            options,
+            view,
+            emitter: Emitter::new(progress),
+            report: ReportBuilder::default(),
+            attempts: BTreeMap::new(),
+            stop: None,
+            unit_command: CommandKind::new("pipeline.units")?,
+            state_command: CommandKind::new("pipeline.invalidate")?,
+        })
+    }
+
+    pub(crate) fn finish(self) -> RunReport {
+        self.report.finish(
+            self.stop == Some(Stop::Cancelled),
+            self.stop == Some(Stop::Interrupted),
+        )
+    }
+
+    /// Ejecuta una etapa hasta que no quede ninguna unidad lista.
+    pub(crate) fn stage(
+        &mut self,
+        stage: StageKind,
+        driver: &Arc<dyn StageDriver>,
+    ) -> Result<(), PipelineError> {
+        let _span = tracing::debug_span!(
+            "pipeline.stage",
+            chapter = %self.view.snapshot.content.chapter.id,
+            stage = ?stage
+        )
+        .entered();
+        self.emitter.begin_stage();
+        loop {
+            if self.is_stopped() {
+                return Ok(());
+            }
+            self.view.refresh(self.project)?;
+            let mut candidates = self.plan(stage);
+            self.emitter
+                .planned(candidates.iter().map(|candidate| &candidate.plan.unit.key));
+            self.save_states(&mut candidates)?;
+            let ready = self.triage(candidates);
+            if ready.is_empty() {
+                return Ok(());
+            }
+            self.execute(driver.as_ref(), ready)?;
+        }
+    }
+
+    /// Observa la cancelación y devuelve si la ejecución ya no admite ni
+    /// confirma nada.
+    fn is_stopped(&mut self) -> bool {
+        if self.stop.is_none() && self.options.cancel.is_cancelled() {
+            self.stop = Some(Stop::Cancelled);
+        }
+        self.stop.is_some()
+    }
+
+    fn authorization(&self) -> Option<RemoteAuthorization> {
+        effective_authorization(self.options, self.config, &self.view.snapshot.content)
+    }
+
+    // -- Planificación -----------------------------------------------------
+
+    fn plan(&self, stage: StageKind) -> Vec<Candidate> {
+        let planner = self.view.planner(self.config);
+        planner
+            .units(stage)
+            .iter()
+            .filter_map(|key| self.candidate(&planner, key))
+            .collect()
+    }
+
+    fn candidate(&self, planner: &Planner<'_>, key: &UnitKey) -> Option<Candidate> {
+        let plan = planner.plan(key)?;
+        if plan.state.is_reusable() {
+            return Some(Candidate {
+                plan,
+                blocked: false,
+                dependencies: Vec::new(),
+            });
+        }
+        let blocked = planner.requirements(key).iter().any(|required| {
+            (required.strict || self.registry.driver(required.key.stage).is_some())
+                && !planner.state(&required.key).is_reusable()
+        });
+        let dependencies = planner
+            .dependencies(key)
+            .into_iter()
+            .map(|dependency| Dependency {
+                result: planner
+                    .dependency_result(key.stage, &dependency)
+                    .map(|(unit, current)| DependencyResult {
+                        key: dependency.clone(),
+                        current,
+                        outputs: unit.outputs.clone(),
+                        result: unit.result,
+                    }),
+                stored: self.view.states.get(&dependency).cloned(),
+                key: dependency,
+            })
+            .collect();
+        Some(Candidate {
+            plan,
+            blocked,
+            dependencies,
+        })
+    }
+
+    /// Guarda como `Stale` lo que dejó de estar vigente y como `Current` lo
+    /// que volvió a estarlo, con sus salidas y su resultado. Una omisión no se
+    /// toca: como `Stale` no se distinguiría de un resultado, y su huella ya
+    /// indica que no está vigente (§5 «Caché»). Relee cada unidad
+    /// en la transacción: si otra conexión la cambió, por ejemplo al registrar
+    /// un intento incierto, no la toca. Los candidatos quedan con el estado
+    /// guardado, que es el que se compara al admitirlos.
+    fn save_states(&mut self, candidates: &mut [Candidate]) -> Result<(), PipelineError> {
+        let changes: Vec<(&UnitKey, &StoredUnit, UnitStatus)> = candidates
+            .iter()
+            .filter_map(|candidate| {
+                let stored = candidate.plan.stored.as_ref()?;
+                let status = match (candidate.plan.state, stored.state.status) {
+                    (PlanState::Stale | PlanState::MissingOutputs, UnitStatus::Current) => {
+                        UnitStatus::Stale
+                    }
+                    (PlanState::Current, UnitStatus::Stale) => UnitStatus::Current,
+                    _ => return None,
+                };
+                Some((&candidate.plan.unit.key, stored, status))
+            })
+            .collect();
+        if changes.is_empty() {
+            return Ok(());
+        }
+        let committed = self.project.commit(
+            Precondition::CheckedByCaller,
+            &self.state_command,
+            |writer| {
+                let mut saved = Vec::with_capacity(changes.len());
+                for (key, stored, status) in &changes {
+                    let persisted = writer.unit(key.stage, &key.scope)?;
+                    if !same_unit(persisted.as_ref(), Some(stored)) {
+                        continue;
+                    }
+                    let unit = StoredUnit {
+                        state: key.state(*status, stored.state.input_key),
+                        outputs: stored.outputs.clone(),
+                        result: stored.result,
+                        revision: writer.revision(),
+                    };
+                    writer.put_unit_state(&unit.state, &unit.outputs, unit.result)?;
+                    saved.push(unit);
+                }
+                Ok(saved)
+            },
+        )?;
+        for unit in &committed.value {
+            let saved = candidates.iter_mut().find(|candidate| {
+                let key = &candidate.plan.unit.key;
+                key.stage == unit.state.stage && key.scope == unit.state.scope
+            });
+            if let Some(candidate) = saved {
+                candidate.plan.stored = Some(unit.clone());
+            }
+        }
+        self.view.confirmed(committed, false);
+        Ok(())
+    }
+
+    /// Registra el resultado de las unidades que no se ejecutan y devuelve las
+    /// que están listas. Las bloqueadas solo se registran cuando ya no queda
+    /// nada que pueda desbloquearlas.
+    fn triage(&mut self, candidates: Vec<Candidate>) -> Vec<Candidate> {
+        let mut ready = Vec::new();
+        let mut blocked = Vec::new();
+        for candidate in candidates {
+            match self.disposition(&candidate) {
+                Disposition::Ready => ready.push(candidate),
+                Disposition::Blocked => blocked.push(candidate.plan),
+                Disposition::Settled(outcome) => self.settle_planned(&candidate.plan, outcome),
+                Disposition::Keep => {}
+            }
+        }
+        if ready.is_empty() {
+            for plan in &blocked {
+                self.settle_planned(plan, UnitOutcome::Blocked);
+            }
+        }
+        ready
+    }
+
+    fn disposition(&self, candidate: &Candidate) -> Disposition {
+        let UnitPlan { unit, state, .. } = &candidate.plan;
+        let previous = self.report.outcome(&unit.key);
+        let done = matches!(previous, Some(UnitOutcome::Executed | UnitOutcome::Skipped));
+        if state.is_reusable() {
+            return if done {
+                Disposition::Keep
+            } else if *state == PlanState::Skipped {
+                Disposition::Settled(UnitOutcome::Skipped)
+            } else {
+                Disposition::Settled(UnitOutcome::Reused)
+            };
+        }
+        if unit.key.stage == StageKind::Export {
+            return Disposition::Settled(UnitOutcome::DeferredExport);
+        }
+        let attempts = self.attempts.get(&unit.key);
+        if attempts.is_some_and(|attempts| attempts.sent) {
+            // Un solo envío por ejecución, sea cual sea el estado que tenga
+            // ahora, también si lo cambió otra apertura.
+            return if matches!(state, PlanState::Stale | PlanState::MissingOutputs) {
+                Disposition::Settled(UnitOutcome::PendingRelaunch)
+            } else {
+                Disposition::Keep
+            };
+        }
+        let relaunch = |all: bool| all || self.options.relaunch.contains(&unit.key);
+        if *state == PlanState::Uncertain && !relaunch(self.options.relaunch_uncertain) {
+            return Disposition::Settled(UnitOutcome::Uncertain);
+        }
+        if unit.key.stage.is_remote() {
+            if self.options.local_only {
+                return Disposition::Settled(UnitOutcome::DeferredRemote);
+            }
+            if self.authorization().is_none() {
+                return Disposition::Settled(UnitOutcome::PendingConsent);
+            }
+            // Repetir un envío puede cobrarse otra vez: el consentimiento no
+            // basta (decisión del 2026-12-22).
+            if !matches!(state, PlanState::Pending | PlanState::Uncertain)
+                && !relaunch(self.options.relaunch_stale)
+            {
+                return Disposition::Settled(UnitOutcome::PendingRelaunch);
+            }
+        }
+        if let Some(attempts) = attempts {
+            if attempts.failed == Some(unit.input_key) {
+                return Disposition::Keep;
+            }
+            if attempts.admitted >= MAX_ADMISSIONS {
+                if unit.key.stage.is_remote() {
+                    // Nunca se envió: no hay ningún resultado que descartar.
+                    return Disposition::Settled(UnitOutcome::Blocked);
+                }
+                return if done || previous.is_none() {
+                    Disposition::Settled(UnitOutcome::Discarded)
+                } else {
+                    Disposition::Keep
+                };
+            }
+        }
+        if candidate.blocked {
+            Disposition::Blocked
+        } else {
+            Disposition::Ready
+        }
+    }
+
+    // -- Resultados --------------------------------------------------------
+
+    /// Resultado de una unidad que no se ejecuta. Una ronda posterior no lo
+    /// repite si es el mismo.
+    fn settle_planned(&mut self, plan: &UnitPlan, outcome: UnitOutcome) {
+        if self.report.outcome(&plan.unit.key) != Some(outcome) {
+            self.settle(&plan.unit, outcome, plan.state == PlanState::Uncertain);
+        }
+    }
+
+    fn settle(&mut self, unit: &PlannedUnit, outcome: UnitOutcome, uncertain: bool) {
+        self.report.record(unit, outcome, uncertain);
+        self.emitter.settled(&unit.key, outcome.progress());
+    }
+
+    /// Registra el fallo de una unidad. Una remota ya consta como incierta y
+    /// así se queda; una local pasa a `Failed` y conserva lo que tuviera
+    /// guardado de una ejecución anterior. Si otra apertura cambió la unidad
+    /// desde el plan, conserva lo que haya escrito.
+    fn fail(&mut self, plan: &UnitPlan, cause: &dyn Display) -> Result<(), PipelineError> {
+        let unit = &plan.unit;
+        tracing::warn!(
+            stage = ?unit.key.stage,
+            scope = ?unit.key.scope,
+            cause = %cause,
+            "falló una unidad"
+        );
+        if unit.key.stage.is_remote() {
+            self.settle(unit, UnitOutcome::Uncertain, true);
+            return Ok(());
+        }
+        let committed = self.project.commit(
+            Precondition::CheckedByCaller,
+            &self.unit_command,
+            |writer| {
+                let stored = writer.unit(unit.key.stage, &unit.key.scope)?;
+                if !same_unit(stored.as_ref(), plan.stored.as_ref()) {
+                    return Ok(Vec::new());
+                }
+                let (outputs, result) = previous_result(stored.as_ref());
+                let failed = StoredUnit {
+                    state: unit.key.state(UnitStatus::Failed, Some(unit.input_key)),
+                    outputs,
+                    result,
+                    revision: writer.revision(),
+                };
+                writer.put_unit_state(&failed.state, &failed.outputs, failed.result)?;
+                Ok(vec![failed])
+            },
+        )?;
+        self.view.confirmed(committed, false);
+        self.attempts.entry(unit.key.clone()).or_default().failed = Some(unit.input_key);
+        self.settle(unit, UnitOutcome::Failed, false);
+        Ok(())
+    }
+
+    // -- Ejecución ---------------------------------------------------------
+
+    /// Ejecuta una ronda: lo que se puede admitir con la lectura actual.
+    fn execute(
+        &mut self,
+        driver: &dyn StageDriver,
+        ready: Vec<Candidate>,
+    ) -> Result<(), PipelineError> {
+        let limits = self.config.limits();
+        let workers = worker_count(limits, ready.len());
+        let max_pages = limits.pages_in_flight().get();
+        let config = self.config;
+        let options = self.options;
+        let mut pending = ready
+            .into_iter()
+            .map(|candidate| self.task(candidate))
+            .collect::<Result<VecDeque<Task>, PipelineError>>()?;
+
+        thread::scope(|scope| {
+            // Al salir, también con error, se cierra la cola y los hilos
+            // terminan.
+            let (job_tx, job_rx) = mpsc::channel::<Job>();
+            let job_rx = Arc::new(Mutex::new(job_rx));
+            let (result_tx, result_rx) = mpsc::channel();
+            for _ in 0..workers {
+                let jobs = Arc::clone(&job_rx);
+                let results = result_tx.clone();
+                scope.spawn(move || {
+                    loop {
+                        let job = jobs.lock().unwrap_or_else(PoisonError::into_inner).recv();
+                        let Ok(job) = job else {
+                            break;
+                        };
+                        // Solo se captura un pánico de `execute`: los de
+                        // `StageOutcome` son errores internos del ejecutor.
+                        let result = catch_unwind(AssertUnwindSafe(|| {
+                            execute_job(driver, &job, config, options)
+                        }))
+                        .unwrap_or(Err(StageError::Panicked));
+                        if results.send((job.unit.key, result)).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+            drop(result_tx);
+
+            let mut active: BTreeMap<UnitKey, Task> = BTreeMap::new();
+            let mut changed: BTreeSet<RevisionScope> = BTreeSet::new();
+            // Los datos de los pendientes están atrasados: se termina lo que
+            // hay en vuelo y se vuelve a planificar.
+            let mut replan = false;
+            loop {
+                while !replan && active.len() < workers && !self.is_stopped() {
+                    let Some(task) = next_task(&mut pending, &active, &changed, max_pages) else {
+                        break;
+                    };
+                    let Some(job) = self.admit(&task)? else {
+                        replan = true;
+                        break;
+                    };
+                    self.emitter.started(&job.unit.key);
+                    active.insert(job.unit.key.clone(), task);
+                    if job_tx.send(job).is_err() {
+                        return Err(PipelineError::BackgroundTask);
+                    }
+                }
+                if active.is_empty() {
+                    return Ok(());
+                }
+                let (key, result) = result_rx
+                    .recv()
+                    .map_err(|_| PipelineError::BackgroundTask)?;
+                let Some(task) = active.remove(&key) else {
+                    continue;
+                };
+                let refreshed = self.complete(task, result)?;
+                if refreshed {
+                    replan = true;
+                } else if !pending.is_empty() {
+                    match self.view.changed_scopes(self.project)? {
+                        Some(scopes) => changed = scopes,
+                        None => replan = true,
+                    }
+                }
+            }
+        })
+    }
+
+    fn task(&self, candidate: Candidate) -> Result<Task, PipelineError> {
+        let snapshot = &self.view.snapshot;
+        let key = &candidate.plan.unit.key;
+        let scopes = unit_revision_scopes(key, &snapshot.content);
+        Ok(Task {
+            pages: unit_pages(key, &snapshot.content),
+            precondition: snapshot.revisions.expect_pipeline(scopes.iter().copied())?,
+            scopes,
+            plan: candidate.plan,
+            dependencies: candidate.dependencies,
+        })
+    }
+
+    /// Admite una unidad. Una remota registra antes el intento incierto.
+    /// Devuelve `None` si la unidad, sus entradas o el consentimiento
+    /// cambiaron, o si la ejecución se canceló: no se envía nada y hay que
+    /// volver a planificar.
+    fn admit(&mut self, task: &Task) -> Result<Option<Job>, PipelineError> {
+        let unit = &task.plan.unit;
+        let attempts = self.attempts.entry(unit.key.clone()).or_default();
+        attempts.admitted += 1;
+        let mut authorization = None;
+        if unit.key.stage.is_remote() {
+            let content = &self.view.snapshot.content;
+            let committed =
+                self.project
+                    .commit(task.precondition.clone(), &self.unit_command, |writer| {
+                        // El consentimiento se consulta con el bloqueo de
+                        // escritura ya tomado, justo antes del envío.
+                        let granted = effective_authorization(self.options, self.config, content)
+                            .filter(|_| !self.options.cancel.is_cancelled())
+                            .ok_or(StoreError::Abandoned)?;
+                        let stored = writer.unit(unit.key.stage, &unit.key.scope)?;
+                        if !same_unit(stored.as_ref(), task.plan.stored.as_ref())
+                            || !unchanged(writer, &task.dependencies)?
+                        {
+                            return Err(StoreError::Abandoned);
+                        }
+                        let (outputs, result) = previous_result(stored.as_ref());
+                        let intent = StoredUnit {
+                            state: unit.key.state(UnitStatus::Uncertain, Some(unit.input_key)),
+                            outputs,
+                            result,
+                            revision: writer.revision(),
+                        };
+                        writer.put_unit_state(&intent.state, &intent.outputs, intent.result)?;
+                        Ok((vec![intent], granted))
+                    });
+            match committed {
+                Ok(committed) => {
+                    let (intent, granted) = committed.value;
+                    let committed = Committed {
+                        version: committed.version,
+                        changed: committed.changed,
+                        value: intent,
+                    };
+                    self.view.confirmed(committed, false);
+                    attempts.sent = true;
+                    authorization = Some(granted);
+                }
+                Err(error)
+                    if matches!(
+                        error.origin(),
+                        ErrorOrigin::Abandoned | ErrorOrigin::Conflict
+                    ) =>
+                {
+                    return Ok(None);
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(Some(Job {
+            unit: unit.clone(),
+            snapshot: Arc::clone(&self.view.snapshot),
+            dependencies: task
+                .dependencies
+                .iter()
+                .filter_map(|dependency| dependency.result.clone())
+                .collect(),
+            authorization,
+        }))
+    }
+
+    /// Procesa el resultado de una unidad. Devuelve `true` si actualizó la
+    /// lectura del capítulo.
+    fn complete(
+        &mut self,
+        task: Task,
+        result: Result<Box<dyn StageOutcome>, StageError>,
+    ) -> Result<bool, PipelineError> {
+        let unit = task.plan.unit.clone();
+        let remote = unit.key.stage.is_remote();
+        let _span = tracing::debug_span!(
+            "pipeline.unit",
+            chapter = %self.view.snapshot.content.chapter.id,
+            stage = ?unit.key.stage,
+            scope = ?unit.key.scope
+        )
+        .entered();
+        if self.is_stopped() {
+            // Los resultados tardíos no se confirman.
+            let outcome = if self.stop == Some(Stop::Cancelled) {
+                UnitOutcome::Cancelled
+            } else {
+                UnitOutcome::Discarded
+            };
+            self.settle(&unit, outcome, remote);
+            return Ok(false);
+        }
+        match result {
+            Err(StageError::Interrupted) => {
+                self.stop = Some(Stop::Interrupted);
+                let outcome = if remote {
+                    UnitOutcome::Uncertain
+                } else {
+                    UnitOutcome::Interrupted
+                };
+                self.settle(&unit, outcome, remote);
+                Ok(false)
+            }
+            Err(error) => {
+                self.fail(&task.plan, &error)?;
+                Ok(false)
+            }
+            Ok(outcome) => self.confirm(task, outcome.as_ref()),
+        }
+    }
+
+    /// Publica los recursos de una unidad y la confirma. Devuelve `true` si
+    /// actualizó la lectura del capítulo.
+    fn confirm(
+        &mut self,
+        mut task: Task,
+        outcome: &dyn StageOutcome,
+    ) -> Result<bool, PipelineError> {
+        let unit = task.plan.unit.clone();
+        let remote = unit.key.stage.is_remote();
+        let produced = outcome.produced_assets();
+        let pages = &self.view.snapshot.content.pages;
+        if produced
+            .iter()
+            .any(|asset| !pages.iter().any(|page| page.page.id() == asset.page_id))
+        {
+            self.fail(
+                &task.plan,
+                &"un recurso producido no es de una página del capítulo",
+            )?;
+            return Ok(false);
+        }
+        let mut published = Vec::with_capacity(produced.len());
+        let mut outputs = Vec::with_capacity(produced.len());
+        for asset in &produced {
+            let stored = self.project.assets().publish(asset.page_id, &asset.bytes)?;
+            outputs.push(AssetRef {
+                page_id: stored.page_id(),
+                role: asset.role,
+                fingerprint: stored.fingerprint(),
+            });
+            published.push(stored);
+        }
+        let (status, settled) = if outcome.is_skipped() {
+            (UnitStatus::Skipped, UnitOutcome::Skipped)
+        } else {
+            (UnitStatus::Current, UnitOutcome::Executed)
+        };
+        let result = outcome.result();
+        let cancel = &self.options.cancel;
+        let check_cancelled = || {
+            if cancel.is_cancelled() {
+                Err(StoreError::Abandoned)
+            } else {
+                Ok(())
+            }
+        };
+
+        let mut refreshed = false;
+        for _ in 0..CONFIRM_ATTEMPTS {
+            let mut inputs_changed = false;
+            let committed =
+                self.project
+                    .commit(task.precondition.clone(), &self.unit_command, |writer| {
+                        check_cancelled()?;
+                        if !unchanged(writer, &task.dependencies)? {
+                            inputs_changed = true;
+                            return Err(StoreError::Abandoned);
+                        }
+                        for asset in &published {
+                            writer.confirm_asset(asset)?;
+                        }
+                        outcome.apply(writer, &published)?;
+                        let confirmed = StoredUnit {
+                            state: unit.key.state(status, Some(unit.input_key)),
+                            outputs: outputs.clone(),
+                            result,
+                            revision: writer.revision(),
+                        };
+                        writer.put_unit_state(
+                            &confirmed.state,
+                            &confirmed.outputs,
+                            confirmed.result,
+                        )?;
+                        // `apply` puede tardar: se comprueba también al final.
+                        check_cancelled()?;
+                        Ok(vec![confirmed])
+                    });
+            let error = match committed {
+                Ok(committed) => {
+                    self.view.confirmed(committed, true);
+                    self.settle(&unit, settled, false);
+                    return Ok(refreshed);
+                }
+                Err(error) => error,
+            };
+            match error.origin() {
+                ErrorOrigin::Abandoned if self.is_stopped() => {
+                    self.settle(&unit, UnitOutcome::Cancelled, remote);
+                    return Ok(refreshed);
+                }
+                // El propio ejecutor renunció a escribir.
+                ErrorOrigin::Abandoned if !inputs_changed => break,
+                ErrorOrigin::Abandoned | ErrorOrigin::Conflict => {
+                    self.view.refresh(self.project)?;
+                    refreshed = true;
+                    let current = self.candidate(&self.view.planner(self.config), &unit.key);
+                    match current {
+                        Some(current) if current.plan.unit == unit => {
+                            // Un estado que otra conexión ya dejó vigente no
+                            // trae dependencias; el resultado es el mismo.
+                            task = self.task(current)?;
+                        }
+                        _ => break,
+                    }
+                }
+                ErrorOrigin::Content => {
+                    self.fail(&task.plan, &error)?;
+                    return Ok(refreshed);
+                }
+                ErrorOrigin::Store => return Err(error.into()),
+            }
+        }
+        self.settle(&unit, UnitOutcome::Discarded, remote);
+        Ok(refreshed)
+    }
+}
+
+/// Hilos de una ronda: los que permite la configuración, sin crear más que
+/// unidades hay por ejecutar.
+fn worker_count(limits: ConcurrencyLimits, units: usize) -> usize {
+    limits.cpu_tasks().get().min(units)
+}
+
+fn execute_job(
+    driver: &dyn StageDriver,
+    job: &Job,
+    config: &PipelineConfig,
+    options: &RunOptions,
+) -> Result<Box<dyn StageOutcome>, StageError> {
+    if options.cancel.is_cancelled() {
+        return Err(StageError::Interrupted);
+    }
+    let _span = tracing::debug_span!(
+        "pipeline.worker.unit",
+        chapter = %job.snapshot.content.chapter.id,
+        stage = ?job.unit.key.stage,
+        scope = ?job.unit.key.scope
+    )
+    .entered();
+    driver.execute(&StageInput {
+        unit: &job.unit.key,
+        input_key: job.unit.input_key,
+        chapter: &job.snapshot.content,
+        conflicts: &job.snapshot.conflicts,
+        series: &job.snapshot.series,
+        config,
+        dependencies: &job.dependencies,
+        cancel: &options.cancel,
+        authorization: job.authorization.as_ref(),
+    })
+}
+
+/// Autorización aplicable ahora mismo a un envío de este capítulo.
+fn effective_authorization(
+    options: &RunOptions,
+    config: &PipelineConfig,
+    content: &ChapterContent,
+) -> Option<RemoteAuthorization> {
+    if options.local_only {
+        return None;
+    }
+    options
+        .authorization
+        .as_ref()?
+        .effective(config, content.chapter.id)
+}
+
+/// Mismo estado, salidas y resultado. La revisión no cuenta.
+fn same_unit(left: Option<&StoredUnit>, right: Option<&StoredUnit>) -> bool {
+    match (left, right) {
+        (Some(left), Some(right)) => {
+            left.state == right.state
+                && left.outputs == right.outputs
+                && left.result == right.result
+        }
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// Las dependencias siguen como al planificar.
+fn unchanged(writer: &ChapterWriter<'_>, dependencies: &[Dependency]) -> Result<bool, StoreError> {
+    for dependency in dependencies {
+        let stored = writer.unit(dependency.key.stage, &dependency.key.scope)?;
+        if !same_unit(stored.as_ref(), dependency.stored.as_ref()) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Salidas y resultado que se conservan de una unidad que no llega a
+/// confirmarse: `translate` lee el último `max_chars` guardado.
+fn previous_result(stored: Option<&StoredUnit>) -> (Vec<AssetRef>, UnitResult) {
+    stored.map_or_else(
+        || (Vec::new(), UnitResult::None),
+        |stored| (stored.outputs.clone(), stored.result),
+    )
+}
+
+/// Primera unidad pendiente que se puede admitir: no comparte alcances con las
+/// que están en vuelo, sus datos no cambiaron desde la lectura y cabe en el
+/// límite de páginas.
+fn next_task(
+    pending: &mut VecDeque<Task>,
+    active: &BTreeMap<UnitKey, Task>,
+    changed: &BTreeSet<RevisionScope>,
+    max_pages: usize,
+) -> Option<Task> {
+    // Dos unidades en vuelo nunca comparten página: basta con sumar.
+    let pages_in_flight: usize = active.values().map(|task| task.pages.len()).sum();
+    let index = pending.iter().position(|task| {
+        // Una unidad que abarca más páginas que el límite se ejecuta sola: el
+        // límite acota la concurrencia, no el tamaño de una unidad.
+        (active.is_empty() || pages_in_flight + task.pages.len() <= max_pages)
+            && task.scopes.is_disjoint(changed)
+            && active
+                .values()
+                .all(|running| task.scopes.is_disjoint(&running.scopes))
+    })?;
+    pending.remove(index)
+}
+
+fn unit_pages(key: &UnitKey, content: &ChapterContent) -> Vec<PageId> {
+    match &key.scope {
+        UnitScope::Page(page_id) => vec![*page_id],
+        UnitScope::Region(region_id) => content
+            .pages
+            .iter()
+            .find(|page| page.regions.iter().any(|region| region.id() == *region_id))
+            .map(|page| page.page.id())
+            .into_iter()
+            .collect(),
+        UnitScope::Batch(pages) => pages.clone(),
+        // Un alcance de capítulo cuenta todas las páginas.
+        UnitScope::Chapter(_) => content.pages.iter().map(|page| page.page.id()).collect(),
+    }
+}
+
+/// Alcances de revisión de los que depende la huella de una unidad, también a
+/// través de sus dependencias. Una edición concurrente en cualquiera de ellos
+/// obliga a recalcular la huella antes de confirmar.
+///
+/// * `Detect`, `BubbleSeg`, `PanelsOrder` y `Classify` leen su página.
+/// * `Ocr` lee además el idioma de origen del capítulo.
+/// * El resto lee el guion de todas las páginas, o depende de la biblia, que
+///   lo lee: todas las páginas y el capítulo.
+fn unit_revision_scopes(key: &UnitKey, content: &ChapterContent) -> BTreeSet<RevisionScope> {
+    let own_pages = || {
+        unit_pages(key, content)
+            .into_iter()
+            .map(RevisionScope::Page)
+    };
+    match key.stage {
+        StageKind::Ingest
+        | StageKind::Detect
+        | StageKind::BubbleSeg
+        | StageKind::PanelsOrder
+        | StageKind::Classify => own_pages().collect(),
+        StageKind::Ocr => own_pages().chain([RevisionScope::Chapter]).collect(),
+        StageKind::Bible
+        | StageKind::EffectiveClassification
+        | StageKind::Clean
+        | StageKind::Budget
+        | StageKind::Translate
+        | StageKind::ResolveNotes
+        | StageKind::SfxAnchor
+        | StageKind::Typeset
+        | StageKind::Export => content
+            .pages
+            .iter()
+            .map(|page| RevisionScope::Page(page.page.id()))
+            .chain([RevisionScope::Chapter])
+            .collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn there_are_never_more_threads_than_units_or_cpu_tasks() {
+        let limits = ConcurrencyLimits::new(8, 3).unwrap();
+        for (units, workers) in [(1, 1), (2, 2), (3, 3), (4, 3), (100, 3)] {
+            assert_eq!(worker_count(limits, units), workers);
+        }
+    }
+}

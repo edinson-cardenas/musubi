@@ -153,7 +153,11 @@ fn history_revisions_and_unit_states_are_reproduced_after_restart() {
             |writer| {
                 writer.put_region(&region)?;
                 writer.confirm_asset(&clean)?;
-                writer.put_unit_state(&unit, &[common::asset_ref(&clean, AssetRole::CleanArt)])
+                writer.put_unit_state(
+                    &unit,
+                    &[common::asset_ref(&clean, AssetRole::CleanArt)],
+                    musubi_domain::UnitResult::None,
+                )
             },
         )
         .unwrap();

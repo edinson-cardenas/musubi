@@ -10,13 +10,17 @@
 //!
 //! Las revisiones de partida son por página y del capítulo
 //! ([`RevisionScope`]): un comando comprueba solo las de los alcances que
-//! toca. Los planes de reconciliación del dominio se aplican con
-//! [`ChapterWriter::apply_region_plan`] y [`ChapterWriter::apply_panel_plan`],
-//! que archivan viñetas, regiones y notas conservando su ID y su historial.
+//! toca. El pipeline reconcilia las detecciones con
+//! [`ChapterWriter::reconcile_regions`] y
+//! [`ChapterWriter::reconcile_panels`], que calculan el plan del dominio y lo
+//! aplican en la misma transacción. Un plan calculado fuera de ella solo se
+//! aplica en un comando editorial, con [`ChapterWriter::apply_region_plan`] y
+//! [`ChapterWriter::apply_panel_plan`]. En ambos casos las viñetas, regiones y
+//! notas se archivan conservando su ID y su historial.
 //!
 //! El almacén reconstruye las entidades del dominio exclusivamente con sus
 //! `from_persisted` y las guarda con `into_parts`, así que un estado
-//! persistido incoherente se rechaza con [`StoreError::InvalidState`]. Las
+//! persistido incoherente se rechaza con [`StoreError::CorruptState`]. Las
 //! referencias entre entidades se validan dos veces: con claves foráneas y
 //! comprobaciones de SQLite y con la validación del dominio antes de
 //! confirmar.
@@ -43,9 +47,10 @@ mod series;
 mod time;
 
 pub use assets::{AssetKey, AssetStore, CheckDepth, PAGES_DIRECTORY, PublishedAsset};
-pub use error::{ConstraintKind, DatabaseKind, StoreError};
+pub use error::{ConstraintKind, DatabaseKind, ErrorOrigin, StoreError};
 pub use fingerprint::{FingerprintHasher, sha256, sha256_reader};
 pub use ids::SystemIdGenerator;
+pub use lock::RemoteRunGuard;
 pub use project::{
     Archived, AssetProblem, AssetProblemKind, AssetReport, CACHE_DIRECTORY, ChapterWriter,
     CleanupReport, EXPORTS_DIRECTORY, EntityChange, EntityKind, EntitySnapshot, PROJECT_DATABASE,
@@ -54,4 +59,4 @@ pub use project::{
 pub use revision::{
     CommandKind, Committed, Precondition, ProjectRevision, RevisionScope, Revisions, SeriesVersion,
 };
-pub use series::{SeriesDraft, SeriesSnapshot, SeriesStore, SeriesWriter};
+pub use series::{LinguisticContent, SeriesDraft, SeriesSnapshot, SeriesStore, SeriesWriter};

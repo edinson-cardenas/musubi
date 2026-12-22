@@ -1,10 +1,12 @@
 //! Configuración de la orquestación (§5, §5.1).
 //!
 //! [`PipelineConfig`] reúne las versiones aplicables por etapa (etiqueta de
-//! etapa, modelo, prompt y esquema), los ajustes por etapa y los límites de
-//! concurrencia. La configuración tipográfica solo entra en la huella de
-//! `budget`, `sfx_anchor` y `typeset`. Su `Debug` no muestra los valores de
-//! los ajustes ni contenido editorial.
+//! etapa, modelo, prompt y esquema), los ajustes por etapa, el destino remoto y
+//! los límites de concurrencia. La configuración tipográfica solo entra en la
+//! huella de `budget`, `sfx_anchor`, `typeset` y `export`; el destino remoto,
+//! en la de `bible` y `translate`; los límites, en ninguna. Ningún `Debug`
+//! muestra claves ni valores de los ajustes, la familia tipográfica ni el
+//! destino.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -84,10 +86,8 @@ pub struct StageSettings {
 
 impl fmt::Debug for StageSettings {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let keys: Vec<&str> = self.entries.keys().map(String::as_str).collect();
         f.debug_struct("StageSettings")
             .field("len", &self.entries.len())
-            .field("keys", &keys)
             .finish()
     }
 }
@@ -118,15 +118,26 @@ impl StageSettings {
 }
 
 /// Fuente tipográfica de la configuración de composición.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct FontSpec {
     pub family: String,
     pub fingerprint: Fingerprint,
     pub face_index: u32,
 }
 
+impl fmt::Debug for FontSpec {
+    /// No muestra la familia, que elige el usuario.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FontSpec")
+            .field("fingerprint", &self.fingerprint)
+            .field("face_index", &self.face_index)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Configuración tipográfica de la orquestación. Solo entra en la huella de
-/// las etapas que componen o miden texto (`budget`, `sfx_anchor`, `typeset`).
+/// las etapas que componen o miden texto (`budget`, `sfx_anchor`, `typeset`)
+/// y de `export`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct TypographyConfig {
     pub font: Option<FontSpec>,
@@ -244,7 +255,8 @@ impl PipelineConfig {
     }
 
     /// Destino remoto efectivo para `bible` y `translate`. Sin destino
-    /// configurado, las unidades remotas quedan pendientes de consentimiento.
+    /// configurado, o con un proveedor local (D4, posterior al MVP), las
+    /// unidades remotas quedan pendientes de consentimiento.
     pub fn remote_target(&self) -> Option<&ProviderTarget> {
         self.remote_target.as_ref()
     }

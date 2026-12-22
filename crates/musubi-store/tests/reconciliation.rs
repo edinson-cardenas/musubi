@@ -12,10 +12,14 @@ use common::{Fixture, asset_ref, command, dimensions, fixture, hash, model, rect
 use musubi_domain::{
     AssetRole, ChapterContent, ConflictReason, CulturalNote, EditorialText, Issue, NoteAnchor,
     NoteDisposition, NoteId, Page, PageContent, PageId, Panel, PanelDetection, PanelId,
-    ReconcileError, Rect, ReferenceError, RegionDetection, RegionGeometry, RegionId, RegionKind,
-    ResolutionOrigin, TextRegion, Tracked, order, reconcile_panels, reconcile_regions,
+    ReconcileError, Rect, ReferenceError, RegionChanges, RegionDetection, RegionGeometry, RegionId,
+    RegionKind, ResolutionOrigin, TextRegion, Tracked, order, reconcile_panels, reconcile_regions,
+    region_intervention,
 };
-use musubi_store::{EntityKind, Precondition, RequiredScopes, RevisionScope, StoreError};
+use musubi_store::{
+    Committed, EntityKind, Precondition, ProjectRevision, RequiredScopes, RevisionScope, StoreError,
+};
+use proptest::prelude::*;
 
 /// Página 3 añadida al fixture, toda detectada salvo `approved`.
 struct Scene {
@@ -1212,4 +1216,597 @@ fn an_automatic_note_anchored_in_an_archived_region_requires_origin_and_anchor_p
             .iter()
             .any(|archived| archived.value.id() == note.id())
     );
+}
+
+// ---------------------------------------------------------------------------
+// Reconciliación dentro de la transacción en modo pipeline
+
+fn detection(bbox: Rect) -> RegionDetection {
+    RegionDetection {
+        geometry: model(RegionGeometry::from_bbox(bbox), 0.9, 60),
+        kind: model(RegionKind::DialogueBubble, 0.9, 60),
+    }
+}
+
+/// Reconcilia la página 3 como lo hace la unidad `detect`: en modo pipeline y
+/// declarando solo su página.
+fn detect(
+    scene: &mut Scene,
+    detections: Vec<RegionDetection>,
+) -> Result<Committed<ProjectRevision, RegionChanges>, StoreError> {
+    let page = scene.page;
+    let precondition = declared(scene);
+    let ids = &mut scene.fixture.ids;
+    scene
+        .fixture
+        .project
+        .commit(precondition, &command("pipeline.detect"), |writer| {
+            writer.reconcile_regions(page, detections, ids)
+        })
+}
+
+fn declared(scene: &Scene) -> Precondition {
+    let (_, revisions) = scene.fixture.project.page(scene.page).unwrap();
+    revisions.expect_all_pipeline()
+}
+
+fn edit_region(scene: &mut Scene, id: RegionId, edit: impl FnOnce(&mut TextRegion)) {
+    let (_, revisions) = scene.fixture.project.page(scene.page).unwrap();
+    scene
+        .fixture
+        .project
+        .commit(revisions.expect_all(), &command("region.edit"), |writer| {
+            writer.update_region(id, |region| {
+                edit(region);
+                Ok(())
+            })
+        })
+        .unwrap();
+}
+
+fn translate_by_hand(region: &mut TextRegion) {
+    region
+        .translation_mut()
+        .set_by_human(EditorialText::new("Texto del editor"), Some(hash(61)));
+}
+
+fn active_region(scene: &Scene, id: RegionId) -> TextRegion {
+    let (content, _) = scene.fixture.project.page(scene.page).unwrap();
+    content
+        .regions
+        .into_iter()
+        .find(|region| region.id() == id)
+        .unwrap()
+}
+
+/// La región sigue activa y en conflicto, y solo cambiaron sus incidencias y
+/// su ordinal.
+fn assert_kept_in_conflict(scene: &Scene, before: &TextRegion) {
+    let after = active_region(scene, before.id());
+    assert!(after.issues().contains(&Issue::RegionConflict));
+    let mut expected = before.clone();
+    expected.issues_mut().insert(Issue::RegionConflict);
+    expected.set_reading_order(after.reading_order());
+    assert_eq!(after, expected);
+}
+
+/// Nota automática entre la región que desaparece y una de la página 2.
+fn cross_note(scene: &mut Scene, origin: RegionId, anchor: RegionId) -> CulturalNote {
+    CulturalNote::new(
+        NoteId::generate(&mut scene.fixture.ids),
+        scene.fixture.content.chapter.id,
+        origin,
+        Tracked::from_proposal(model(EditorialText::new("término"), 0.7, 62)),
+        Tracked::from_proposal(model(EditorialText::new("N. del T.: nota."), 0.7, 62)),
+        Tracked::from_proposal(model(NoteAnchor::Background { region_id: anchor }, 0.7, 62)),
+        Tracked::from_proposal(model(NoteDisposition::Candidate, 0.7, 62)),
+    )
+    .unwrap()
+}
+
+fn put_note(scene: &mut Scene, note: &CulturalNote) {
+    let base = scene.fixture.project.revisions().unwrap().expect_all();
+    scene
+        .fixture
+        .project
+        .commit(base, &command("note.add"), |writer| writer.put_note(note))
+        .unwrap();
+}
+
+#[test]
+fn the_pipeline_reconciles_inside_its_transaction() {
+    let mut scene = scene();
+    let page = scene.page;
+    let precondition = declared(&scene);
+    let ids = &mut scene.fixture.ids;
+    let committed = scene
+        .fixture
+        .project
+        .commit(precondition, &command("pipeline.detect"), |writer| {
+            let regions = writer.reconcile_regions(page, region_detections(), ids)?;
+            let panels = writer.reconcile_panels(page, panel_detections(), ids)?;
+            Ok((regions, panels))
+        })
+        .unwrap();
+    let (regions, panels) = &committed.value;
+    assert_eq!(regions.archived, [scene.vanished]);
+    assert_eq!(regions.archived_notes, [scene.candidate]);
+    assert_eq!(panels.archived, [scene.vanished_panel]);
+    // Mismo resultado que con un plan editorial, también tras reabrir.
+    let (created_region, created_panel) = (regions.created[0].id(), panels.created[0].id());
+    assert_reconciled(
+        &scene,
+        &scene.fixture.project,
+        committed.version,
+        created_region,
+        created_panel,
+    );
+    let (reopened, _) = musubi_store::Project::open(&scene.fixture.root).unwrap();
+    assert_reconciled(
+        &scene,
+        &reopened,
+        committed.version,
+        created_region,
+        created_panel,
+    );
+
+    // Repetir las mismas detecciones no crea una revisión.
+    let precondition = declared(&scene);
+    let ids = &mut scene.fixture.ids;
+    let again = scene
+        .fixture
+        .project
+        .commit(precondition, &command("pipeline.detect"), |writer| {
+            writer.reconcile_regions(page, region_detections(), ids)?;
+            writer.reconcile_panels(page, panel_detections(), ids)
+        })
+        .unwrap();
+    assert!(!again.changed);
+}
+
+#[test]
+fn a_merge_found_by_the_pipeline_keeps_the_human_work() {
+    let mut scene = scene();
+    let (matched, vanished) = (scene.matched, scene.vanished);
+    edit_region(&mut scene, vanished, translate_by_hand);
+    let before = [matched, vanished].map(|id| active_region(&scene, id));
+    let detections = vec![
+        detection(rect(100.0, 100.0, 600.0, 100.0)),
+        detection(rect(100.0, 500.0, 200.0, 100.0)),
+    ];
+    let committed = detect(&mut scene, detections.clone()).unwrap();
+    assert!(committed.value.archived.is_empty());
+    assert!(committed.value.archived_notes.is_empty());
+    assert!(committed.value.created.is_empty());
+    for region in &before {
+        assert_kept_in_conflict(&scene, region);
+    }
+    let (conflicts, _) = scene.fixture.project.conflicts(scene.page).unwrap();
+    assert_eq!(conflicts.regions.len(), 1);
+    let conflict = &conflicts.regions[0];
+    assert_eq!(conflict.reasons, BTreeSet::from([ConflictReason::Merge]));
+    assert_eq!(conflict.existing, [matched, vanished]);
+    assert_eq!(conflict.proposals.len(), 1);
+
+    // La propuesta pendiente conserva su ID al repetir la detección.
+    assert!(!detect(&mut scene, detections).unwrap().changed);
+}
+
+#[test]
+fn a_split_found_by_the_pipeline_keeps_the_human_work() {
+    let mut scene = scene();
+    let matched = scene.matched;
+    edit_region(&mut scene, matched, translate_by_hand);
+    let before = active_region(&scene, matched);
+    let committed = detect(
+        &mut scene,
+        vec![
+            detection(rect(100.0, 100.0, 100.0, 100.0)),
+            detection(rect(200.0, 100.0, 100.0, 100.0)),
+            detection(rect(500.0, 100.0, 200.0, 100.0)),
+            detection(rect(100.0, 500.0, 200.0, 100.0)),
+        ],
+    )
+    .unwrap();
+    assert!(committed.value.archived.is_empty());
+    assert!(committed.value.created.is_empty());
+    assert_kept_in_conflict(&scene, &before);
+    let (conflicts, _) = scene.fixture.project.conflicts(scene.page).unwrap();
+    assert_eq!(conflicts.regions.len(), 1);
+    let conflict = &conflicts.regions[0];
+    assert_eq!(conflict.reasons, BTreeSet::from([ConflictReason::Split]));
+    assert_eq!(conflict.existing, [matched]);
+    assert_eq!(conflict.proposals.len(), 2);
+}
+
+#[test]
+fn a_disappearance_found_by_the_pipeline_only_archives_automatic_regions() {
+    let mut scene = scene();
+    let kept = [scene.matched, scene.approved].map(|id| active_region(&scene, id));
+    let committed = detect(&mut scene, Vec::new()).unwrap();
+    assert_eq!(committed.value.archived, [scene.vanished]);
+    assert_eq!(committed.value.archived_notes, [scene.candidate]);
+    for region in &kept {
+        assert_kept_in_conflict(&scene, region);
+    }
+    let (content, _) = scene.fixture.project.page(scene.page).unwrap();
+    assert_eq!(content.regions.len(), kept.len());
+    assert_eq!(
+        content.page.region_sequence(),
+        [scene.approved, scene.matched]
+    );
+}
+
+#[test]
+fn the_pipeline_archives_an_automatic_note_of_an_undeclared_page() {
+    let mut scene = scene();
+    let other_page = scene.fixture.page_id(1);
+    let other_region = scene.fixture.content.pages[1].regions[0].id();
+    let vanished = scene.vanished;
+    let outgoing = cross_note(&mut scene, vanished, other_region);
+    let incoming = cross_note(&mut scene, other_region, vanished);
+    put_note(&mut scene, &outgoing);
+    put_note(&mut scene, &incoming);
+    let before = scene.fixture.project.revisions().unwrap();
+
+    // `detect` solo declara su página; el plan avanza también la otra.
+    let committed = detect(&mut scene, region_detections()).unwrap();
+    let archived: BTreeSet<NoteId> = committed.value.archived_notes.iter().copied().collect();
+    assert_eq!(
+        archived,
+        BTreeSet::from([scene.candidate, outgoing.id(), incoming.id()])
+    );
+    let after = scene.fixture.project.revisions().unwrap();
+    assert_eq!(after.page(scene.page), Some(committed.version));
+    assert_eq!(after.page(other_page), Some(committed.version));
+    let untouched = scene.fixture.page_id(0);
+    assert_eq!(after.page(untouched), before.page(untouched));
+    assert_eq!(after.chapter(), before.chapter());
+    scene.fixture.project.load().unwrap();
+}
+
+#[test]
+fn an_edited_note_of_another_page_keeps_its_region() {
+    let mut scene = scene();
+    let other_page = scene.fixture.page_id(1);
+    let other_region = scene.fixture.content.pages[1].regions[0].id();
+    let vanished = scene.vanished;
+    let mut note = cross_note(&mut scene, other_region, vanished);
+    note.explanation_mut()
+        .set_by_human(EditorialText::new("N. del T.: del editor."), None);
+    put_note(&mut scene, &note);
+    let region = active_region(&scene, vanished);
+    let before = scene.fixture.project.revisions().unwrap();
+    let committed = detect(&mut scene, region_detections()).unwrap();
+    assert!(committed.value.archived.is_empty());
+    assert!(committed.value.archived_notes.is_empty());
+    assert_kept_in_conflict(&scene, &region);
+    let (loaded, after) = scene.fixture.project.load().unwrap();
+    assert!(loaded.notes.contains(&note));
+    // No hay nada que cambiar en la otra página.
+    assert_eq!(after.page(other_page), before.page(other_page));
+}
+
+#[test]
+fn a_reconciliation_does_not_open_other_writes_to_the_pipeline() {
+    let mut scene = scene();
+    let page = scene.page;
+    let other_region = scene.fixture.content.pages[1].regions[0].id();
+    let vanished = scene.vanished;
+    let approved = active_region(&scene, scene.approved);
+    let note = cross_note(&mut scene, vanished, other_region);
+    put_note(&mut scene, &note);
+    let (before, _) = scene.fixture.project.load().unwrap();
+    let revision = scene.fixture.project.revision().unwrap();
+
+    // Escrituras sueltas tras una reconciliación que sí tocó esas páginas.
+    type Write<'a> = &'a dyn Fn(&mut musubi_store::ChapterWriter<'_>) -> Result<(), StoreError>;
+    let other_page = |writer: &mut musubi_store::ChapterWriter<'_>| {
+        writer.update_region(other_region, |region| {
+            let _ = region.speaker_mut().propose(model(
+                musubi_domain::CharacterId::from_raw(other_region.raw()),
+                0.5,
+                63,
+            ));
+            Ok(())
+        })
+    };
+    let archive =
+        |writer: &mut musubi_store::ChapterWriter<'_>| writer.archive_region(approved.id());
+    let replace = |writer: &mut musubi_store::ChapterWriter<'_>| writer.put_region(&approved);
+    let writes: [Write<'_>; 3] = [&other_page, &archive, &replace];
+    for write in writes {
+        let precondition = declared(&scene);
+        let ids = &mut scene.fixture.ids;
+        let error = scene
+            .fixture
+            .project
+            .commit(precondition, &command("pipeline.detect"), |writer| {
+                writer.reconcile_regions(page, region_detections(), ids)?;
+                write(writer)
+            })
+            .unwrap_err();
+        assert_eq!(error, StoreError::UnguardedWrite);
+    }
+
+    // Una unidad de otra página no puede reconciliar esta.
+    let undeclared = scene
+        .fixture
+        .project
+        .revisions()
+        .unwrap()
+        .expect_pipeline([RevisionScope::Page(scene.fixture.page_id(1))])
+        .unwrap();
+    let ids = &mut scene.fixture.ids;
+    assert_eq!(
+        scene
+            .fixture
+            .project
+            .commit(undeclared, &command("pipeline.detect"), |writer| writer
+                .reconcile_regions(page, region_detections(), ids)
+                .map(drop))
+            .unwrap_err(),
+        StoreError::UnguardedWrite
+    );
+
+    // Un plan calculado fuera sigue siendo solo editorial.
+    let (content, notes, revisions) = scene.fixture.project.page_with_notes(page).unwrap();
+    let plan = reconcile_regions(
+        &content,
+        &notes,
+        region_detections(),
+        &[],
+        &mut scene.fixture.ids,
+    )
+    .unwrap();
+    assert_eq!(
+        scene
+            .fixture
+            .project
+            .commit(
+                revisions.expect_all_pipeline(),
+                &command("pipeline.detect"),
+                |writer| writer.apply_region_plan(&plan).map(drop)
+            )
+            .unwrap_err(),
+        StoreError::UnguardedWrite
+    );
+
+    // Con una condición editorial hay que declarar también la otra página.
+    let (_, only_page) = scene.fixture.project.page(page).unwrap();
+    let ids = &mut scene.fixture.ids;
+    assert_eq!(
+        scene
+            .fixture
+            .project
+            .commit(
+                only_page.expect_all(),
+                &command("region.redetect"),
+                |writer| writer
+                    .reconcile_regions(page, region_detections(), ids)
+                    .map(drop)
+            )
+            .unwrap_err(),
+        StoreError::UnguardedWrite
+    );
+    assert_eq!(scene.fixture.project.load().unwrap().0, before);
+    assert_eq!(scene.fixture.project.revision().unwrap(), revision);
+
+    let ids = &mut scene.fixture.ids;
+    scene
+        .fixture
+        .project
+        .commit(
+            revisions.expect_all(),
+            &command("region.redetect"),
+            |writer| writer.reconcile_regions(page, region_detections(), ids),
+        )
+        .unwrap();
+}
+
+#[test]
+fn an_edit_made_while_detecting_is_respected_when_confirming_again() {
+    let mut scene = scene();
+    let page = scene.page;
+    let vanished = scene.vanished;
+    let outdated = declared(&scene);
+    edit_region(&mut scene, vanished, translate_by_hand);
+    let edited = active_region(&scene, vanished);
+    let ids = &mut scene.fixture.ids;
+    assert!(matches!(
+        scene
+            .fixture
+            .project
+            .commit(outdated, &command("pipeline.detect"), |writer| writer
+                .reconcile_regions(page, region_detections(), ids)),
+        Err(StoreError::ScopeConflict { .. })
+    ));
+    // Las mismas detecciones con la revisión al día: el plan se calcula de
+    // nuevo y la región editada ya no se archiva.
+    let committed = detect(&mut scene, region_detections()).unwrap();
+    assert!(committed.value.archived.is_empty());
+    assert_kept_in_conflict(&scene, &edited);
+}
+
+#[test]
+fn an_invalid_detection_is_rejected_without_writing() {
+    let mut scene = scene();
+    let revision = scene.fixture.project.revision().unwrap();
+    let mut ignored = detection(rect(100.0, 100.0, 200.0, 100.0));
+    ignored.kind = model(RegionKind::Ignore, 0.9, 64);
+    for (invalid, expected) in [
+        (
+            detection(rect(900.0, 100.0, 200.0, 100.0)),
+            ReconcileError::DetectionOutsidePage,
+        ),
+        (ignored, ReconcileError::EditorOnlyKind),
+    ] {
+        let error = detect(&mut scene, vec![invalid]).unwrap_err();
+        assert_eq!(error, StoreError::Reconcile(expected));
+        assert_eq!(error.origin(), musubi_store::ErrorOrigin::Content);
+    }
+    assert_eq!(scene.fixture.project.revision().unwrap(), revision);
+}
+
+/// Trabajo del editor sobre una región de la prueba de propiedades.
+#[derive(Debug, Clone, Copy)]
+enum Work {
+    Untouched,
+    Translation,
+    ClearedSpeaker,
+    ReleasedTranslation,
+    Geometry,
+    Ignore,
+    Approval,
+    FixedPosition,
+    EditedNote,
+    AutomaticNote,
+}
+
+fn work() -> impl Strategy<Value = Work> {
+    prop_oneof![
+        3 => Just(Work::Untouched),
+        1 => Just(Work::Translation),
+        1 => Just(Work::ClearedSpeaker),
+        1 => Just(Work::ReleasedTranslation),
+        1 => Just(Work::Geometry),
+        1 => Just(Work::Ignore),
+        1 => Just(Work::Approval),
+        1 => Just(Work::FixedPosition),
+        1 => Just(Work::EditedNote),
+        1 => Just(Work::AutomaticNote),
+    ]
+}
+
+/// Cajas en una rejilla gruesa, para que abunden los solapamientos.
+fn bbox() -> impl Strategy<Value = Rect> {
+    (0_u8..6, 0_u8..6, 1_u8..4, 1_u8..4).prop_map(|(x, y, width, height)| {
+        let scale = |value: u8| f32::from(value) * 100.0;
+        rect(scale(x), scale(y), scale(width), scale(height))
+    })
+}
+
+fn apply_work(region: &mut TextRegion, work: Work) {
+    match work {
+        Work::Untouched | Work::FixedPosition | Work::EditedNote | Work::AutomaticNote => {}
+        Work::Translation => translate_by_hand(region),
+        Work::ClearedSpeaker => region.speaker_mut().clear_by_human(None),
+        Work::ReleasedTranslation => {
+            translate_by_hand(region);
+            let _ = region.translation_mut().reenable_proposals();
+        }
+        Work::Geometry => region.geometry_mut().confirm_by_human(None),
+        Work::Ignore => region.kind_mut().set_by_human(RegionKind::Ignore, None),
+        Work::Approval => region.approve(hash(65), hash(65)).unwrap(),
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 48,
+        ..common::proptest_config("proptest-regressions/tests/reconciliation.txt")
+    })]
+
+    /// Sean cuales sean las detecciones, la vía del pipeline no cambia ninguna
+    /// decisión humana, no archiva nada intervenido y deja un capítulo válido.
+    #[test]
+    fn the_pipeline_never_loses_human_work_when_reconciling(
+        existing in prop::collection::vec((bbox(), work()), 0..5),
+        boxes in prop::collection::vec(bbox(), 0..5),
+    ) {
+        let mut fixture = fixture();
+        let page = fixture.page_id(1);
+        let far_region = fixture.content.pages[0].regions[0].id();
+        let mut regions = Vec::new();
+        let mut notes = Vec::new();
+        let mut fixed = Vec::new();
+        for (bbox, work) in existing {
+            let mut region = detected_region(&mut fixture, page, bbox, 0);
+            apply_work(&mut region, work);
+            if matches!(work, Work::FixedPosition) {
+                fixed.push(region.id());
+            }
+            if matches!(work, Work::EditedNote | Work::AutomaticNote) {
+                let mut note = CulturalNote::new(
+                    NoteId::generate(&mut fixture.ids),
+                    fixture.content.chapter.id,
+                    region.id(),
+                    Tracked::from_proposal(model(EditorialText::new("término"), 0.7, 66)),
+                    Tracked::from_proposal(model(EditorialText::new("N. del T.: a."), 0.7, 66)),
+                    Tracked::from_proposal(model(
+                        NoteAnchor::Background { region_id: far_region },
+                        0.7,
+                        66,
+                    )),
+                    Tracked::from_proposal(model(NoteDisposition::Candidate, 0.7, 66)),
+                )
+                .unwrap();
+                if matches!(work, Work::EditedNote) {
+                    note.disposition_mut().set_by_human(NoteDisposition::Included, None);
+                }
+                notes.push(note);
+            }
+            regions.push(region);
+        }
+        let base = fixture.project.revisions().unwrap().expect_all();
+        fixture
+            .project
+            .commit(base, &command("test.prepare"), |writer| {
+                for region in &regions {
+                    writer.put_region(region)?;
+                }
+                for note in &notes {
+                    writer.put_note(note)?;
+                }
+                writer.update_page(page, |page| {
+                    page.set_region_sequence_by_human(fixed.clone());
+                    Ok(())
+                })
+            })
+            .unwrap();
+
+        let (before, _) = fixture.project.load().unwrap();
+        let (_, revisions) = fixture.project.page(page).unwrap();
+        let detections: Vec<RegionDetection> = boxes.into_iter().map(detection).collect();
+        let ids = &mut fixture.ids;
+        let changes = fixture
+            .project
+            .commit(
+                revisions.expect_all_pipeline(),
+                &command("pipeline.detect"),
+                |writer| writer.reconcile_regions(page, detections, ids),
+            )
+            .unwrap()
+            .value;
+        let (after, _) = fixture.project.load().unwrap();
+
+        let content = |chapter: &ChapterContent| {
+            chapter
+                .pages
+                .iter()
+                .find(|content| content.page.id() == page)
+                .unwrap()
+                .clone()
+        };
+        let (before_page, after_page) = (content(&before), content(&after));
+        prop_assert_eq!(&before_page.page, &after_page.page);
+        for region in &before_page.regions {
+            let found = after_page.regions.iter().find(|after| after.id() == region.id());
+            match found {
+                Some(after) => prop_assert!(region.preserves_human_decisions(after)),
+                None => {
+                    prop_assert!(changes.archived.contains(&region.id()));
+                    prop_assert!(
+                        region_intervention(region, &before_page.page, &before.notes).is_empty()
+                    );
+                }
+            }
+        }
+        for note in &before.notes {
+            if !after.notes.contains(note) {
+                prop_assert!(changes.archived_notes.contains(&note.id()));
+                prop_assert!(!musubi_domain::note_has_intervention(note));
+            }
+        }
+    }
 }

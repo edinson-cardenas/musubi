@@ -70,7 +70,7 @@ pub use page::{
     NoteBandPosition, Page, PageContent, PageParts, Panel, PanelParts, ResolutionOrigin,
 };
 pub use patch::{CleanPatch, PatchAction, PatchApplicability};
-pub use progress::{RegionUnits, Stage, StageKind, UnitScope, UnitState, UnitStatus};
+pub use progress::{RegionUnits, Stage, StageKind, UnitResult, UnitScope, UnitState, UnitStatus};
 pub use project::{Chapter, ChapterContent, Series};
 pub use reconcile::{
     CONTAINMENT_THRESHOLD, ConflictReason, DetectionOutcome, ExistingOutcome, IOU_THRESHOLD,
@@ -81,7 +81,9 @@ pub use reconcile::{
 };
 pub use region::{BackgroundTreatment, RegionKind, Register, TextRegion, TextRegionParts};
 pub use review::{Review, ReviewError, ReviewStatus};
-pub use style::{ChapterStyle, NOTE_PREFIX, NoteTextError, StyleGuide, StyleGuideError};
+pub use style::{
+    ChapterStyle, LinguisticGuide, NOTE_PREFIX, NoteTextError, StyleGuide, StyleGuideError,
+};
 pub use text::EditorialText;
 pub use tracked::{
     AutomaticProvenance, Confidence, EditError, FieldEditor, FieldState, Freshness,

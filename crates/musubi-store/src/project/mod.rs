@@ -9,8 +9,9 @@
 //! ```
 //!
 //! Junto a `project.sqlite` aparecen archivos de servicio que no son datos
-//! del capítulo: `project.sqlite-wal` y `-shm` de SQLite y `project.lock`,
-//! el bloqueo entre aperturas (véase `lock`).
+//! del capítulo: `project.sqlite-wal` y `-shm` de SQLite, `project.lock`, el
+//! bloqueo entre aperturas, y `remote.lock`, el de las ejecuciones remotas
+//! (véase `lock`).
 //!
 //! Toda modificación pasa por [`Project::commit`]: una transacción
 //! `IMMEDIATE` comprueba las revisiones de partida de los alcances que toca
@@ -36,14 +37,14 @@ use std::path::{Path, PathBuf};
 use musubi_domain::{
     AssetRef, Chapter, ChapterContent, CleanPatch, CulturalNote, Page, PageContent, PageId,
     PageNote, Panel, PanelConflictRecord, ReconciliationPlan, RegionConflictRecord, TextRegion,
-    UnitState,
+    UnitResult, UnitState,
 };
 use rusqlite::{Connection, TransactionBehavior, params};
 
 use crate::assets::{AssetKey, AssetStore, CheckDepth, PAGES_DIRECTORY};
 use crate::codec::{self, wire_names};
 use crate::error::{DatabaseKind, StoreError};
-use crate::lock::{LOCK_FILE, ProjectLock};
+use crate::lock::{LOCK_FILE, ProjectLock, REMOTE_LOCK_FILE, RemoteRunGuard};
 use crate::paths::{self, DirectoryState};
 use crate::revision::{
     CommandKind, Committed, Precondition, ProjectRevision, RevisionScope, Revisions,
@@ -217,11 +218,13 @@ pub struct RevisionRecord {
     pub changes: Vec<EntityChange>,
 }
 
-/// Estado persistido de una unidad de trabajo y los recursos que produjo.
+/// Estado persistido de una unidad de trabajo con lo que produjo: sus
+/// recursos y su resultado propio.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StoredUnit {
     pub state: UnitState,
     pub outputs: Vec<AssetRef>,
+    pub result: UnitResult,
     /// Revisión en la que se confirmó por última vez.
     pub revision: ProjectRevision,
 }
@@ -424,6 +427,16 @@ impl Project {
         self.root.join(EXPORTS_DIRECTORY)
     }
 
+    /// Reserva el proyecto para una ejecución remota (§6.5): un proyecto
+    /// admite una sola a la vez. No espera: si ya hay otra, en esta apertura,
+    /// en otra o en otro proceso, falla con
+    /// [`StoreError::RemoteRunInProgress`]. La reserva dura lo que viva el
+    /// guardián, aunque el proyecto se cierre antes, y no impide abrir el
+    /// proyecto ni confirmar comandos.
+    pub fn begin_remote_run(&self) -> Result<RemoteRunGuard, StoreError> {
+        RemoteRunGuard::acquire(&self.root.join(REMOTE_LOCK_FILE))
+    }
+
     /// Ejecuta lecturas en una transacción de lectura: todo lo que devuelve
     /// procede de la misma instantánea.
     fn read<T>(
@@ -484,7 +497,7 @@ impl Project {
                 Revisions::new(row.revision, read_all_revisions(connection, row)?),
             ))
         })?;
-        content.validate()?;
+        content.validate().map_err(StoreError::CorruptReference)?;
         Ok((content, revisions))
     }
 
@@ -502,7 +515,9 @@ impl Project {
     /// Página activa, notas activas que originan o anclan alguna de sus
     /// regiones, con las páginas de esas regiones, y las revisiones de la
     /// página y de esas otras páginas, en la misma instantánea. Es la entrada
-    /// de la reconciliación (§4.4): el plan se calcula con esta lectura y con
+    /// de una reconciliación editorial (§4.4). El pipeline usa en su lugar
+    /// [`ChapterWriter::reconcile_regions`], que lee este mismo estado dentro
+    /// de la transacción. El plan se calcula con esta lectura y con
     /// los conflictos persistidos ([`Self::conflicts`]) para conservar los
     /// IDs reservados de las propuestas, se confirma declarando
     /// [`RequiredScopes::required_scopes`] con estas revisiones
@@ -598,16 +613,24 @@ impl Project {
     /// revisiones. Si `apply` no cambia nada no se crea una revisión. Si
     /// cambia algo, la revisión nueva pasa a ser la de cada alcance cambiado.
     ///
+    /// Si `apply` devuelve un error, la transacción se revierte y se devuelve
+    /// ese error. Para abandonar a propósito, por ejemplo al comprobar una
+    /// cancelación después de tomar el bloqueo de escritura, el cierre
+    /// devuelve [`StoreError::Abandoned`]. [`StoreError::origin`] distingue un
+    /// contenido rechazado de un fallo del almacén.
+    ///
     /// Con `Expected` el cierre puede aplicar acciones editoriales en los
     /// alcances declarados y no puede escribir fuera de ellos. Con `Pipeline`
     /// o `CheckedByCaller` rige el modo pipeline del [`ChapterWriter`]: no
     /// admite sustituciones o borrados de entidades existentes, ni cambios
     /// humanos en `update_*`, ni creaciones con decisiones editoriales, pero
-    /// sí propuestas, retiros, unidades y recursos confirmados. Además,
+    /// sí propuestas, retiros, reconciliaciones (`reconcile_*`), unidades y
+    /// recursos confirmados. Además,
     /// `Pipeline` declara los alcances que el cierre puede tocar: verifica sus
     /// revisiones antes de ejecutar el cierre y `touch` rechaza con
     /// [`StoreError::UnguardedWrite`] cualquier escritura en un alcance no
-    /// declarado (salvo páginas nuevas creadas en la misma confirmación).
+    /// declarado (salvo páginas nuevas creadas en la misma confirmación y las
+    /// de las notas que archiva una reconciliación).
     /// `CheckedByCaller` no restringe los alcances escritos. En todos los
     /// modos el contador global y la revisión de cada alcance cambiado
     /// avanzan al confirmar.
