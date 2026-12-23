@@ -3,6 +3,7 @@
 use std::ops::Range;
 
 use crate::fingerprint::Fingerprint;
+use crate::history::editorial_fields;
 use crate::id::{ChapterId, NoteId, RegionId};
 use crate::review::{Review, ReviewError};
 use crate::text::EditorialText;
@@ -248,6 +249,14 @@ impl CulturalNote {
         self.review.withdraw_if_outdated(current)
     }
 
+    /// Devuelve la revisión a `Pending` porque cambió una entrada editorial
+    /// de la nota. Devuelve `true` si estaba revisada o aprobada.
+    pub fn withdraw_review(&mut self) -> bool {
+        let withdrawn = self.review != Review::pending();
+        self.review.withdraw();
+        withdrawn
+    }
+
     pub const fn overflow(&self) -> bool {
         self.overflow
     }
@@ -284,6 +293,17 @@ impl CulturalNote {
             && self.review == after.review
     }
 
+    /// Comprueba que el paso de `self` (antes) a `after` (después) es un
+    /// efecto derivado de otro cambio (§4.4): solo retira la revisión, que
+    /// pasa a `Pending`.
+    pub fn allows_derived_change(&self, after: &Self) -> bool {
+        let mut expected = self.clone();
+        if after.review == Review::pending() {
+            expected.withdraw_review();
+        }
+        expected == *after
+    }
+
     /// Comprueba que la nota solo contiene valores propuestos por etapas
     /// automáticas, sin decisiones humanas, descartes, revisión ni
     /// `Excluded` (§4.4, §5). Es la condición para crearla en modo pipeline.
@@ -306,6 +326,15 @@ impl CulturalNote {
             || self.destination_override.is_human_decision()
     }
 }
+
+editorial_fields!(CulturalNote {
+    term => Term,
+    explanation => Explanation,
+    anchor => Anchor,
+    disposition => Disposition,
+    destination_override => Destination,
+    review => Review,
+});
 
 #[cfg(test)]
 mod tests {

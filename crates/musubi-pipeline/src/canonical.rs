@@ -206,11 +206,16 @@ pub(crate) fn hash_human_tracked<T>(
 /// incluye la huella de entradas que lo produjo, de modo que un resultado
 /// igual tras recalcular no invalida a quien lo lee (§5.1).
 pub(crate) fn hash_unit_result(h: &mut FingerprintHasher, unit: &StoredUnit) {
-    h.u64(unit.outputs.len() as u64);
-    for output in &unit.outputs {
+    hash_result(h, &unit.outputs, unit.result);
+}
+
+/// Salidas y resultado propio de una unidad.
+pub(crate) fn hash_result(h: &mut FingerprintHasher, outputs: &[AssetRef], result: UnitResult) {
+    h.u64(outputs.len() as u64);
+    for output in outputs {
         hash_asset_ref(h, output);
     }
-    match unit.result {
+    match result {
         UnitResult::None => {
             h.text("no-result");
         }

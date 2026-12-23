@@ -6,7 +6,7 @@
 | S1.2 | Verificada en Windows | `musubi-store` con migraciones de `project.sqlite` y `series.sqlite`, historial, recursos inmutables por huella y recuperación. 76 pruebas del almacén |
 | S1.3 | Verificada en Windows | Reconciliación con fusiones, divisiones, conflictos y orden persistido, revisión por página y capítulo. 282 pruebas (1 ignorada) |
 | S1.4 | Verificada en Windows | Orquestación con caché por huella, reanudación, cancelación y contrato de escritura del pipeline. Corregida el 2026-12-22: 433 pruebas (4 ignoradas) |
-| S1.5 | Pendiente | Comandos editoriales e historial |
+| S1.5 | Verificada en Windows | Comandos editoriales, deshacer y rehacer persistidos y aprobación ligada a la revisión, con escenas controladas. 568 pruebas (5 ignoradas) |
 | S1.6 | Pendiente | Creación, reanudación e inspección en CLI |
 
 ## S1.1 Dominio y contratos de etapa
@@ -61,7 +61,7 @@ Solo el editor puede marcar una región `Ignore` o excluir una nota. El prefijo 
 - Para S6.3 quedan por decidir la numeración por página en el modo de capítulo, si las notas de fondo cuentan para elegir `*` y el tamaño de las páginas de notas finales.
 - Para S5.1 queda por decidir si se normaliza la URL de destino. Para S3, el número máximo de vértices de un contorno.
 - Para S4.3 queda por decidir si una máscara confirmada por el editor sigue permitiendo limpiar cuando cambian sus entradas. Hoy lo permite y la región recibe `StaleHumanField`.
-- Un valor humano reactivado cuyas entradas cambian se muestra como propuesta obsoleta y no como `StaleHumanField`, porque ya no está protegido. S1.5 lo confirma al implementar los comandos.
+- Un valor humano reactivado cuyas entradas cambian se muestra como propuesta obsoleta y no como `StaleHumanField`, porque ya no está protegido. S1.5 lo confirma para la traducción y para el término y la explicación de una nota (ver sus pendientes).
 
 ## S1.2 Bases SQLite y recursos inmutables
 
@@ -115,7 +115,7 @@ La salida de cada ronda, con el código de salida de cada orden, se conservó en
 |--------|----------|
 | Clave del glosario | El término de origen es único tal cual. S5.5 añade la clave normalizada de §4.4 con una migración al importar el glosario |
 | Revisión persistida | Basta el contador por confirmación del proyecto. La huella de la aprobación va dentro de `Review` |
-| Retención de recursos | Se acepta el registro de solo inserción. La compactación de los derivados sustituidos se diseña en S1.4 o S1.5 |
+| Retención de recursos | Se acepta el registro de solo inserción. La compactación de los derivados sustituidos está diseñada en S1.5 y pendiente de implementar |
 
 **Revisiones.** En la primera ronda aprobó `spec-conformance`, y no aprobaron `rust-quality`, `test-qa` ni `security-privacy`. En la segunda aprobaron las cuatro. La tercera ronda corrigió los restos de gravedad baja:
 - la comparación del esquema ignoraba objetos llamados `sqlite_stat*`;
@@ -128,8 +128,8 @@ La salida de cada ronda, con el código de salida de cada orden, se conservó en
 - S1.4 (cerrada el 2026-12-18):
   - Se validó el contrato de `CheckedByCaller` y el nuevo `Precondition::Pipeline`: ningún cierre de `update_*` cambia campos humanos ni aprobaciones y las escrituras se limitan a los alcances declarados.
   - La retirada de aprobaciones y «sin rotulación» afectados al invalidar queda diferida a S1.5/S6.4, cuando exista la revisión de región/nota y la compuerta de exportación final; se registra como pendiente en la sección de S1.4.
-  - Siguen pendientes el diseño de la compactación de recursos y la medición del coste de `quick_check` y de la comparación del esquema al abrir un proyecto grande.
-- S1.5 implementa deshacer y rehacer sobre `project_events`.
+  - La compactación de recursos está diseñada en S1.5 y falta implementarla. Sigue pendiente la medición del coste de `quick_check` y de la comparación del esquema al abrir un proyecto grande.
+- Deshacer y rehacer sobre `project_events`: resuelto en S1.5.
 - Hay que ampliar la CI a Linux y macOS antes de cerrar la Fase 1 (§1.2). El código `cfg(unix)` del almacén (sincronización de directorios, enlaces duros y bloqueo) no se ha compilado.
 - Riesgo aceptado: en Windows no se cuentan los enlaces duros, porque la API estable no lo permite sin `unsafe` ni una dependencia como `winapi-util`. Un `.musubi` preparado podría hacer que se cambie el atributo de solo lectura de un archivo externo enlazado.
 - Desktop o S1.6 decide cómo tratar las carpetas sincronizadas (como OneDrive) y las unidades de red, porque §4.5 exige almacenamiento local.
@@ -291,7 +291,7 @@ La salida con los códigos de salida está en `target/s1-4/comprobaciones-correc
 - **Segunda ronda.** Aprobaron las cuatro, sin hallazgos bloqueantes. Después se añadieron las pruebas recomendadas por `test-qa`, sin cambiar el comportamiento.
 
 **Pendiente.**
-- S1.5: retirar las aprobaciones afectadas al quedar obsoleta una dependencia y dejar la unidad `Pending` al reactivar propuestas.
+- Resuelto en S1.5: retirada de las aprobaciones afectadas y estado de la unidad al reactivar propuestas.
 - S5.1 y S5.4: confirmar si, con `remote_images` activo y permiso solo de texto, se bloquea el envío (comportamiento actual) o se envía solo el texto. Antes de S5.1, `StageInput` debe dar acceso al permiso vigente y no a una copia, para que una revocación alcance los reintentos internos del adaptador.
 - Antes de S5.4, decisión del usuario: un lote exige el OCR vigente de sus páginas, pero el guion que envía puede incluir texto de otra página con el OCR obsoleto. Si ese OCR da después otro texto, la biblia y el lote quedan obsoletos.
 - S1.6: registrar todas las etapas al montar la CLI. `panels_order` y `classify` solo bloquean un envío si su ejecutor está registrado.
@@ -304,4 +304,77 @@ La salida con los códigos de salida está en `target/s1-4/comprobaciones-correc
 - Windows: sigue la deuda de S1.2 sobre enlaces duros, que también afecta a los archivos de bloqueo.
 - Almacén: si otra apertura retiene la base más de cinco segundos durante la migración, el error indica una migración fallida y no una espera agotada.
 
-La siguiente tarea planificada es [S1.5, comandos editoriales e historial](../../plan-de-trabajo.md#s15-comandos-editoriales-e-historial).
+## S1.5 Comandos editoriales e historial
+
+Verificación del 2026-12-23 en Windows x64 con Rust 1.100.0. El lockfile no cambia (SHA-256 `B838B9E19F632554C13E2FCB4FFBD76B94F9431EF768C5C792E80EDB1B2DF4E6`). `domain-store` implementó el historial, la restauración y la resolución de conflictos. `pipeline-cli` implementó los comandos, los campos obsoletos y la aprobación. Un intento anterior sin confirmar se rehízo: deshacer borraba ediciones posteriores y editar no retiraba la aprobación.
+
+**Decisiones del usuario (2026-12-22 y 2026-12-23).** Están en [contexto.md](../../contexto.md) §4.4, §4.5 y §5.1.
+
+| Asunto | Decisión |
+|--------|----------|
+| Editar en una página aprobada | El elemento editado vuelve a `Pending` al momento. Los demás esperan a la escena nueva y recuperan la aprobación si su revisión coincide |
+| Deshacer y aprobación | Se recupera solo si la revisión calculada es idéntica a la aprobada |
+| Conflictos de reconciliación | Resolverlos es un comando que se guarda y se puede deshacer. La detección automática no se deshace |
+| Contexto de la traducción | Glosario, biblia, guía e idioma de destino retiran la aprobación de las traducciones y las notas automáticas afectadas. Corregir el texto de otra región, no |
+| Personajes de la serie | Solo cuentan a través de la biblia: retiran aprobaciones si se relanza y su contenido cambia |
+| Texto automático obsoleto | Aprobarlo de nuevo viéndolo obsoleto basta para exportar, hasta otro cambio de contexto |
+| Viñeta archivada por el editor | Queda descartada y no vuelve al repetir la detección. Si la detección se parece más a la descartada que a una activa, o ninguna activa llega a un IoU de 0.5, se ignora sin conflicto |
+| Restaurar un elemento archivado | Se registra, pero queda fuera de la pila de deshacer. Se revierte archivándolo |
+| Compactación | Se diseña aquí y se implementa en su propio PR |
+
+**Diseño.**
+- **Comandos.** `Orchestrator::edit`, `undo` y `redo` exigen las revisiones de página y capítulo que vio el editor. El comando, sus efectos derivados y su registro se confirman en una transacción.
+- **Deshacer y rehacer.** Actúan campo a campo y son comandos nuevos en un historial de solo inserción. Si después hay otra decisión humana en ese campo, o el elemento está archivado, devuelven `LaterChange` sin aplicar nada. Las confirmaciones del pipeline no entran en la pila.
+- **Entradas de cada campo.** Una decisión guarda la huella de lo que el editor tenía delante (`decision_inputs`). La tabla está en `editorial/inputs.rs`. Si cambia, el valor se conserva y se marca `StaleHumanField`.
+- **Dos huellas por texto.** Una propuesta automática de traducción, término o explicación incluye además el contexto del capítulo. Los adaptadores deben proponer con `TranslationContext::propose`, que aplica antes el personaje y el registro de la misma respuesta, y `propose_note`.
+- **Revisión.** La calcula el pipeline con las entradas editoriales y la escena vigente que entrega un `SceneReader`. Aprobar compara la revisión vista con la calculada en la transacción. La de una nota incluye además los textos de los que dependen su explicación y su anclaje.
+- **Estado efectivo.** `review_states` devuelve `Pending`, `Reviewed`, `Approved` o `AwaitingScene`. S6.4 debe exigir `Approved` y no mirar el estado del lote `translate`.
+- **Reactivar.** Una unidad local queda `Pending`. Una remota queda obsoleta y solo se envía si se pide relanzarla. Deshacer la reactivación repone el estado anterior de la unidad.
+- **Archivar.** Archiva una región con sus notas. Si se pierde un conflicto con detecciones pendientes, se repite la etapa local que las propuso. Si una región pierde su viñeta, se repite `panels_order` en su página.
+- **Esquema.** `project.sqlite` pasa a la versión 3, con acciones editoriales, conflictos y cambios de unidad en el historial. Las bases v1 y v2 migran conservando contenido e historial.
+
+**Diseño de la compactación (pendiente de implementar).**
+- **Qué se borra.** Un recurso registrado al que no hace referencia ninguna otra tabla: ni el estado vigente (también lo archivado), ni `work_unit_outputs`, ni `event_assets`, ni `unit_event_assets`. En la práctica, artes limpios, escenas y salidas de unidad sustituidos. Las máscaras y parches que aparecen en un evento se conservan. Los originales no se borran nunca.
+- **Cuándo.** Solo a petición del usuario, con el bloqueo exclusivo de `project.lock` y tras comprobar la integridad y las claves foráneas, como `remove_orphans`. Antes se muestra cuántos recursos y bytes se liberarían.
+- **Cómo.** Primero se retiran las filas de `assets` en una transacción y después los archivos, que ya son huérfanos. Una interrupción deja huérfanos que retira la limpieza normal, nunca una referencia rota.
+- **Migración.** El disparador `assets_immutable_delete` pasa a rechazar solo el borrado de recursos referenciados. La consulta debe reunir todas las referencias, incluidas las de elementos archivados y excluida la propia tabla `assets`. Las actuales `read_protected` y `CURRENT_REFERENCES` no sirven tal cual: la primera protege todo lo registrado y la segunda omite lo archivado. Conviene que protección y compactación partan de una misma lista para que no diverjan.
+- **Pruebas exigidas.** Interrupción entre los dos pasos, deshacer y rehacer todo el historial después de compactar, y una prueba que falle si una tabla nueva con referencias a recursos no entra en la consulta.
+
+**Pruebas.** `musubi-pipeline/tests/editorial.rs` usa escenas controladas y reabre el proyecto. Cubre el criterio de cierre, cada campo con las acciones que admite (los obligatorios no se despejan), las filas de la tabla de entradas, aprobaciones, conflictos y ediciones durante una ejecución. `musubi-store/tests/editorial_history.rs` cubre historial, restauración por campos, migraciones y viñetas descartadas. La propiedad de repetición del dominio solo usa detecciones con un IoU menor que 0.5 entre sí.
+
+| Comprobación | Resultado |
+|--------------|-----------|
+| `cargo fmt --all -- --check` | Aprobada |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings`, también con `--all-features` | Aprobada |
+| `cargo test --locked --workspace` | Aprobada. 568 pruebas superadas y 5 ignoradas (tres procesos hijos y dos mediciones manuales) |
+| `cargo doc --locked --workspace --no-deps` con `-D warnings` | Aprobada |
+| `cargo deny --locked check` | Aprobada |
+| `cargo metadata --locked --format-version 1 --no-deps` | Dependencias internas conformes a §3.1, sin cambios |
+| Errores introducidos a propósito | Se detectan los 26 que ejecutó el coordinador: 17 propuestos por `test-qa`, uno de ellos adaptado al código corregido, y nueve de las reglas añadidas durante las revisiones. Los dueños informan de 60 más en el almacén y el dominio, algunos de una versión de la regla de viñetas después sustituida, y de 61 en el pipeline |
+
+La salida está en `target/s1-5/comprobaciones-r4.txt`, y la de los errores a propósito, en `target/s1-5/mutaciones-coordinador-r3.txt`, `mutaciones-coordinador-r4.txt`, `mutaciones-coordinador-r4b.txt` (repite los casos de una copia que conservaba compilado un error anterior), `mutaciones-store.txt` y `mutaciones-pipeline.txt`.
+
+**Medición.** Con 40 páginas y 400 regiones en release: editar tarda 24 ms, deshacer unos 52 ms, aprobar 63 ms y consultar el estado de las 400 regiones entre 58 y 74 ms. La medición es anterior a los últimos ajustes.
+
+**Revisiones.** Tres rondas de `spec-conformance`, `rust-quality` y `test-qa`. `security-privacy` no era obligatoria: el cambio no toca proveedores, credenciales, logs, ingesta, dependencias ni exportación.
+- **Primera ronda.** No aprobó ninguna. Las notas seguían aprobadas al cambiar los textos de los que dependen, las traducciones automáticas no perdían la aprobación al cambiar su contexto, deshacer una reactivación obligaba a pagar otra vez el lote, los comandos no exigían la revisión del capítulo al leer sus idiomas, y una región restaurada podía quedar en un conflicto inexistente. Faltaban siete casos de prueba.
+- **Segunda ronda.** Aprobaron `spec-conformance` y `rust-quality`. `test-qa` pidió pruebas de revisiones antiguas en páginas y notas y de mover una viñeta con su globo aprobado. El usuario extendió a las notas la regla del contexto.
+- **Tercera ronda.** Aprobaron las tres. Lo que señalaron sin bloquear está en los pendientes.
+
+**Pendiente.**
+- Compactación: implementarla en su propio PR según el diseño anterior.
+- S3: el detector debe eliminar viñetas casi superpuestas (IoU de al menos 0.5). Sin eso, repetir la detección puede recuperar una descartada. Además, por la regla ordinaria de S1.3, dos detecciones anidadas pueden crear una viñeta en la primera pasada y un conflicto `Merge` en la segunda; hay que calibrarlo con el corpus.
+- S3: si el detector parte en tres o más una viñeta dibujada dentro de una descartada, las partes se absorben sin avisar.
+- S5: fijar a mano el personaje o el registro marca obsoleta la traducción automática, pero el lote sigue vigente y pedir su relanzamiento no lo envía. §6.5 y el Apéndice A.2 tampoco los incluyen en la entrada de la pasada B. Hay que decidir si se envían antes de S5.4; hasta entonces, la salida es aprobar, confirmar o editar la traducción.
+- S5.4: la clave de `translate` incluye los personajes de la serie, aunque la pasada B solo los recibe a través de la biblia. Adoptar un personaje y relanzar la biblia con el mismo resultado deja los lotes obsoletos, y relanzarlos tendría coste sin motivo. Viene de S1.4 y no provoca envíos por sí solo.
+- S5.5: `TranslationContext::propose_note` no comprueba que la región que recibe sea la de origen de la nota. Con otra, los textos nacen obsoletos sin un error que lo explique.
+- S5.5: una nota excluida puede estar archivada con su región. La exclusión por capítulo y término debe tenerlo en cuenta.
+- S6.4: aportar el `SceneReader` real. Sin él, aprobar falla con `NoSceneReader`. El control de exportación debe aceptar una región aprobada con la marca `StaleTranslation` y una nota aprobada con textos obsoletos. Conviene leer una escena obsoleta solo si la necesita una nota revisada, porque el lector real costará más.
+- Un valor humano reactivado cuyas entradas cambian solo se señala en la traducción y en el término y la explicación de una nota. En los demás campos sigue visible sin marca hasta que llega una propuesta.
+- Las decisiones humanas anteriores a S1.5 no guardan huella de entradas y se marcan obsoletas al abrir el proyecto. Solo afecta a proyectos de prueba.
+- Un comando que cambia y revierte un valor en la misma transacción entra en la pila.
+- `SQLITE_BUSY` tras cinco segundos detiene la ejecución con un error del almacén. Es anterior a S1.5. Si ocurre en el repaso final se pierde el informe, no los datos. Falta una prueba de que un conflicto en ese repaso conserva el informe.
+- Un texto automático ya aceptado como obsoleto que recibe otro cambio de contexto con la escena también obsoleta aparece como `AwaitingScene`, y no como `Pending`, hasta la siguiente ejecución. No permite exportar.
+- Linux y macOS: siguen sin ejecutarse las pruebas propias de Unix.
+
+La siguiente tarea planificada es [S1.6, creación, reanudación e inspección en CLI](../../plan-de-trabajo.md#s16-creación-reanudación-e-inspección-en-cli).

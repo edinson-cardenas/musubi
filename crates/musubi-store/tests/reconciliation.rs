@@ -194,6 +194,7 @@ fn reconcile(scene: &mut Scene) -> (musubi_store::ProjectRevision, RegionId, Pan
     .unwrap();
     let panels = reconcile_panels(
         &content,
+        &[],
         panel_detections(),
         &conflicts.panels,
         &mut scene.fixture.ids,
@@ -399,6 +400,7 @@ fn reconciling_again_with_the_same_detections_changes_nothing() {
     .unwrap();
     let panels = reconcile_panels(
         &content,
+        &[],
         panel_detections(),
         &conflicts.panels,
         &mut scene.fixture.ids,
@@ -1088,7 +1090,7 @@ fn panel_conflicts_persist_round_trip_and_purge_on_remove_or_archive() {
             83,
         ),
     }];
-    let plan = reconcile_panels(&content, detection.clone(), &[], &mut fixture.ids).unwrap();
+    let plan = reconcile_panels(&content, &[], detection.clone(), &[], &mut fixture.ids).unwrap();
     assert_eq!(plan.conflicts()[0].proposals.len(), 1);
     fixture
         .project
@@ -1121,7 +1123,7 @@ fn panel_conflicts_persist_round_trip_and_purge_on_remove_or_archive() {
 
     // Reprocesar con el conflicto persistido conserva el ID reservado.
     let (content, _) = project.page(page).unwrap();
-    let again = reconcile_panels(&content, detection, &reopened.panels, &mut ids).unwrap();
+    let again = reconcile_panels(&content, &[], detection, &reopened.panels, &mut ids).unwrap();
     assert_eq!(again.conflicts(), reopened.panels.as_slice());
 
     // Borrar la primera viñeta la retira del conflicto; archivar la última

@@ -13,14 +13,18 @@
 //! **Alcance de S1.4.** `Ingest` no se planifica todavía: la ingesta real
 //! llega en S2.1 y no hay unidades `Ingest` en [`compute_plan`]. `Export`
 //! conserva huella y plan, pero la ejecución bloqueante difiere su despacho
-//! (`UnitOutcome::DeferredExport`) hasta que S1.5/S6.6 validen la instantánea
+//! (`UnitOutcome::DeferredExport`) hasta que S6.6 valide la instantánea
 //! aprobada y la confirmación de páginas sin rotulación.
+//!
+//! **Edición y aprobación (S1.5).** [`editorial`] aplica los comandos del
+//! editor, el historial y las aprobaciones.
 #![forbid(unsafe_code)]
 
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use musubi_domain::ElementRef;
 use musubi_ingest::{IngestError, read_png_folder};
 use musubi_store::StoreError;
 use musubi_typeset::{DraftError, DraftPage, write_draft};
@@ -30,6 +34,7 @@ pub mod authorization;
 pub mod cancel;
 mod canonical;
 pub mod config;
+pub mod editorial;
 pub mod fingerprint;
 pub mod orchestrator;
 pub mod progress;
@@ -45,7 +50,14 @@ pub use config::{
     ConcurrencyLimits, ConfigError, FontSpec, PipelineConfig, StageSettings, StageVersion,
     TypographyConfig,
 };
+pub use editorial::{
+    EditOutcome, EditedMask, EditorialCommand, EffectiveReview, FieldEdit, NoteEdit, NoteReply,
+    OptionalFieldEdit, PageEdit, RegionEdit, ReviewAction, ReviewBlock, ReviewState, ReviewTarget,
+    SceneFingerprints, SceneOutput, SceneReader, StaleField, TranslationContext, TranslationReply,
+    decision_inputs, stale_fields,
+};
 pub use fingerprint::compute_plan;
+pub use musubi_domain::reconcile::ConflictResolution;
 pub use musubi_domain::{StageKind, UnitScope, UnitState, UnitStatus};
 pub use musubi_typeset::DraftLabel;
 pub use orchestrator::{Orchestrator, RunOptions, plan_project};
@@ -149,6 +161,18 @@ pub enum PipelineError {
     InvalidOptions(&'static str),
     #[error("no se pudo leer una instantánea coherente del capítulo")]
     UnstableSnapshot,
+    /// No hay una revisión vigente que aprobar.
+    #[error("no se puede revisar {element}: {block}")]
+    Review {
+        element: ElementRef,
+        block: ReviewBlock,
+    },
+    /// El almacén rechazó un comando por el estado de `element`.
+    #[error("no se puede editar {element}: {error}")]
+    Element {
+        element: ElementRef,
+        error: StoreError,
+    },
 }
 
 impl From<IngestError> for PipelineError {
@@ -180,6 +204,8 @@ impl fmt::Debug for PipelineError {
             Self::BackgroundTask => "PipelineError::BackgroundTask",
             Self::InvalidOptions(_) => "PipelineError::InvalidOptions",
             Self::UnstableSnapshot => "PipelineError::UnstableSnapshot",
+            Self::Review { .. } => "PipelineError::Review",
+            Self::Element { .. } => "PipelineError::Element",
         })
     }
 }

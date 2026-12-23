@@ -287,6 +287,88 @@ ALTER TABLE work_units ADD COLUMN result_digest BLOB
            AND (result_digest IS NULL OR length(result_digest) = 32));
 "#;
 
+/// Historial editorial: qué se puede deshacer y rehacer (§6.2).
+///
+/// * `editorial_actions` asocia una revisión con su acción. Un `undo` o un
+///   `redo` apunta a la edición que deshace o rehace. Las confirmaciones del
+///   pipeline y las anteriores a esta versión no tienen fila, así que no
+///   entran en la pila.
+/// * `conflict_events` guarda el cambio de los conflictos de reconciliación
+///   de una página, que no son una entidad de `project_events`.
+///   `proposals_lost` indica que el cambio descartó detecciones pendientes
+///   sin que nadie las resolviera.
+/// * `unit_events` guarda el estado completo de cada unidad de trabajo antes y
+///   después de un comando editorial, para reponerlo al deshacer.
+///   `unit_event_assets` protege los recursos que usan esos estados.
+/// * `panels.dismissed` marca las viñetas que archivó el editor, que absorben
+///   las detecciones que coinciden con ellas (§4.4).
+/// * Los parches se archivan como las demás entidades, para que deshacer su
+///   creación no borre una fila con historial.
+const PROJECT_V3: &str = r#"
+ALTER TABLE patches ADD COLUMN archived_revision INTEGER REFERENCES revisions(revision);
+ALTER TABLE panels ADD COLUMN dismissed INTEGER NOT NULL DEFAULT 0
+    CHECK (dismissed = 0 OR (dismissed = 1 AND archived_revision IS NOT NULL));
+
+CREATE TABLE editorial_actions (
+    revision INTEGER PRIMARY KEY REFERENCES revisions(revision),
+    action TEXT NOT NULL CHECK (action IN ('edit', 'undo', 'redo')),
+    target INTEGER REFERENCES editorial_actions(revision),
+    CHECK ((action = 'edit') = (target IS NULL)),
+    CHECK (target IS NULL OR target < revision)
+) STRICT;
+
+CREATE TABLE conflict_events (
+    revision INTEGER NOT NULL REFERENCES revisions(revision),
+    seq INTEGER NOT NULL CHECK (seq >= 0),
+    page_id TEXT NOT NULL REFERENCES pages(id),
+    element TEXT NOT NULL CHECK (element IN ('region', 'panel')),
+    before TEXT CHECK (before IS NULL OR json_valid(before)),
+    after TEXT CHECK (after IS NULL OR json_valid(after)),
+    proposals_lost INTEGER NOT NULL CHECK (proposals_lost IN (0, 1)),
+    CHECK (before IS NOT NULL OR after IS NOT NULL),
+    PRIMARY KEY (revision, seq)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE unit_events (
+    revision INTEGER NOT NULL REFERENCES revisions(revision),
+    seq INTEGER NOT NULL CHECK (seq >= 0),
+    stage TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    before TEXT CHECK (before IS NULL OR json_valid(before)),
+    after TEXT CHECK (after IS NULL OR json_valid(after)),
+    CHECK (before IS NOT NULL OR after IS NOT NULL),
+    PRIMARY KEY (revision, seq)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE unit_event_assets (
+    revision INTEGER NOT NULL,
+    seq INTEGER NOT NULL,
+    page_id TEXT NOT NULL,
+    fingerprint BLOB NOT NULL,
+    PRIMARY KEY (revision, seq, page_id, fingerprint),
+    FOREIGN KEY (revision, seq) REFERENCES unit_events(revision, seq),
+    FOREIGN KEY (page_id, fingerprint) REFERENCES assets(page_id, fingerprint)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX unit_event_assets_asset ON unit_event_assets(page_id, fingerprint);
+
+CREATE TRIGGER editorial_actions_immutable_update BEFORE UPDATE ON editorial_actions
+BEGIN SELECT RAISE(ABORT, 'immutable'); END;
+CREATE TRIGGER editorial_actions_immutable_delete BEFORE DELETE ON editorial_actions
+BEGIN SELECT RAISE(ABORT, 'immutable'); END;
+CREATE TRIGGER conflict_events_immutable_update BEFORE UPDATE ON conflict_events
+BEGIN SELECT RAISE(ABORT, 'immutable'); END;
+CREATE TRIGGER conflict_events_immutable_delete BEFORE DELETE ON conflict_events
+BEGIN SELECT RAISE(ABORT, 'immutable'); END;
+CREATE TRIGGER unit_events_immutable_update BEFORE UPDATE ON unit_events
+BEGIN SELECT RAISE(ABORT, 'immutable'); END;
+CREATE TRIGGER unit_events_immutable_delete BEFORE DELETE ON unit_events
+BEGIN SELECT RAISE(ABORT, 'immutable'); END;
+CREATE TRIGGER unit_event_assets_immutable_update BEFORE UPDATE ON unit_event_assets
+BEGIN SELECT RAISE(ABORT, 'immutable'); END;
+CREATE TRIGGER unit_event_assets_immutable_delete BEFORE DELETE ON unit_event_assets
+BEGIN SELECT RAISE(ABORT, 'immutable'); END;
+"#;
+
 /// Esquema inicial de `series.sqlite`. Cada versión confirmada de la serie
 /// guarda su instantánea completa, que los capítulos copian al adoptarla.
 const SERIES_V1: &str = r#"
@@ -331,7 +413,8 @@ WHEN NEW.id IS NOT OLD.id
 BEGIN SELECT RAISE(ABORT, 'immutable'); END;
 "#;
 
-const PROJECT_MIGRATIONS: &[M<'static>] = &[M::up(PROJECT_V1), M::up(PROJECT_V2)];
+const PROJECT_MIGRATIONS: &[M<'static>] =
+    &[M::up(PROJECT_V1), M::up(PROJECT_V2), M::up(PROJECT_V3)];
 const SERIES_MIGRATIONS: &[M<'static>] = &[M::up(SERIES_V1)];
 
 impl DatabaseKind {

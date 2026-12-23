@@ -110,21 +110,6 @@ fn the_database_rejects_a_result_with_mixed_values() {
     }
 }
 
-/// Devuelve la base a la versión 1 del esquema. Al abrirla, el almacén exige
-/// que sus tablas coincidan exactamente con las de esa versión, así que la
-/// prueba parte de una base v1 auténtica.
-fn downgrade_to_v1(fixture: &Fixture) {
-    let connection = Connection::open(fixture.root.join(PROJECT_DATABASE)).unwrap();
-    connection
-        .execute_batch(
-            "ALTER TABLE work_units DROP COLUMN result_digest;
-             ALTER TABLE work_units DROP COLUMN result_max_chars;
-             ALTER TABLE work_units DROP COLUMN result_kind;
-             PRAGMA user_version = 1;",
-        )
-        .unwrap();
-}
-
 #[test]
 fn a_project_of_the_previous_schema_keeps_its_data() {
     let mut fixture = fixture();
@@ -165,7 +150,7 @@ fn a_project_of_the_previous_schema_keeps_its_data() {
     let units = fixture.project.unit_states().unwrap();
     let history = fixture.project.history().unwrap();
     let revisions = fixture.project.revisions().unwrap();
-    downgrade_to_v1(&fixture);
+    common::downgrade(&fixture.root, 1);
 
     let (_directory, root, mut project, report, content) = fixture.reopen();
     assert!(report.is_clean(), "{report:?}");
@@ -187,7 +172,8 @@ fn a_project_of_the_previous_schema_keeps_its_data() {
         .unwrap()
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 2);
+    // Literal a propósito: una migración nueva obliga a revisar esta prueba.
+    assert_eq!(version, 3);
     assert_eq!(version, DatabaseKind::Project.schema_version());
 
     // La base migrada admite resultados nuevos.
@@ -219,7 +205,7 @@ fn simultaneous_first_openings_migrate_the_project_once() {
     put(&mut fixture, &state, UnitResult::None);
     let units = fixture.project.unit_states().unwrap();
     let history = fixture.project.history().unwrap();
-    downgrade_to_v1(&fixture);
+    common::downgrade(&fixture.root, 1);
     let Fixture {
         project,
         root,

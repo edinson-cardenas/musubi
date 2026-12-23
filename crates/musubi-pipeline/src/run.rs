@@ -17,6 +17,11 @@
 //! unidad y sus dependencias directas. Si algo cambió, se recalcula la huella:
 //! con la misma se repite la confirmación sin volver a ejecutar la etapa; con
 //! otra, el resultado se descarta.
+//!
+//! **Revisiones.** La misma transacción marca los campos que el cambio deja
+//! obsoletos y retira las revisiones afectadas (§4.4). Al confirmar una escena
+//! se comparan las aprobaciones que la esperaban. Al confirmar una biblia con
+//! otro contenido se marcan todas las traducciones automáticas del capítulo.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Display;
@@ -29,20 +34,26 @@ use musubi_domain::{
     AssetRef, ChapterContent, Fingerprint, PageId, StageKind, UnitResult, UnitScope, UnitStatus,
 };
 use musubi_store::{
-    ChapterWriter, CommandKind, Committed, ErrorOrigin, Precondition, Project, RevisionScope,
-    StoreError, StoredUnit,
+    ChapterWriter, CommandKind, Committed, ErrorOrigin, Precondition, Project, ProjectRevision,
+    RevisionScope, StoreError, StoredUnit,
 };
 
 use crate::PipelineError;
 use crate::config::{ConcurrencyLimits, PipelineConfig};
+use crate::editorial::inputs::{Settings, unit_content};
+use crate::editorial::review::{
+    ReviewTarget, Reviewer, SceneOutput, Scenes, reviewed_targets, scene_units, withdraw,
+};
+use crate::editorial::settle::{NetChanges, outdated_marks, settle, settle_marks};
 use crate::fingerprint::Planner;
 use crate::orchestrator::RunOptions;
 use crate::progress::{Emitter, ProgressSink};
 use crate::report::{ReportBuilder, RunReport, UnitOutcome};
 use crate::stages::{
-    DependencyResult, StageDriver, StageError, StageInput, StageOutcome, StageRegistry,
+    DependencyResult, ProducedAsset, StageDriver, StageError, StageInput, StageOutcome,
+    StageRegistry,
 };
-use crate::unit::{PlanState, PlannedUnit, UnitKey, UnitPlan};
+use crate::unit::{PlanState, PlannedUnit, UnitKey, UnitPlan, UnitStates};
 use crate::view::{ChapterSnapshot, ChapterView};
 
 /// Veces que se admite una unidad en una ejecución. Una local se repite si sus
@@ -126,6 +137,7 @@ pub(crate) struct Run<'a> {
     stop: Option<Stop>,
     unit_command: CommandKind,
     state_command: CommandKind,
+    review_command: CommandKind,
 }
 
 impl<'a> Run<'a> {
@@ -149,6 +161,7 @@ impl<'a> Run<'a> {
             stop: None,
             unit_command: CommandKind::new("pipeline.units")?,
             state_command: CommandKind::new("pipeline.invalidate")?,
+            review_command: CommandKind::new("pipeline.reviews")?,
         })
     }
 
@@ -202,6 +215,146 @@ impl<'a> Run<'a> {
         effective_authorization(self.options, self.config, &self.view.snapshot.content)
     }
 
+    // -- Revisiones --------------------------------------------------------
+
+    /// Repite [`Self::settle_reviews`] al terminar si la ejecución escribió
+    /// algo desde la revisión `since`. Una escena obsoleta puede volver a
+    /// estar vigente sin recomponerse, y entonces ninguna confirmación comparó
+    /// las aprobaciones que la esperaban.
+    ///
+    /// Las unidades ya están confirmadas: un conflicto con otra apertura no
+    /// hace perder el informe. Lo que quede por comparar no se da por válido y
+    /// se retira en la siguiente ejecución.
+    pub(crate) fn settle_since(&mut self, since: ProjectRevision) -> Result<(), PipelineError> {
+        ignore_conflict(self.compare_since(since))
+    }
+
+    fn compare_since(&mut self, since: ProjectRevision) -> Result<(), PipelineError> {
+        if self.is_stopped() {
+            return Ok(());
+        }
+        self.view.refresh(self.project)?;
+        // Si ninguna aprobación cambió, lo que otra apertura haya dejado sin
+        // marcar entre medias espera a la siguiente ejecución.
+        if self.revision() == since || self.outdated_reviews(&self.view.states, None).is_empty() {
+            return Ok(());
+        }
+        self.settle_reviews()
+    }
+
+    /// Última revisión del proyecto que conoce la ejecución.
+    pub(crate) fn revision(&self) -> ProjectRevision {
+        self.view.synced()
+    }
+
+    /// Al empezar, pone al día las marcas de obsolescencia y retira las
+    /// revisiones que ya no corresponden a su escena, por si algo cambió sin
+    /// pasar por el orquestador (§4.4), como una versión nueva de la serie. Si
+    /// no hay nada que cambiar, no escribe.
+    pub(crate) fn settle_reviews(&mut self) -> Result<(), PipelineError> {
+        for _ in 0..CONFIRM_ATTEMPTS {
+            if self.is_stopped() {
+                return Ok(());
+            }
+            let snapshot = Arc::clone(&self.view.snapshot);
+            let marks = outdated_marks(&snapshot.content, self.view.settings(), false);
+            let outdated = self.outdated_reviews(&self.view.states, None);
+            if marks.is_empty() && outdated.is_empty() {
+                return Ok(());
+            }
+            let committed = self.project.commit(
+                snapshot.revisions.expect_all_pipeline(),
+                &self.review_command,
+                |writer| {
+                    settle_marks(writer, &marks)?;
+                    for target in &outdated {
+                        withdraw(writer, *target)?;
+                    }
+                    Ok(())
+                },
+            );
+            match committed {
+                Ok(_) => return self.view.refresh(self.project),
+                Err(error) if error.origin() == ErrorOrigin::Conflict => {
+                    self.view.refresh(self.project)?;
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        // Otra apertura no deja de editar. Ninguna aprobación se da por válida
+        // sin volver a calcular su revisión.
+        Ok(())
+    }
+
+    /// Elementos con una revisión distinta de la vigente según `states`. Con
+    /// `confirmed`, una escena que se está confirmando y sus recursos, solo
+    /// cuentan los que dependen de ella.
+    fn outdated_reviews(
+        &self,
+        states: &UnitStates,
+        confirmed: Option<(&StoredUnit, &[SceneOutput])>,
+    ) -> Vec<ReviewTarget> {
+        let Some(reader) = self.registry.scene_reader() else {
+            return Vec::new();
+        };
+        let ChapterSnapshot {
+            content, series, ..
+        } = &*self.view.snapshot;
+        let mut targets = reviewed_targets(content);
+        if targets.is_empty() {
+            return Vec::new();
+        }
+        let planner = Planner::new(content, series, self.config, states);
+        let is_confirmed = |key: &UnitKey| {
+            confirmed
+                .filter(|(unit, _)| unit.state.stage == key.stage && unit.state.scope == key.scope)
+        };
+        let mut keys: BTreeSet<UnitKey> = BTreeSet::new();
+        let mut affected = Vec::with_capacity(targets.len());
+        for (target, scenes) in scene_units(&planner, &targets) {
+            if confirmed.is_none() || scenes.iter().any(|key| is_confirmed(key).is_some()) {
+                affected.push(target);
+                keys.extend(scenes);
+            }
+        }
+        targets = affected;
+        let mut scenes = Scenes::new(Some(reader));
+        for key in &keys {
+            if let Some((unit, outputs)) = is_confirmed(key) {
+                scenes.read_outputs(reader, key, outputs, unit.result);
+            } else if let Some(unit) = planner.stored(key) {
+                scenes.read_stored(reader, self.project, key, unit);
+            }
+        }
+        Reviewer::new(&planner, &scenes).outdated(targets)
+    }
+
+    /// Revisiones que deja sin valor la escena que se va a confirmar.
+    fn reviews_outdated_by(
+        &self,
+        unit: &StoredUnit,
+        produced: &[ProducedAsset],
+    ) -> Vec<ReviewTarget> {
+        if unit.state.stage != StageKind::Typeset
+            || self.registry.scene_reader().is_none()
+            || reviewed_targets(&self.view.snapshot.content).is_empty()
+        {
+            return Vec::new();
+        }
+        let outputs: Vec<SceneOutput> = unit
+            .outputs
+            .iter()
+            .zip(produced)
+            .map(|(asset, produced)| SceneOutput {
+                asset: *asset,
+                bytes: produced.bytes.clone(),
+            })
+            .collect();
+        let mut states = self.view.states.clone();
+        states.insert(unit.clone(), false);
+        self.outdated_reviews(&states, Some((unit, &outputs)))
+    }
+
     // -- Planificación -----------------------------------------------------
 
     fn plan(&self, stage: StageKind) -> Vec<Candidate> {
@@ -252,9 +405,9 @@ impl<'a> Run<'a> {
     /// Guarda como `Stale` lo que dejó de estar vigente y como `Current` lo
     /// que volvió a estarlo, con sus salidas y su resultado. Una omisión no se
     /// toca: como `Stale` no se distinguiría de un resultado, y su huella ya
-    /// indica que no está vigente (§5 «Caché»). Relee cada unidad
-    /// en la transacción: si otra conexión la cambió, por ejemplo al registrar
-    /// un intento incierto, no la toca. Los candidatos quedan con el estado
+    /// indica que no está vigente (§5 «Caché»). Relee cada unidad en la
+    /// transacción: si otra conexión la cambió, por ejemplo al registrar un
+    /// intento incierto, no la toca. Los candidatos quedan con el estado
     /// guardado, que es el que se compara al admitirlos.
     fn save_states(&mut self, candidates: &mut [Candidate]) -> Result<(), PipelineError> {
         let changes: Vec<(&UnitKey, &StoredUnit, UnitStatus)> = candidates
@@ -550,7 +703,11 @@ impl<'a> Run<'a> {
         let scopes = unit_revision_scopes(key, &snapshot.content);
         Ok(Task {
             pages: unit_pages(key, &snapshot.content),
-            precondition: snapshot.revisions.expect_pipeline(scopes.iter().copied())?,
+            // Las marcas de obsolescencia dependen del idioma y la guía del
+            // capítulo. Leerlo no impide ejecutar dos unidades a la vez.
+            precondition: snapshot
+                .revisions
+                .expect_pipeline(scopes.iter().copied().chain([RevisionScope::Chapter]))?,
             scopes,
             plan: candidate.plan,
             dependencies: candidate.dependencies,
@@ -722,6 +879,24 @@ impl<'a> Run<'a> {
         let mut refreshed = false;
         for _ in 0..CONFIRM_ATTEMPTS {
             let mut inputs_changed = false;
+            let snapshot = &self.view.snapshot;
+            let mut confirmed = StoredUnit {
+                state: unit.key.state(status, Some(unit.input_key)),
+                outputs: outputs.clone(),
+                result,
+                revision: snapshot.revisions.commit(),
+            };
+            // Una biblia con otro contenido deja obsoletas las traducciones
+            // automáticas de todo el capítulo (§4.4). Se marcan aquí, sin
+            // esperar a que se relancen sus lotes.
+            let new_context = (unit.key.stage == StageKind::Bible)
+                .then(|| {
+                    let content = &snapshot.content;
+                    let bible = Some(unit_content(&confirmed));
+                    Settings::new(&content.chapter, &snapshot.series, bible)
+                })
+                .filter(|new| new.context != self.view.settings().context);
+            let outdated = self.reviews_outdated_by(&confirmed, &produced);
             let committed =
                 self.project
                     .commit(task.precondition.clone(), &self.unit_command, |writer| {
@@ -734,17 +909,24 @@ impl<'a> Run<'a> {
                             writer.confirm_asset(asset)?;
                         }
                         outcome.apply(writer, &published)?;
-                        let confirmed = StoredUnit {
-                            state: unit.key.state(status, Some(unit.input_key)),
-                            outputs: outputs.clone(),
-                            result,
-                            revision: writer.revision(),
-                        };
+                        confirmed.revision = writer.revision();
                         writer.put_unit_state(
                             &confirmed.state,
                             &confirmed.outputs,
                             confirmed.result,
                         )?;
+                        let changes = writer.changes()?;
+                        if !changes.is_empty() {
+                            let settings = self.view.settings();
+                            settle(writer, &NetChanges::new(&changes), settings)?;
+                        }
+                        if let Some(settings) = new_context {
+                            let content = writer.content()?;
+                            settle_marks(writer, &outdated_marks(&content, settings, true))?;
+                        }
+                        for target in &outdated {
+                            withdraw(writer, *target)?;
+                        }
                         // `apply` puede tardar: se comprueba también al final.
                         check_cancelled()?;
                         Ok(vec![confirmed])
@@ -786,6 +968,16 @@ impl<'a> Run<'a> {
         }
         self.settle(&unit, UnitOutcome::Discarded, remote);
         Ok(refreshed)
+    }
+}
+
+/// Un conflicto con otra apertura se puede reintentar más adelante. Los demás
+/// errores se conservan.
+fn ignore_conflict(result: Result<(), PipelineError>) -> Result<(), PipelineError> {
+    match result {
+        Err(PipelineError::UnstableSnapshot) => Ok(()),
+        Err(PipelineError::Store(error)) if error.origin() == ErrorOrigin::Conflict => Ok(()),
+        other => other,
     }
 }
 
@@ -959,5 +1151,21 @@ mod tests {
         for (units, workers) in [(1, 1), (2, 2), (3, 3), (4, 3), (100, 3)] {
             assert_eq!(worker_count(limits, units), workers);
         }
+    }
+
+    #[test]
+    fn only_a_conflict_with_another_opening_is_ignored() {
+        let conflict = StoreError::ScopeConflict {
+            scope: RevisionScope::Chapter,
+            expected: 1,
+            current: 2,
+        };
+        assert_eq!(
+            ignore_conflict(Err(PipelineError::UnstableSnapshot)).ok(),
+            Some(())
+        );
+        assert_eq!(ignore_conflict(Err(conflict.into())).ok(), Some(()));
+        assert!(ignore_conflict(Err(StoreError::IntegrityCheckFailed.into())).is_err());
+        assert!(ignore_conflict(Err(PipelineError::BackgroundTask)).is_err());
     }
 }

@@ -6,6 +6,7 @@
 #![allow(dead_code, unused_imports)]
 
 pub mod chain;
+pub mod scene;
 
 pub use std::collections::{BTreeMap, BTreeSet};
 pub use std::num::NonZeroU32;
@@ -19,11 +20,11 @@ pub use musubi_domain::stages::translation::{Modalities, ProviderTarget, RemoteA
 pub use musubi_domain::style::NotePolicy;
 pub use musubi_domain::{
     AssetRef, AssetRole, AutomaticProvenance, BackgroundTreatment, Chapter, ChapterContent,
-    ChapterId, ChapterStyle, CleanPatch, Confidence, CulturalNote, EditorialText, Fingerprint,
-    MaskExtent, MaskQuality, MaskRef, NoteAnchor, NoteBandPosition, NoteDestination,
-    NoteDisposition, NoteId, Page, PageContent, PageDimensions, PageId, Panel, PanelId,
-    PatchAction, PatchId, PhysicalSize, PixelSize, Point, Proposal, Rect, RegionGeometry, RegionId,
-    RegionKind, ResolutionOrigin, ReviewStatus, SequentialIdGenerator, Series, SeriesId,
+    ChapterId, ChapterStyle, CleanPatch, Confidence, CulturalNote, EditorialField, EditorialText,
+    ElementRef, Fingerprint, MaskExtent, MaskQuality, MaskRef, NoteAnchor, NoteBandPosition,
+    NoteDestination, NoteDisposition, NoteId, Page, PageContent, PageDimensions, PageId, Panel,
+    PanelId, PatchAction, PatchId, PhysicalSize, PixelSize, Point, Proposal, Rect, RegionGeometry,
+    RegionId, RegionKind, ResolutionOrigin, ReviewStatus, SequentialIdGenerator, Series, SeriesId,
     SourceLanguage, StageKind, StyleGuide, TargetLanguage, TextRegion, Tracked, UnitResult,
     UnitScope, UnitState, UnitStatus,
 };
@@ -32,11 +33,11 @@ pub use musubi_pipeline::{
     FontSpec, NoopOutcome, Orchestrator, PipelineConfig, PipelineError, PlanState, ProducedAsset,
     ProgressEvent, ProgressSink, RunOptions, RunReport, StageDriver, StageError, StageInput,
     StageOutcome, StageSettings, StageVersion, TypographyConfig, UnitKey, UnitOutcome, UnitPlan,
-    UnitProgress, plan_project,
+    UnitProgress, decision_inputs, plan_project,
 };
 pub use musubi_store::{
     AssetKey, AssetReport, ChapterWriter, CommandKind, Precondition, Project, ProjectRevision,
-    PublishedAsset, RevisionScope, SeriesStore, SeriesWriter, StoreError, StoredUnit,
+    PublishedAsset, RevisionScope, Revisions, SeriesStore, SeriesWriter, StoreError, StoredUnit,
 };
 
 // ---------------------------------------------------------------------------
@@ -711,7 +712,7 @@ pub fn fixture_with_parts(
         action: PatchAction::Restore,
     };
 
-    let content = ChapterContent {
+    let mut content = ChapterContent {
         chapter: chapter.clone(),
         pages: vec![
             PageContent {
@@ -728,6 +729,22 @@ pub fn fixture_with_parts(
         notes: Vec::new(),
         patches: vec![patch],
     };
+    // Las decisiones del editor llevan la huella de sus entradas vigentes.
+    let element = ElementRef::Region(content.pages[0].regions[0].id());
+    for field in [
+        EditorialField::Panel,
+        EditorialField::SourceText,
+        EditorialField::Translation,
+    ] {
+        let inputs = decision_inputs(&content, &snapshot, element, field);
+        let region = &mut content.pages[0].regions[0];
+        match field {
+            EditorialField::Panel => region.panel_id_mut().confirm_by_human(inputs),
+            EditorialField::SourceText => region.source_text_mut().confirm_by_human(inputs),
+            _ => region.translation_mut().confirm_by_human(inputs),
+        }
+        .unwrap();
+    }
     content.validate().unwrap();
 
     let assets = [

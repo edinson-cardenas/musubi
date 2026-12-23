@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use musubi_domain::{ChapterContent, PageId};
+use musubi_domain::{ChapterContent, PageId, StageKind, UnitScope};
 use musubi_store::{
     Committed, PageConflicts, Project, ProjectRevision, RevisionScope, Revisions, SeriesSnapshot,
     StoredUnit,
@@ -11,6 +11,7 @@ use musubi_store::{
 
 use crate::PipelineError;
 use crate::config::PipelineConfig;
+use crate::editorial::inputs::{Settings, unit_content};
 use crate::fingerprint::Planner;
 use crate::unit::{OutputChecks, UnitKey, UnitStates};
 
@@ -61,6 +62,16 @@ impl ChapterView {
         )
     }
 
+    /// Ajustes y contexto de los que dependen los campos y las revisiones.
+    pub(crate) fn settings(&self) -> Settings {
+        let ChapterSnapshot {
+            content, series, ..
+        } = &*self.snapshot;
+        let bible = UnitKey::new(StageKind::Bible, UnitScope::Chapter(content.chapter.id));
+        let bible = self.states.get(&bible).map(unit_content);
+        Settings::new(&content.chapter, series, bible)
+    }
+
     /// Pone la vista al día. No vuelve a leer el contenido si no cambió
     /// ningún alcance.
     pub(crate) fn refresh(&mut self, project: &Project) -> Result<(), PipelineError> {
@@ -81,6 +92,11 @@ impl ChapterView {
         self.snapshot = Arc::new(snapshot);
         self.states = verified_states(stored, &mut self.checks, project);
         Ok(())
+    }
+
+    /// Revisión del proyecto a la que corresponden los estados.
+    pub(crate) fn synced(&self) -> ProjectRevision {
+        self.synced
     }
 
     /// Alcances que cambiaron desde la lectura del contenido, o `None` si
@@ -147,7 +163,7 @@ fn verified_states(
 /// Lee el contenido, la serie aplicada, los conflictos y los estados de las
 /// unidades en una misma revisión. Si otra confirmación se intercala, repite
 /// la lectura.
-fn read(project: &Project) -> Result<(ChapterSnapshot, Vec<StoredUnit>), PipelineError> {
+pub(crate) fn read(project: &Project) -> Result<(ChapterSnapshot, Vec<StoredUnit>), PipelineError> {
     for _ in 0..READ_ATTEMPTS {
         let (content, revisions) = project.load()?;
         let series = project.applied_series()?;

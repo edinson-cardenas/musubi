@@ -5,17 +5,23 @@
 //! como intervención. `Panel` no tiene `Review` ni `Issue` en §4.3, así que
 //! no se añade aprobación ni incidencia a las viñetas; su conflicto queda en
 //! el registro de conflictos de la página.
+//!
+//! Una viñeta que archivó el editor está **descartada** y absorbe las
+//! detecciones que coinciden con ella, con los umbrales de una región
+//! `Ignore`, salvo que una viñeta activa pueda emparejarse con ellas y tenga
+//! un IoU igual o mayor. No está activa, así que se recibe aparte y no figura
+//! en [`ReconciliationPlan::existing`] ni en los conflictos.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::geometry::RegionGeometry;
-use crate::id::{IdGenerator, PanelId};
+use crate::id::{IdGenerator, PageId, PanelId};
 use crate::order::derive_ordinals;
 use crate::page::{PageContent, Panel};
 use crate::region::TextRegion;
 use crate::tracked::{Proposal, Tracked};
 
-use super::matching::{self, Candidate};
+use super::matching::{self, Candidate, Dismissal};
 use super::{
     ExistingOutcome, Intervention, ReconcileError, ReconciliationConflict, ReconciliationPlan,
     cmp_geometry_proposal,
@@ -25,6 +31,19 @@ use super::{
 #[derive(Debug, Clone, PartialEq)]
 pub struct PanelDetection {
     pub geometry: Proposal<RegionGeometry>,
+}
+
+impl PanelDetection {
+    /// Viñeta nueva con la geometría detectada como propuesta. El ordinal se
+    /// deriva después.
+    pub fn to_panel(&self, id: PanelId, page_id: PageId) -> Panel {
+        Panel::new(
+            id,
+            page_id,
+            Tracked::from_proposal(self.geometry.clone()),
+            0,
+        )
+    }
 }
 
 pub type PanelPlan = ReconciliationPlan<PanelId, PanelDetection>;
@@ -68,16 +87,46 @@ pub fn panel_intervention(panel: &Panel, content: &PageContent) -> BTreeSet<Inte
     reasons
 }
 
+/// La viñeta descartada interviene en la reconciliación de la detección si
+/// las viñetas activas de su página son `active`.
+///
+/// Hace falta que coincida con ella (IoU de al menos
+/// [`super::IOU_THRESHOLD`] o al menos la mitad de la detección dentro) y que
+/// ninguna viñeta activa se imponga: para eso su IoU debe alcanzar
+/// [`super::IOU_THRESHOLD`] y superar al de la descartada. Si alcanza el
+/// umbral y empata, hay un conflicto con las activas; en los demás casos, la
+/// descartada absorbe la detección.
+///
+/// Al aceptar una detección se retiran los descartes que intervendrían en
+/// ella aun con la viñeta creada ya activa, es decir, los que tienen la misma
+/// caja. Los demás se conservan: gana la viñeta creada y siguen haciendo
+/// falta para que no vuelva lo que descartó el editor.
+pub fn panel_absorbs(dismissed: &Panel, active: &[Panel], detection: &PanelDetection) -> bool {
+    matching::dismissal(
+        &[(dismissed.id(), dismissed.geometry().value().bbox())],
+        active.iter().map(|panel| panel.geometry().value().bbox()),
+        detection.geometry.value.bbox(),
+    ) != Dismissal::None
+}
+
 /// Calcula el plan de reconciliación de las viñetas de una página.
+/// `dismissed` son las viñetas de la página que descartó el editor.
 /// `previous` son los conflictos de viñetas persistidos de la página: una
 /// detección pendiente que coincide con una propuesta anterior conserva su
 /// ID reservado.
 pub fn reconcile_panels(
     content: &PageContent,
+    dismissed: &[Panel],
     mut detections: Vec<PanelDetection>,
     previous: &[PanelConflictRecord],
     ids: &mut (impl IdGenerator + ?Sized),
 ) -> Result<PanelPlan, ReconcileError> {
+    if dismissed
+        .iter()
+        .any(|panel| panel.page_id() != content.page.id())
+    {
+        return Err(ReconcileError::WrongPage);
+    }
     let dimensions = content.page.dimensions();
     if detections
         .iter()
@@ -101,7 +150,11 @@ pub fn reconcile_panels(
         .iter()
         .map(|detection| detection.geometry.value.bbox())
         .collect();
-    let core = matching::reconcile(&candidates, &boxes);
+    let dismissed: Vec<_> = dismissed
+        .iter()
+        .map(|panel| (panel.id(), panel.geometry().value().bbox()))
+        .collect();
+    let core = matching::reconcile(&candidates, &dismissed, &boxes);
     Ok(PanelPlan::assemble(
         content.page.id(),
         BTreeSet::from([content.page.id()]),
@@ -144,9 +197,7 @@ impl ReconciliationPlan<PanelId, PanelDetection> {
                     }
                     let _ = next.geometry_mut().propose(detection.geometry.clone());
                 }
-                ExistingOutcome::Conflict => {}
-                // Las viñetas no tienen `Ignore`.
-                ExistingOutcome::Kept => return Err(ReconcileError::StalePlan),
+                ExistingOutcome::Conflict | ExistingOutcome::Kept => {}
                 ExistingOutcome::Archived => {
                     if !panel_intervention(panel, content).is_empty() {
                         return Err(ReconcileError::StalePlan);
@@ -164,12 +215,7 @@ impl ReconciliationPlan<PanelId, PanelDetection> {
             if !dimensions.contains_geometry(&detection.geometry.value) {
                 return Err(ReconcileError::InvalidDetection);
             }
-            created.push(Panel::new(
-                id,
-                content.page.id(),
-                Tracked::from_proposal(detection.geometry.clone()),
-                0,
-            ));
+            created.push(detection.to_panel(id, content.page.id()));
         }
 
         let order = derive_ordinals(

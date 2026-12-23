@@ -4,7 +4,7 @@
 //! proyecciones en columnas para las claves foráneas. Al leer se reconstruye
 //! con `from_persisted` y se exige que las columnas coincidan con el JSON.
 //!
-//! Las lecturas de estado vigente excluyen las viñetas, regiones y notas
+//! Las lecturas de estado vigente excluyen las viñetas, regiones, notas y parches
 //! archivadas (`archived_revision IS NOT NULL`); las funciones `*_archived`
 //! las devuelven aparte.
 
@@ -17,6 +17,8 @@ use musubi_domain::{
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
+use super::history::{read_action, read_conflict_changes};
+use super::units::read_unit_changes;
 use super::{Archived, EntityChange, EntityKind, EntitySnapshot, RevisionRecord};
 use crate::assets::AssetKey;
 use crate::codec;
@@ -468,7 +470,9 @@ pub(crate) fn load_patch(
 ) -> Result<Option<CleanPatch>, StoreError> {
     connection
         .query_row(
-            &format!("SELECT {PATCH_COLUMNS} FROM patches WHERE id = ?1"),
+            &format!(
+                "SELECT {PATCH_COLUMNS} FROM patches WHERE id = ?1 AND archived_revision IS NULL"
+            ),
             [id],
             patch_row,
         )
@@ -539,7 +543,7 @@ pub(crate) fn load_chapter_content(connection: &Connection) -> Result<ChapterCon
         .map(check_note)
         .collect::<Result<Vec<_>, _>>()?;
     let mut statement = connection.prepare(&format!(
-        "SELECT {PATCH_COLUMNS} FROM patches ORDER BY apply_order"
+        "SELECT {PATCH_COLUMNS} FROM patches WHERE archived_revision IS NULL ORDER BY apply_order"
     ))?;
     let patches = statement
         .query_map([], patch_row)?
@@ -576,55 +580,81 @@ fn decode_state(entity: EntityKind, text: &str) -> Result<EntitySnapshot, StoreE
     })
 }
 
+/// Situación de una entidad archivable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Presence {
+    Active,
+    Archived,
+    /// Viñeta archivada por el editor, que absorbe detecciones (§4.4).
+    Dismissed,
+}
+
+impl Presence {
+    const ALL: [Self; 3] = [Self::Active, Self::Archived, Self::Dismissed];
+
+    pub(crate) const fn is_archived(self) -> bool {
+        !matches!(self, Self::Active)
+    }
+
+    const fn event_prefix(self) -> &'static str {
+        match self {
+            Self::Active => "{\"position\":",
+            Self::Archived => "{\"archived\":true,\"position\":",
+            Self::Dismissed => "{\"archived\":true,\"dismissed\":true,\"position\":",
+        }
+    }
+}
+
 /// Texto de un evento. Las entidades con orden persistido guardan también
-/// su posición (`position` o `apply_order`) para poder restaurarlo, y las
-/// archivadas lo indican con `"archived":true`.
+/// su posición (`position` o `apply_order`) para poder restaurarlo. Las
+/// archivadas lo indican con `"archived":true` y las viñetas que descartó el
+/// editor, además, con `"dismissed":true`.
 pub(crate) fn event_text(
     entity: EntityKind,
     state: &str,
     position: Option<i64>,
-    archived: bool,
+    presence: Presence,
 ) -> String {
-    match (entity.ordered(), position, archived) {
-        (true, Some(position), true) => {
-            format!("{{\"archived\":true,\"position\":{position},\"state\":{state}}}")
-        }
-        (true, Some(position), false) => {
-            format!("{{\"position\":{position},\"state\":{state}}}")
+    match (entity.ordered(), position) {
+        (true, Some(position)) => {
+            format!("{}{position},\"state\":{state}}}", presence.event_prefix())
         }
         _ => state.to_owned(),
     }
 }
 
-/// Estado decodificado de un evento: entidad, posición y si estaba archivada.
-type EventState = (EntitySnapshot, Option<u64>, bool);
+/// Estado decodificado de un evento: entidad, posición y situación.
+type EventState = (EntitySnapshot, Option<u64>, Presence);
 
 /// Separa la posición y el estado de un evento sin volver a serializar el
 /// estado: `serde_json` no garantiza la ida y vuelta exacta de los `f64`
 /// sin `float_roundtrip`, y el estado se guarda con los bytes de `data`.
 fn decode_event(entity: EntityKind, text: &str) -> Result<EventState, StoreError> {
     if !entity.ordered() {
-        return Ok((decode_state(entity, text)?, None, false));
+        return Ok((decode_state(entity, text)?, None, Presence::Active));
     }
-    let (archived, rest) = match text.strip_prefix("{\"archived\":true,\"position\":") {
-        Some(rest) if entity.archivable() => (true, rest),
-        Some(_) => return Err(corrupt("event")),
-        None => (
-            false,
-            text.strip_prefix("{\"position\":")
-                .ok_or(corrupt("event"))?,
-        ),
+    let (presence, rest) = Presence::ALL
+        .into_iter()
+        .find_map(|presence| Some((presence, text.strip_prefix(presence.event_prefix())?)))
+        .ok_or(corrupt("event"))?;
+    let possible = match presence {
+        Presence::Active => true,
+        Presence::Archived => entity.archivable(),
+        Presence::Dismissed => entity == EntityKind::Panel,
     };
+    if !possible {
+        return Err(corrupt("event"));
+    }
     let (position, state) = Some(rest)
         .and_then(|rest| rest.split_once(",\"state\":"))
         .and_then(|(position, rest)| Some((position, rest.strip_suffix('}')?)))
         .ok_or(corrupt("event"))?;
     let position: u64 = position.parse().map_err(|_| corrupt("event"))?;
     let signed = i64::try_from(position).map_err(|_| corrupt("event"))?;
-    if event_text(entity, state, Some(signed), archived) != text {
+    if event_text(entity, state, Some(signed), presence) != text {
         return Err(corrupt("event"));
     }
-    Ok((decode_state(entity, state)?, Some(position), archived))
+    Ok((decode_state(entity, state)?, Some(position), presence))
 }
 
 pub(crate) fn read_history(connection: &Connection) -> Result<Vec<RevisionRecord>, StoreError> {
@@ -649,12 +679,18 @@ pub(crate) fn read_history(connection: &Connection) -> Result<Vec<RevisionRecord
             command: CommandKind::new(&command).map_err(|_| corrupt("revision"))?,
             created_at_ms,
             changes: read_changes(connection, revision)?,
+            conflicts: read_conflict_changes(connection, revision)?,
+            units: read_unit_changes(connection, revision)?,
+            action: read_action(connection, revision)?,
         });
     }
     Ok(records)
 }
 
-fn read_changes(connection: &Connection, revision: i64) -> Result<Vec<EntityChange>, StoreError> {
+pub(crate) fn read_changes(
+    connection: &Connection,
+    revision: i64,
+) -> Result<Vec<EntityChange>, StoreError> {
     let mut statement = connection.prepare_cached(
         "SELECT id, entity, entity_id, before, after FROM project_events
          WHERE revision = ?1 ORDER BY seq",
@@ -687,13 +723,20 @@ fn read_changes(connection: &Connection, revision: i64) -> Result<Vec<EntityChan
             .collect::<Result<Vec<_>, _>>()?;
         let before = before.map(|text| decode_event(entity, &text)).transpose()?;
         let after = after.map(|text| decode_event(entity, &text)).transpose()?;
+        let is = |state: &Option<EventState>, test: fn(Presence) -> bool| {
+            state
+                .as_ref()
+                .is_some_and(|(_, _, presence)| test(*presence))
+        };
         changes.push(EntityChange {
             entity,
             entity_id,
             before_position: before.as_ref().and_then(|(_, position, _)| *position),
             after_position: after.as_ref().and_then(|(_, position, _)| *position),
-            before_archived: before.as_ref().is_some_and(|(_, _, archived)| *archived),
-            after_archived: after.as_ref().is_some_and(|(_, _, archived)| *archived),
+            before_archived: is(&before, Presence::is_archived),
+            after_archived: is(&after, Presence::is_archived),
+            before_dismissed: is(&before, |presence| presence == Presence::Dismissed),
+            after_dismissed: is(&after, |presence| presence == Presence::Dismissed),
             before: before.map(|(state, _, _)| state),
             after: after.map(|(state, _, _)| state),
             assets,
@@ -733,8 +776,8 @@ pub(crate) fn read_registered(connection: &Connection) -> Result<Vec<(AssetKey, 
 }
 
 /// Referencias a recursos del estado vigente: páginas, regiones activas,
-/// parches y salidas de unidades de trabajo. Las máscaras de regiones
-/// archivadas no son estado vigente; siguen protegidas por el registro de
+/// parches activos y salidas de unidades de trabajo. Las máscaras de regiones
+/// y parches archivados no son estado vigente; siguen protegidas por el registro de
 /// recursos y el historial.
 const CURRENT_REFERENCES: &str = "
     SELECT source_page, source_fp FROM pages
@@ -742,8 +785,9 @@ const CURRENT_REFERENCES: &str = "
         WHERE text_mask_fp IS NOT NULL AND archived_revision IS NULL
     UNION SELECT bubble_mask_page, bubble_mask_fp FROM regions
         WHERE bubble_mask_fp IS NOT NULL AND archived_revision IS NULL
-    UNION SELECT mask_page, mask_fp FROM patches
-    UNION SELECT paint_page, paint_fp FROM patches WHERE paint_fp IS NOT NULL
+    UNION SELECT mask_page, mask_fp FROM patches WHERE archived_revision IS NULL
+    UNION SELECT paint_page, paint_fp FROM patches
+        WHERE paint_fp IS NOT NULL AND archived_revision IS NULL
     UNION SELECT page_id, fingerprint FROM work_unit_outputs";
 
 fn asset_set(connection: &Connection, sql: &str) -> Result<BTreeSet<AssetKey>, StoreError> {
@@ -774,6 +818,7 @@ pub(crate) fn read_protected(connection: &Connection) -> Result<BTreeSet<AssetKe
         &format!(
             "SELECT page_id, fingerprint FROM assets
              UNION SELECT page_id, fingerprint FROM event_assets
+             UNION SELECT page_id, fingerprint FROM unit_event_assets
              UNION {CURRENT_REFERENCES}"
         ),
     )
@@ -844,6 +889,7 @@ pub(crate) enum ArchivableTable {
     Panels,
     Regions,
     Notes,
+    Patches,
 }
 
 impl ArchivableTable {
@@ -852,6 +898,7 @@ impl ArchivableTable {
             Self::Panels => "panels",
             Self::Regions => "regions",
             Self::Notes => "notes",
+            Self::Patches => "patches",
         }
     }
 
@@ -860,6 +907,7 @@ impl ArchivableTable {
             Self::Panels => EntityKind::Panel,
             Self::Regions => EntityKind::Region,
             Self::Notes => EntityKind::Note,
+            Self::Patches => EntityKind::Patch,
         }
     }
 }
@@ -884,6 +932,58 @@ pub(crate) fn archived_state(
     state
         .map(|archived| archived.map(ProjectRevision::from_sql).transpose())
         .transpose()
+}
+
+/// Situación de una fila; `None` si no existe.
+pub(crate) fn presence(
+    connection: &Connection,
+    table: ArchivableTable,
+    id: &str,
+) -> Result<Option<Presence>, StoreError> {
+    let dismissed = match table {
+        ArchivableTable::Panels => "dismissed",
+        ArchivableTable::Regions | ArchivableTable::Notes | ArchivableTable::Patches => "0",
+    };
+    let row: Option<(bool, bool)> = connection
+        .query_row(
+            &format!(
+                "SELECT archived_revision IS NOT NULL, {dismissed} FROM {} WHERE id = ?1",
+                table.name()
+            ),
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    Ok(
+        row.map(|(archived, dismissed)| match (archived, dismissed) {
+            (false, _) => Presence::Active,
+            (true, false) => Presence::Archived,
+            (true, true) => Presence::Dismissed,
+        }),
+    )
+}
+
+/// Viñetas de una página que descartó el editor, en su orden persistido.
+pub(crate) fn read_dismissed_panels(
+    connection: &Connection,
+    page_id: PageId,
+) -> Result<Vec<Panel>, StoreError> {
+    let mut statement = connection.prepare_cached(
+        "SELECT id, data, page_id FROM panels WHERE page_id = ?1 AND dismissed = 1
+         ORDER BY position",
+    )?;
+    let rows = statement
+        .query_map([page_id.to_string()], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    rows.iter()
+        .map(|(id, data, page)| check_panel(id, data, page))
+        .collect()
 }
 
 pub(crate) fn load_archived_panel(
@@ -933,6 +1033,44 @@ pub(crate) fn load_archived_note(
         .optional()?
         .map(check_note)
         .transpose()
+}
+
+pub(crate) fn load_archived_patch(
+    connection: &Connection,
+    id: &str,
+) -> Result<Option<CleanPatch>, StoreError> {
+    connection
+        .query_row(
+            &format!(
+                "SELECT {PATCH_COLUMNS} FROM patches WHERE id = ?1 AND archived_revision IS NOT NULL"
+            ),
+            [id],
+            patch_row,
+        )
+        .optional()?
+        .map(check_patch)
+        .transpose()
+}
+
+/// Parches archivados, en su orden de aplicación.
+pub(crate) fn read_archived_patches(
+    connection: &Connection,
+) -> Result<Vec<Archived<CleanPatch>>, StoreError> {
+    let mut statement = connection.prepare(&format!(
+        "SELECT {PATCH_COLUMNS}, archived_revision FROM patches
+         WHERE archived_revision IS NOT NULL ORDER BY apply_order"
+    ))?;
+    let rows = statement
+        .query_map([], |row| Ok((patch_row(row)?, archived_revision(row, 7)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    rows.into_iter()
+        .map(|(row, revision)| {
+            Ok(Archived {
+                value: check_patch(row)?,
+                archived_in: ProjectRevision::from_sql(revision)?,
+            })
+        })
+        .collect()
 }
 
 fn archived_revision(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<i64> {
@@ -1078,6 +1216,12 @@ impl ConflictElement {
             Self::Region => "region",
             Self::Panel => "panel",
         }
+    }
+
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
+        [Self::Region, Self::Panel]
+            .into_iter()
+            .find(|element| element.name() == name)
     }
 }
 

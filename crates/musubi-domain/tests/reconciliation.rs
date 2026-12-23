@@ -20,7 +20,7 @@ use musubi_domain::{
     PanelChanges, PanelDetection, PanelId, PanelPlan, PhysicalSize, PixelSize, Proposal,
     ReconcileError, Rect, RegionChanges, RegionDetection, RegionGeometry, RegionId, RegionKind,
     RegionPlan, Register, ResolutionOrigin, SequentialIdGenerator, TextRegion, Tracked,
-    panel_intervention, reconcile_panels, reconcile_regions, region_intervention,
+    panel_absorbs, panel_intervention, reconcile_panels, reconcile_regions, region_intervention,
 };
 
 const REGRESSIONS: &str = "proptest-regressions/tests/reconciliation.txt";
@@ -40,6 +40,8 @@ struct Scene {
     /// reconciliación los recibe para conservar IDs reservados.
     conflicts: Vec<musubi_domain::RegionConflictRecord>,
     panel_conflicts: Vec<musubi_domain::PanelConflictRecord>,
+    /// Viñetas archivadas por el editor.
+    dismissed: Vec<Panel>,
 }
 
 impl Scene {
@@ -67,6 +69,7 @@ impl Scene {
             note_pages: BTreeMap::new(),
             conflicts: Vec::new(),
             panel_conflicts: Vec::new(),
+            dismissed: Vec::new(),
         }
     }
 
@@ -205,6 +208,13 @@ impl Scene {
         id
     }
 
+    /// Viñeta archivada por el editor.
+    fn dismissed_panel(&mut self, bbox: Rect) -> PanelId {
+        let id = self.panel(bbox);
+        self.dismissed.extend(self.content.panels.pop());
+        id
+    }
+
     fn edit_panel(&mut self, id: PanelId, edit: impl FnOnce(&mut Panel)) {
         let panel = self
             .content
@@ -264,7 +274,14 @@ impl Scene {
         seed: u64,
     ) -> musubi_domain::PanelPlan {
         let mut ids = SequentialIdGenerator::new(seed);
-        reconcile_panels(&self.content, detections, &self.panel_conflicts, &mut ids).unwrap()
+        reconcile_panels(
+            &self.content,
+            &self.dismissed,
+            detections,
+            &self.panel_conflicts,
+            &mut ids,
+        )
+        .unwrap()
     }
 }
 
@@ -877,6 +894,7 @@ fn panels_follow_the_same_criterion() {
     let mut ids = SequentialIdGenerator::new(1_900_000_000_000);
     let plan = reconcile_panels(
         &scene.content,
+        &[],
         vec![
             panel_detection(rect(0.0, 0.0, 1000.0, 690.0)),
             panel_detection(rect(0.0, 1440.0, 1000.0, 60.0)),
@@ -928,6 +946,7 @@ fn a_panel_split_with_a_human_geometry_is_a_conflict() {
     let mut ids = SequentialIdGenerator::new(1_900_000_000_000);
     let plan = reconcile_panels(
         &scene.content,
+        &[],
         vec![
             panel_detection(rect(0.0, 0.0, 490.0, 700.0)),
             panel_detection(rect(510.0, 0.0, 490.0, 700.0)),
@@ -1492,6 +1511,7 @@ fn panel_plans_report_wrong_page_stale_and_invalid_detections() {
     assert_eq!(
         reconcile_panels(
             &scene.content,
+            &[],
             vec![panel_detection(rect(900.0, 0.0, 200.0, 10.0))],
             &[],
             &mut ids
@@ -3155,6 +3175,7 @@ fn advance_panels(scene: &Scene, plan: &PanelPlan) -> Scene {
     next.note_pages = scene.note_pages.clone();
     next.conflicts = scene.conflicts.clone();
     next.panel_conflicts = changes.conflicts.clone();
+    next.dismissed = scene.dismissed.clone();
     next.content.validate().unwrap();
     next
 }
@@ -3309,7 +3330,7 @@ proptest! {
         reversed.panel_conflicts = scene.panel_conflicts.clone();
         let mut ids = SequentialIdGenerator::new(1_900_000_000_000);
         let plan = reconcile_panels(
-            &reversed.content,
+            &reversed.content, &[],
             reference
                 .detections()
                 .iter()
@@ -3463,4 +3484,535 @@ fn new_ids_come_from_the_injected_generator_in_canonical_order() {
         .map(|(id, detection)| (id, detection.geometry.value.bbox()))
         .collect();
     assert_eq!(created, [(first, upper), (second, lower)]);
+}
+
+// ---------------------------------------------------------------------------
+// Viñetas descartadas por el editor
+
+#[test]
+fn a_dismissed_panel_absorbs_what_coincides_with_it_every_time() {
+    let mut scene = Scene::new();
+    let kept = scene.panel(rect(0.0, 700.0, 1000.0, 700.0));
+    let dismissed = scene.dismissed_panel(rect(0.0, 0.0, 1000.0, 600.0));
+    let detections = vec![
+        // IoU alto, contenida a medias y fuera.
+        panel_detection(rect(0.0, 20.0, 1000.0, 600.0)),
+        panel_detection(rect(100.0, 550.0, 100.0, 100.0)),
+        panel_detection(rect(0.0, 700.0, 1000.0, 700.0)),
+    ];
+    for _ in 0..2 {
+        let plan = scene.panel_plan(detections.clone());
+        assert_eq!(plan.absorbed().count(), 2);
+        assert!(plan.absorbed().all(|(id, _)| id == dismissed));
+        assert_eq!(plan.created().count(), 0);
+        assert!(plan.conflicts().is_empty());
+        // El plan solo enumera viñetas activas.
+        assert_eq!(plan.existing().keys().copied().collect::<Vec<_>>(), [kept]);
+        scene = advance_panels(&scene, &plan);
+    }
+    // Sin el descarte, las mismas detecciones crean viñetas.
+    scene.dismissed.clear();
+    assert_eq!(scene.panel_plan(detections).created().count(), 2);
+}
+
+/// Viñeta activa con geometría del editor.
+fn drawn_panel(scene: &mut Scene, bbox: Rect) -> PanelId {
+    let id = scene.panel(bbox);
+    scene.edit_panel(id, |panel| {
+        panel
+            .geometry_mut()
+            .set_by_human(RegionGeometry::from_bbox(bbox), None);
+    });
+    id
+}
+
+/// Repite la detección dos veces: sin conflictos ni cambios.
+fn assert_settled(scene: &Scene, detections: &[PanelDetection]) {
+    let first = scene.panel_plan(detections.to_vec());
+    let second = advance_panels(scene, &first);
+    for (scene, plan) in [
+        (scene, &first),
+        (&second, &second.panel_plan(detections.to_vec())),
+    ] {
+        assert!(plan.conflicts().is_empty(), "{:?}", plan.conflicts());
+        let changes = plan.apply(&scene.content).unwrap();
+        assert!(!panel_changes_changed(scene, &changes), "{changes:?}");
+    }
+}
+
+#[test]
+fn a_repeated_dismissed_detection_leaves_the_drawn_panels_alone() {
+    let mut scene = Scene::new();
+    let wrong = scene.dismissed_panel(rect(0.0, 0.0, 1000.0, 1500.0));
+    let upper = drawn_panel(&mut scene, rect(0.0, 0.0, 1000.0, 740.0));
+    let lower = drawn_panel(&mut scene, rect(0.0, 760.0, 1000.0, 740.0));
+    // La detección repite la viñeta descartada, igual o parecida.
+    for height in [1500.0, 1450.0] {
+        let detections = vec![panel_detection(rect(0.0, 0.0, 1000.0, height))];
+        let plan = scene.panel_plan(detections.clone());
+        assert_eq!(
+            plan.absorbed().map(|(id, _)| id).collect::<Vec<_>>(),
+            [wrong]
+        );
+        for panel in [upper, lower] {
+            assert_eq!(plan.outcome(panel), Some(ExistingOutcome::Kept));
+        }
+        // La primera pasada solo deriva los ordinales.
+        assert_settled(&advance_panels(&scene, &plan), &detections);
+    }
+}
+
+#[test]
+fn better_detections_match_the_drawn_panels_over_the_dismissed_one() {
+    let mut scene = Scene::new();
+    scene.dismissed_panel(rect(0.0, 0.0, 1000.0, 1500.0));
+    let upper = drawn_panel(&mut scene, rect(0.0, 0.0, 1000.0, 740.0));
+    let lower = drawn_panel(&mut scene, rect(0.0, 760.0, 1000.0, 740.0));
+    // Las dos caen dentro de la descartada, con menor IoU que con la suya.
+    let detections = vec![
+        panel_detection(rect(0.0, 765.0, 1000.0, 735.0)),
+        panel_detection(rect(5.0, 0.0, 990.0, 740.0)),
+    ];
+    let plan = scene.panel_plan(detections.clone());
+    for panel in [upper, lower] {
+        assert!(matches!(
+            plan.outcome(panel),
+            Some(ExistingOutcome::Matched { .. })
+        ));
+    }
+    assert_eq!((plan.absorbed().count(), plan.created().count()), (0, 0));
+    assert_settled(&advance_panels(&scene, &plan), &detections);
+}
+
+#[test]
+fn a_dismissed_panel_does_not_hide_splits_or_merges_of_a_closer_panel() {
+    let mut scene = Scene::new();
+    scene.dismissed_panel(rect(0.0, 0.0, 1000.0, 1500.0));
+    let drawn = drawn_panel(&mut scene, rect(0.0, 0.0, 1000.0, 700.0));
+    let halves = vec![
+        panel_detection(rect(0.0, 0.0, 500.0, 700.0)),
+        panel_detection(rect(500.0, 0.0, 500.0, 700.0)),
+    ];
+    let plan = scene.panel_plan(halves);
+    let [conflict] = plan.conflicts() else {
+        panic!("{:?}", plan.conflicts());
+    };
+    assert_eq!(conflict.reasons, [ConflictReason::Split].into());
+    assert_eq!(conflict.existing, [drawn]);
+    assert_eq!(conflict.proposals.len(), 2);
+
+    // Una detección que cubre dos viñetas y se parece más a una de ellas.
+    let mut scene = Scene::new();
+    scene.dismissed_panel(rect(0.0, 0.0, 1000.0, 1500.0));
+    let large = drawn_panel(&mut scene, rect(0.0, 0.0, 1000.0, 600.0));
+    let small = drawn_panel(&mut scene, rect(0.0, 600.0, 1000.0, 100.0));
+    let plan = scene.panel_plan(vec![panel_detection(rect(0.0, 0.0, 1000.0, 700.0))]);
+    let [conflict] = plan.conflicts() else {
+        panic!("{:?}", plan.conflicts());
+    };
+    assert_eq!(conflict.reasons, [ConflictReason::Merge].into());
+    assert_eq!(conflict.existing, [large, small]);
+}
+
+#[test]
+fn an_exact_iou_tie_is_a_conflict_of_the_active_panels_only() {
+    let mut scene = Scene::new();
+    let bbox = rect(0.0, 0.0, 1000.0, 700.0);
+    // El orden de los ID no decide el empate.
+    let tied = drawn_panel(&mut scene, bbox);
+    scene.dismissed_panel(bbox);
+    let covered = drawn_panel(&mut scene, rect(0.0, 0.0, 300.0, 300.0));
+    let apart = scene.panel(rect(0.0, 900.0, 1000.0, 300.0));
+    for detected in [bbox, rect(0.0, 0.0, 1000.0, 690.0)] {
+        let plan = scene.panel_plan(vec![
+            panel_detection(detected),
+            panel_detection(rect(0.0, 900.0, 1000.0, 300.0)),
+        ]);
+        let [conflict] = plan.conflicts() else {
+            panic!("{:?}", plan.conflicts());
+        };
+        assert_eq!(conflict.reasons, [ConflictReason::IgnoreOverlap].into());
+        assert_eq!(conflict.existing, [tied, covered]);
+        assert_eq!(conflict.proposals.len(), 1);
+        assert_eq!(plan.absorbed().count(), 0);
+        assert!(matches!(
+            plan.outcome(apart),
+            Some(ExistingOutcome::Matched { .. })
+        ));
+    }
+    // El empate es exacto: un píxel de diferencia decide.
+    scene.dismissed.clear();
+    scene.dismissed_panel(rect(0.0, 0.0, 1000.0, 699.0));
+    let plan = scene.panel_plan(vec![
+        panel_detection(bbox),
+        panel_detection(rect(0.0, 900.0, 1000.0, 300.0)),
+    ]);
+    assert_eq!(plan.absorbed().count(), 0);
+}
+
+#[test]
+fn an_active_panel_below_the_matching_threshold_does_not_compete() {
+    // Descartada con IoU de 0.2 (coincide por contención) y una activa que
+    // la supera: solo gana si alcanza 0.5.
+    let detected = rect(0.0, 0.0, 200.0, 500.0);
+    for (width, absorbed) in [(99.0, true), (100.0, false), (101.0, false)] {
+        let mut scene = Scene::new();
+        let wrong = scene.dismissed_panel(rect(0.0, 0.0, 1000.0, 500.0));
+        let drawn = drawn_panel(&mut scene, rect(0.0, 0.0, width, 500.0));
+        let detection = panel_detection(detected);
+        assert_eq!(
+            panel_absorbs(&scene.dismissed[0], &scene.content.panels, &detection),
+            absorbed
+        );
+        let plan = scene.panel_plan(vec![detection]);
+        assert!(plan.conflicts().is_empty());
+        assert_eq!(plan.absorbed().any(|(id, _)| id == wrong), absorbed);
+        assert_eq!(
+            matches!(
+                plan.outcome(drawn),
+                Some(ExistingOutcome::Matched { iou }) if iou >= 0.5
+            ),
+            !absorbed
+        );
+    }
+    // Un empate por debajo del umbral también se absorbe; en el umbral, no.
+    for (width, conflicts) in [(450.0, 1), (450.5, 1), (449.5, 0), (300.0, 0)] {
+        let mut scene = Scene::new();
+        let half = rect(0.0, 0.0, width, 500.0);
+        scene.dismissed_panel(half);
+        drawn_panel(&mut scene, half);
+        let plan = scene.panel_plan(vec![panel_detection(rect(0.0, 0.0, 900.0, 500.0))]);
+        // Por debajo de 0.5 la descartada ni siquiera coincide.
+        assert_eq!(plan.absorbed().count(), 0);
+        let ties = plan
+            .conflicts()
+            .iter()
+            .filter(|conflict| conflict.reasons.contains(&ConflictReason::IgnoreOverlap));
+        assert_eq!(ties.count(), conflicts, "{width}");
+    }
+    let mut scene = Scene::new();
+    // Empate con IoU de 0.2: la detección cabe en las dos.
+    scene.dismissed_panel(rect(0.0, 0.0, 1000.0, 500.0));
+    let drawn = drawn_panel(&mut scene, rect(0.0, 0.0, 1000.0, 500.0));
+    let plan = scene.panel_plan(vec![panel_detection(detected)]);
+    assert!(plan.conflicts().is_empty());
+    assert_eq!(plan.absorbed().count(), 1);
+    assert_eq!(plan.outcome(drawn), Some(ExistingOutcome::Kept));
+}
+
+#[test]
+fn a_new_neighbour_does_not_bring_back_a_dismissed_detection() {
+    let mut scene = Scene::new();
+    let wrong = scene.dismissed_panel(rect(0.0, 0.0, 1000.0, 700.0));
+    let detections = vec![
+        panel_detection(rect(0.0, 500.0, 200.0, 400.0)),
+        panel_detection(rect(0.0, 600.0, 1000.0, 700.0)),
+    ];
+    let first = scene.panel_plan(detections.clone());
+    assert_eq!(first.created().count(), 1);
+    assert_eq!(
+        first.absorbed().map(|(id, _)| id).collect::<Vec<_>>(),
+        [wrong]
+    );
+    // La vecina ya es activa y solapa la absorbida más que la descartada.
+    assert_settled(&advance_panels(&scene, &first), &detections);
+}
+
+#[test]
+fn an_absorbed_detection_only_explains_the_panels_it_overlaps() {
+    let mut scene = Scene::new();
+    scene.dismissed_panel(rect(0.0, 0.0, 1000.0, 700.0));
+    let repeated = panel_detection(rect(0.0, 0.0, 1000.0, 700.0));
+    // Fuera de la detección absorbida: ha desaparecido.
+    let vanished = drawn_panel(&mut scene, rect(0.0, 900.0, 400.0, 400.0));
+    // Dentro, sin intervención: se archiva como cualquier propuesta.
+    let automatic = scene.panel(rect(500.0, 0.0, 400.0, 400.0));
+    // A medias dentro, con otra detección sin pareja encima, fuera de la
+    // descartada: hay algo que resolver.
+    let disputed = drawn_panel(&mut scene, rect(0.0, 500.0, 450.0, 400.0));
+    let partial = panel_detection(rect(0.0, 750.0, 200.0, 150.0));
+    let plan = scene.panel_plan(vec![repeated.clone()]);
+    assert_eq!(plan.outcome(vanished), Some(ExistingOutcome::Conflict));
+    assert_eq!(plan.outcome(automatic), Some(ExistingOutcome::Archived));
+    assert_eq!(plan.outcome(disputed), Some(ExistingOutcome::Kept));
+
+    let plan = scene.panel_plan(vec![repeated.clone(), partial.clone()]);
+    assert_eq!(plan.outcome(disputed), Some(ExistingOutcome::Conflict));
+    let conflict = plan
+        .conflicts()
+        .iter()
+        .find(|conflict| conflict.existing == [disputed])
+        .unwrap();
+    assert_eq!(conflict.reasons, [ConflictReason::Disappeared].into());
+    assert_eq!(conflict.proposals.len(), 1);
+
+    // Igual si esa otra detección queda pendiente de un empate ajeno.
+    let small = partial.geometry.value.bbox();
+    drawn_panel(&mut scene, small);
+    scene.dismissed_panel(small);
+    let plan = scene.panel_plan(vec![repeated, partial]);
+    assert_eq!(plan.outcome(disputed), Some(ExistingOutcome::Conflict));
+}
+
+#[test]
+fn a_dismissed_panel_that_does_not_coincide_never_intervenes() {
+    let mut scene = Scene::new();
+    // La detección envuelve la descartada, la desborda y abarca una activa.
+    scene.dismissed_panel(rect(0.0, 0.0, 200.0, 200.0));
+    scene.panel(rect(300.0, 0.0, 200.0, 200.0));
+    let detections = vec![panel_detection(rect(0.0, 0.0, 1000.0, 700.0))];
+    let plan = scene.panel_plan(detections.clone());
+    assert!(plan.conflicts().is_empty());
+    scene.dismissed.clear();
+    assert_eq!(scene.panel_plan(detections), plan);
+}
+
+#[test]
+fn only_an_equal_or_closer_dismissed_panel_intervenes_in_a_detection() {
+    let mut scene = Scene::new();
+    let detected = rect(0.0, 0.0, 1000.0, 700.0);
+    scene.panel(detected);
+    scene.dismissed_panel(detected);
+    scene.dismissed_panel(rect(0.0, 0.0, 1000.0, 1000.0));
+    scene.dismissed_panel(rect(0.0, 900.0, 1000.0, 400.0));
+    let detection = panel_detection(detected);
+    let absorbs = |active: &[Panel]| -> Vec<bool> {
+        let panels = scene.dismissed.iter();
+        panels
+            .map(|panel| panel_absorbs(panel, active, &detection))
+            .collect()
+    };
+    assert_eq!(absorbs(&[]), [true, true, false]);
+    assert_eq!(absorbs(&scene.content.panels), [true, false, false]);
+}
+
+#[test]
+fn overlapping_dismissed_panels_absorb_without_a_conflict() {
+    let mut scene = Scene::new();
+    let first = scene.dismissed_panel(rect(0.0, 0.0, 1000.0, 600.0));
+    let second = scene.dismissed_panel(rect(0.0, 0.0, 1000.0, 700.0));
+    let plan = scene.panel_plan(vec![panel_detection(rect(0.0, 0.0, 1000.0, 690.0))]);
+    assert!(plan.conflicts().is_empty());
+    assert_eq!(
+        plan.absorbed().map(|(id, _)| id).collect::<Vec<_>>(),
+        [second]
+    );
+    assert!(first < second);
+}
+
+#[test]
+fn a_dismissed_panel_of_another_page_is_rejected() {
+    let scene = Scene::new();
+    let mut other = Scene::new();
+    other.ids = SequentialIdGenerator::new(1_850_000_000_000);
+    let foreign = Panel::new(
+        PanelId::generate(&mut other.ids),
+        PageId::generate(&mut other.ids),
+        Tracked::human(RegionGeometry::from_bbox(rect(0.0, 0.0, 10.0, 10.0)), None),
+        0,
+    );
+    let mut ids = SequentialIdGenerator::new(1);
+    assert_eq!(
+        reconcile_panels(&scene.content, &[foreign], Vec::new(), &[], &mut ids).unwrap_err(),
+        ReconcileError::WrongPage
+    );
+}
+
+/// Dos detecciones en el borde inferior o superior de una descartada: una con
+/// al menos la mitad de su área dentro y otra que la solapa y queda casi
+/// entera fuera. Las medidas verticales son décimas de la altura de la primera.
+#[derive(Debug, Clone)]
+struct EdgeSpec {
+    target: usize,
+    above: bool,
+    width: u16,
+    height: u16,
+    /// Parte de la primera que cae dentro de la descartada.
+    inside: u16,
+    /// Parte de la primera, contada desde el borde, que entra en ella la
+    /// segunda.
+    reach: u16,
+    /// Altura de la segunda.
+    stretch: u16,
+}
+
+impl EdgeSpec {
+    fn boxes(&self, target: Rect) -> [Rect; 2] {
+        let width = f32::from(self.width);
+        let tenth = f32::from(self.height) / 10.0;
+        let place = |inside: u16, height: u16| {
+            let (inside, height) = (f32::from(inside) * tenth, f32::from(height) * tenth);
+            let y = if self.above {
+                target.y() + inside - height
+            } else {
+                target.bottom() - inside
+            };
+            clamp(target.x(), y, width, height)
+        };
+        [place(self.inside, 10), place(self.reach, self.stretch)]
+    }
+}
+
+fn edge_spec() -> impl Strategy<Value = EdgeSpec> {
+    (
+        0_usize..4,
+        any::<bool>(),
+        20_u16..300,
+        20_u16..300,
+        5_u16..10,
+        0_u16..5,
+        8_u16..30,
+    )
+        .prop_map(
+            |(target, above, width, height, inside, reach, stretch)| EdgeSpec {
+                target,
+                above,
+                width,
+                height,
+                inside,
+                reach,
+                stretch,
+            },
+        )
+}
+
+proptest! {
+    #![proptest_config(proptest_config(REGRESSIONS))]
+
+    #[test]
+    fn dismissed_panels_never_come_back(
+        (specs, detection_specs) in panel_scenario(),
+        boxes in prop::collection::vec((0_u16..900, 0_u16..1400, 20_u16..900, 20_u16..900), 1..4),
+        seed in any::<u64>(),
+    ) {
+        let GeneratedPanels { mut scene, .. } = build_panel_scene(&specs);
+        for (x, y, width, height) in boxes {
+            let bbox = clamp(f32::from(x), f32::from(y), f32::from(width), f32::from(height));
+            scene.dismissed_panel(bbox);
+        }
+        let mut detections = panel_detections_for(&scene, &detection_specs);
+        // Alguna detección siempre coincide con una descartada.
+        detections.push(PanelDetection {
+            geometry: Proposal::new(
+                scene.dismissed[0].geometry().value().clone(),
+                AutomaticProvenance::Heuristic,
+            ),
+        });
+        let mut current = scene;
+        let mut stable = false;
+        for _ in 0..5 {
+            let plan = current.panel_plan(detections.clone());
+            let mut shuffled = Scene::new();
+            shuffled.content = current.content.clone();
+            shuffled.panel_conflicts = current.panel_conflicts.clone();
+            shuffled.dismissed = shuffle(current.dismissed.clone(), seed);
+            prop_assert_eq!(&shuffled.panel_plan(shuffle(detections.clone(), seed)), &plan);
+            prop_assert_eq!(plan.detections().len(), detections.len());
+            // La regla, detección a detección, calculada aparte.
+            for planned in plan.detections() {
+                let detected = planned.detection.geometry.value.bbox();
+                let iou = |panel: &Panel| panel.geometry().value().bbox().iou(detected);
+                let best = |panels: &mut dyn Iterator<Item = &Panel>| {
+                    panels.map(iou).fold(0.0, f64::max)
+                };
+                let coincide = |panel: &&Panel| {
+                    let bbox = panel.geometry().value().bbox();
+                    iou(panel) >= 0.5 || bbox.intersection_area(detected) / detected.area() >= 0.5
+                };
+                let rejected = best(&mut current.dismissed.iter().filter(coincide));
+                let active = best(&mut current.content.panels.iter());
+                let absorbed = matches!(planned.outcome, DetectionOutcome::Absorbed(_));
+                prop_assert_eq!(absorbed, rejected > 0.0 && (active < 0.5 || rejected > active));
+                if active >= 0.5 && rejected.total_cmp(&active).is_eq() {
+                    prop_assert!(matches!(planned.outcome, DetectionOutcome::Pending(_)));
+                }
+            }
+            for panel in &current.dismissed {
+                prop_assert_eq!(plan.outcome(panel.id()), None);
+            }
+            for conflict in plan.conflicts() {
+                prop_assert!(!conflict.existing.is_empty());
+                for id in &conflict.existing {
+                    prop_assert_eq!(plan.outcome(*id), Some(ExistingOutcome::Conflict));
+                }
+            }
+            let changes = plan.apply(&current.content).unwrap();
+            stable = !panel_changes_changed(&current, &changes);
+            if stable {
+                break;
+            }
+            current = advance_panels(&current, &plan);
+        }
+        prop_assert!(stable, "la reconciliación no converge");
+    }
+
+    /// Repetir las mismas detecciones no recupera lo que absorbió una
+    /// descartada, aunque la primera pasada deje conflictos. Si no los deja,
+    /// repetir tampoco crea ni archiva y, sin viñetas intervenidas, no cambia
+    /// nada.
+    ///
+    /// Las detecciones se generan alrededor de las activas y de las
+    /// descartadas, y en parejas que cruzan el borde de una descartada: una
+    /// absorbida y una vecina que la solapa desde fuera.
+    ///
+    /// Dos límites conocidos:
+    /// * Las detecciones no se parecen entre sí (IoU menor que 0.5). Si no,
+    ///   la viñeta creada con una puede imponerse a la descartada en la otra.
+    /// * Con viñetas intervenidas puede aparecer una fusión o una división
+    ///   entre ellas y las recién creadas. Es la regla ordinaria del caso 5 y
+    ///   ocurre también sin descartadas.
+    #[test]
+    fn repeating_the_same_detections_does_not_bring_panels_back(
+        (specs, detection_specs) in panel_scenario(),
+        boxes in prop::collection::vec((0_u16..900, 0_u16..1400, 20_u16..900, 20_u16..900), 1..4),
+        edges in prop::collection::vec(edge_spec(), 0..3),
+        intervened in any::<bool>(),
+    ) {
+        let mut specs = specs;
+        if !intervened {
+            for spec in &mut specs {
+                spec.flags = 0;
+            }
+        }
+        let GeneratedPanels { mut scene, .. } = build_panel_scene(&specs);
+        for (x, y, width, height) in boxes {
+            let bbox = clamp(f32::from(x), f32::from(y), f32::from(width), f32::from(height));
+            scene.dismissed_panel(bbox);
+        }
+        let bbox = |panel: &Panel| panel.geometry().value().bbox();
+        let rejected: Vec<Rect> = scene.dismissed.iter().map(bbox).collect();
+        let mut around: Vec<Rect> = rejected.clone();
+        around.extend(scene.content.panels.iter().map(bbox));
+        let mut candidates: Vec<Rect> = edges
+            .iter()
+            .flat_map(|edge| edge.boxes(rejected[edge.target % rejected.len()]))
+            .collect();
+        candidates.extend(generated_detection_boxes(&around, &detection_specs));
+        let mut detections: Vec<PanelDetection> = Vec::new();
+        for detection in candidates.into_iter().map(panel_detection) {
+            let bbox = detection.geometry.value.bbox();
+            if detections.iter().all(|other| other.geometry.value.bbox().iou(bbox) < 0.5) {
+                detections.push(detection);
+            }
+        }
+        let first = scene.panel_plan(detections.clone());
+        let scene = advance_panels(&scene, &first);
+        let second = scene.panel_plan(detections);
+        let absorbed = |plan: &PanelPlan| -> Vec<(PanelId, PanelDetection)> {
+            plan.absorbed().map(|(id, detection)| (id, detection.clone())).collect()
+        };
+        let still = absorbed(&second);
+        for absorbed in absorbed(&first) {
+            prop_assert!(still.contains(&absorbed), "vuelve {:?}", absorbed);
+        }
+        if !first.conflicts().is_empty() {
+            return Ok(());
+        }
+        prop_assert_eq!(still.len(), first.absorbed().count());
+        let changes = second.apply(&scene.content).unwrap();
+        prop_assert!(changes.created.is_empty() && changes.archived.is_empty(), "{:?}", changes);
+        if !intervened {
+            prop_assert!(!panel_changes_changed(&scene, &changes), "{:?}", changes);
+        }
+    }
 }

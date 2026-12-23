@@ -10,7 +10,17 @@
 //! Una salida de etapa es siempre una propuesta automática: la aplicación
 //! debe usar los editores de campos del dominio (`*_mut().propose(..)`),
 //! que rechazan sobrescribir decisiones humanas o descartes. El pipeline
-//! nunca modifica aprobaciones ni revisiones al confirmar una unidad.
+//! retira las aprobaciones que el cambio deja sin valor (§4.4); un ejecutor
+//! nunca las toca.
+//!
+//! **Traducción.** `translate` propone el texto, el personaje y el registro de
+//! una región con [`crate::TranslationContext::propose`]. Así la traducción
+//! lleva la huella de lo que se tradujo y del contexto del capítulo, y se
+//! marca `StaleTranslation` si después cambia. La huella se calcula con el
+//! personaje y el registro que deja esa misma respuesta. Una propuesta con
+//! cualquier otra huella nace obsoleta, y una sin huella nunca se marca. El
+//! término y la explicación de una nota siguen la misma regla con
+//! [`crate::TranslationContext::propose_note`].
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -25,6 +35,8 @@ use musubi_store::{ChapterWriter, PageConflicts, PublishedAsset, SeriesSnapshot,
 
 use crate::cancel::CancellationToken;
 use crate::config::PipelineConfig;
+use crate::editorial::SceneReader;
+use crate::editorial::inputs::{Settings, TranslationContext};
 use crate::unit::UnitKey;
 
 /// Error de ejecución de una etapa. `Debug` y `Display` no incluyen rutas,
@@ -110,9 +122,9 @@ pub trait StageOutcome: Send {
     /// Es lo único, junto con los recursos y los campos escritos, que ven las
     /// etapas que dependen de esta: un [`UnitResult::Digest`] debe resumir
     /// todo lo que leerán. El de una escena (`typeset`) cubre también su base
-    /// de arte, limpia u original (§6.6). Si la etapa guarda su resultado en las entidades,
-    /// debe devolver [`UnitResult::None`]; un resumen invalidaría a todos sus
-    /// consumidores con cada cambio.
+    /// de arte, limpia u original (§6.6). Si la etapa guarda su resultado en
+    /// las entidades, debe devolver [`UnitResult::None`]; un resumen
+    /// invalidaría a todos sus consumidores con cada cambio.
     fn result(&self) -> UnitResult {
         UnitResult::None
     }
@@ -194,6 +206,19 @@ pub struct StageInput<'a> {
     pub authorization: Option<&'a RemoteAuthorization>,
 }
 
+impl StageInput<'_> {
+    /// Contexto con el que `translate` propone sus respuestas: glosario, guía,
+    /// idioma de destino y la biblia que recibe la unidad.
+    pub fn translation_context(&self) -> TranslationContext {
+        let bible = self
+            .dependencies
+            .iter()
+            .find(|dependency| dependency.key.stage == StageKind::Bible)
+            .map(|bible| (bible.outputs.as_slice(), bible.result));
+        TranslationContext::new(Settings::new(&self.chapter.chapter, self.series, bible))
+    }
+}
+
 /// Ejecutor de una etapa.
 ///
 /// `StageKind::is_remote` es la única fuente de verdad sobre qué etapas
@@ -213,10 +238,12 @@ pub trait StageDriver: Send + Sync {
     fn execute(&self, input: &StageInput<'_>) -> Result<Box<dyn StageOutcome>, StageError>;
 }
 
-/// Registro de ejecutores por etapa. Se comparte mediante `Arc`.
+/// Registro de ejecutores por etapa y del lector de sus escenas. Se comparte
+/// mediante `Arc`.
 #[derive(Clone, Default)]
 pub struct StageRegistry {
     drivers: BTreeMap<StageKind, Arc<dyn StageDriver>>,
+    scene_reader: Option<Arc<dyn SceneReader>>,
 }
 
 impl StageRegistry {
@@ -244,6 +271,17 @@ impl StageRegistry {
         self.drivers.get(&stage)
     }
 
+    /// Lector de la salida de `typeset`. Sin él no se puede aprobar nada.
+    pub fn register_scene_reader(&mut self, reader: Arc<dyn SceneReader>) -> &mut Self {
+        self.scene_reader = Some(reader);
+        self
+    }
+
+    pub fn scene_reader(&self) -> Option<&dyn SceneReader> {
+        self.scene_reader.as_deref()
+    }
+
+    /// No hay ningún ejecutor registrado.
     pub fn is_empty(&self) -> bool {
         self.drivers.is_empty()
     }
