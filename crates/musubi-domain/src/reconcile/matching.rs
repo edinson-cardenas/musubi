@@ -3,6 +3,7 @@
 //! Trabaja con cajas, IDs y las marcas de intervención y `Ignore`; no conoce
 //! los campos de cada entidad. Las fases se describen en el módulo padre.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::geometry::Rect;
@@ -16,6 +17,61 @@ pub(super) struct Candidate<Id> {
     pub bbox: Rect,
     pub intervened: bool,
     pub ignore: bool,
+}
+
+/// Una detección coincide de forma inequívoca con un elemento descartado:
+/// IoU de al menos [`IOU_THRESHOLD`] o al menos [`CONTAINMENT_THRESHOLD`] de
+/// su área dentro de él.
+pub(super) fn coincides(ignored: Rect, detection: Rect) -> bool {
+    ignored.iou(detection) >= IOU_THRESHOLD || coverage(detection, ignored) >= CONTAINMENT_THRESHOLD
+}
+
+/// Efecto de los elementos descartados que ya no están activos (viñetas
+/// archivadas por el editor) sobre una detección.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Dismissal<Id> {
+    /// Ninguno coincide con la detección, o un elemento activo podría
+    /// emparejarse con ella (IoU de al menos [`IOU_THRESHOLD`]) y supera a
+    /// los descartados: se aplica la reconciliación ordinaria.
+    None,
+    /// El descartado con ese ID se impone a los activos.
+    Absorbs(Id),
+    /// El descartado y algún activo empatan, con IoU de al menos
+    /// [`IOU_THRESHOLD`].
+    Ties,
+}
+
+/// Compara el IoU de la detección con los descartados que [coinciden](coincides)
+/// con ella y con los elementos activos. Entre los descartados cuenta el de
+/// mayor IoU y, a igualdad, el de menor ID. Los que no coinciden no
+/// intervienen. Un activo por debajo de [`IOU_THRESHOLD`] no compite: si se
+/// impusiera, una detección absorbida se crearía al repetirla, en cuanto una
+/// vecina nueva la solapase un poco.
+pub(super) fn dismissal<Id: Copy + Ord>(
+    dismissed: &[(Id, Rect)],
+    active: impl IntoIterator<Item = Rect>,
+    detection: Rect,
+) -> Dismissal<Id> {
+    let best = dismissed
+        .iter()
+        .filter(|(_, bbox)| coincides(*bbox, detection))
+        .map(|(id, bbox)| (*id, bbox.iou(detection)))
+        .max_by(|(a_id, a), (b_id, b)| a.total_cmp(b).then_with(|| b_id.cmp(a_id)));
+    let Some((id, best)) = best else {
+        return Dismissal::None;
+    };
+    let rival = active
+        .into_iter()
+        .map(|bbox| bbox.iou(detection))
+        .fold(0.0, f64::max);
+    if rival < IOU_THRESHOLD {
+        return Dismissal::Absorbs(id);
+    }
+    match best.total_cmp(&rival) {
+        Ordering::Greater => Dismissal::Absorbs(id),
+        Ordering::Equal => Dismissal::Ties,
+        Ordering::Less => Dismissal::None,
+    }
 }
 
 /// Resultado de una detección en el núcleo, antes de asignar IDs.
@@ -63,7 +119,12 @@ pub(super) fn overlaps(a: Rect, b: Rect) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum ExistingState {
     Free,
-    Matched { iou: f64 },
+    Matched {
+        iou: f64,
+    },
+    /// Intervenido sin pareja que explica una detección absorbida por un
+    /// elemento descartado.
+    Kept,
     Conflict,
 }
 
@@ -72,6 +133,8 @@ enum DetectionState<Id> {
     Free,
     Matched(Id),
     Absorbed(Id),
+    /// Absorbida por un elemento descartado que no está activo.
+    Dismissed(Id),
     Pending,
 }
 
@@ -88,12 +151,15 @@ struct Matcher<'a, Id> {
     split_detections: BTreeSet<usize>,
 }
 
-/// Reconciliación de `existing` con `detections`.
+/// Reconciliación de `existing` con `detections`. `dismissed` son los
+/// elementos descartados que no están activos: no figuran en el resultado
+/// salvo como quien absorbe una detección.
 ///
 /// `existing` debe estar ordenado por ID y `detections` en el orden canónico
 /// de quien llama; el resultado solo depende de esos órdenes.
 pub(super) fn reconcile<Id: Copy + Ord>(
     existing: &[Candidate<Id>],
+    dismissed: &[(Id, Rect)],
     detections: &[Rect],
 ) -> CoreOutcome<Id> {
     let mut matcher = Matcher {
@@ -105,6 +171,7 @@ pub(super) fn reconcile<Id: Copy + Ord>(
         split_regions: BTreeSet::new(),
         split_detections: BTreeSet::new(),
     };
+    matcher.dismissed_elements(dismissed);
     matcher.ignored_regions();
     matcher.splits();
     matcher.merges();
@@ -133,6 +200,55 @@ impl<Id: Copy + Ord> Matcher<'_, Id> {
                 .collect(),
             detections: detections.iter().copied().collect(),
         });
+    }
+
+    /// Fase previa: viñetas archivadas por el editor (§4.4), que compiten
+    /// por IoU con las activas. Una detección que absorbe una descartada, o
+    /// que empata, ya no participa en las fases siguientes. El empate es un
+    /// conflicto de las viñetas activas que empatan y de las que la
+    /// detección abarca.
+    fn dismissed_elements(&mut self, dismissed: &[(Id, Rect)]) {
+        for detection in 0..self.detections.len() {
+            let bbox = self.detections[detection];
+            let active = self.existing.iter().map(|candidate| candidate.bbox);
+            match dismissal(dismissed, active.clone(), bbox) {
+                Dismissal::None => {}
+                Dismissal::Absorbs(id) => {
+                    self.detection_state[detection] = DetectionState::Dismissed(id);
+                }
+                Dismissal::Ties => {
+                    let rival = active.map(|other| other.iou(bbox)).fold(0.0, f64::max);
+                    let involved: Vec<usize> = (0..self.existing.len())
+                        .filter(|&index| {
+                            let other = self.existing[index].bbox;
+                            other.iou(bbox) >= rival
+                                || coverage(other, bbox) >= CONTAINMENT_THRESHOLD
+                        })
+                        .collect();
+                    self.conflict(Some(ConflictReason::IgnoreOverlap), &involved, &[detection]);
+                }
+            }
+        }
+    }
+
+    /// Un elemento intervenido sin pareja no ha desaparecido si lo solapa
+    /// una detección que absorbió un descartado: el detector repite lo que
+    /// el editor ya rechazó en ese sitio. Si lo solapa además otra detección
+    /// libre o pendiente, sí hay algo que resolver.
+    fn explained_by_dismissal(&self, index: usize) -> bool {
+        let bbox = self.existing[index].bbox;
+        let mut explained = false;
+        for (state, detection) in self.detection_state.iter().zip(self.detections) {
+            if !overlaps(*detection, bbox) {
+                continue;
+            }
+            match state {
+                DetectionState::Dismissed(_) => explained = true,
+                DetectionState::Free | DetectionState::Pending => return false,
+                DetectionState::Matched(_) | DetectionState::Absorbed(_) => {}
+            }
+        }
+        explained
     }
 
     /// Fase 1a: regiones `Ignore` (caso 4 de §4.4).
@@ -165,18 +281,19 @@ impl<Id: Copy + Ord> Matcher<'_, Id> {
     ///   en el emparejamiento ordinario ni en las fases de fusión o división.
     fn ignored_regions(&mut self) {
         for detection in 0..self.detections.len() {
+            if self.detection_state[detection] != DetectionState::Free {
+                continue;
+            }
             let bbox = self.detections[detection];
             let iou = |index: usize| self.existing[index].bbox.iou(bbox);
-            let coincides = |index: usize| {
-                iou(index) >= IOU_THRESHOLD
-                    || coverage(bbox, self.existing[index].bbox) >= CONTAINMENT_THRESHOLD
-            };
             let abarca = |index: usize| {
                 iou(index) >= IOU_THRESHOLD
                     || coverage(self.existing[index].bbox, bbox) >= CONTAINMENT_THRESHOLD
             };
             let coinciding_ignored: Vec<usize> = (0..self.existing.len())
-                .filter(|&index| self.existing[index].ignore && coincides(index))
+                .filter(|&index| {
+                    self.existing[index].ignore && coincides(self.existing[index].bbox, bbox)
+                })
                 .collect();
             let best = coinciding_ignored.iter().copied().max_by(|&a, &b| {
                 iou(a)
@@ -338,7 +455,11 @@ impl<Id: Copy + Ord> Matcher<'_, Id> {
                 && candidate.intervened
                 && self.existing_state[index] == ExistingState::Free
             {
-                self.conflict(Some(ConflictReason::Disappeared), &[index], &[]);
+                if self.explained_by_dismissal(index) {
+                    self.existing_state[index] = ExistingState::Kept;
+                } else {
+                    self.conflict(Some(ConflictReason::Disappeared), &[index], &[]);
+                }
             }
         }
         // §4.4 (criterio 5): las detecciones nuevas de una fusión o división
@@ -391,6 +512,7 @@ impl<Id: Copy + Ord> Matcher<'_, Id> {
             .map(|(candidate, state)| {
                 let outcome = match *state {
                     ExistingState::Matched { iou } => ExistingOutcome::Matched { iou },
+                    ExistingState::Kept => ExistingOutcome::Kept,
                     ExistingState::Conflict => ExistingOutcome::Conflict,
                     ExistingState::Free if candidate.ignore => ExistingOutcome::Kept,
                     ExistingState::Free => ExistingOutcome::Archived,
@@ -404,7 +526,9 @@ impl<Id: Copy + Ord> Matcher<'_, Id> {
             .map(|state| match *state {
                 DetectionState::Free => CoreDetection::Created,
                 DetectionState::Matched(id) => CoreDetection::Matched(id),
-                DetectionState::Absorbed(id) => CoreDetection::Absorbed(id),
+                DetectionState::Absorbed(id) | DetectionState::Dismissed(id) => {
+                    CoreDetection::Absorbed(id)
+                }
                 DetectionState::Pending => CoreDetection::Pending,
             })
             .collect();
@@ -516,7 +640,7 @@ mod tests {
         let existing = [candidate(7, bbox, false), candidate(3, bbox, false)];
         let mut sorted = existing;
         sorted.sort_by_key(|candidate| candidate.id);
-        let outcome = reconcile(&sorted, &[bbox, bbox]);
+        let outcome = reconcile(&sorted, &[], &[bbox, bbox]);
         assert_eq!(
             outcome.detections,
             [CoreDetection::Matched(3), CoreDetection::Matched(7)]

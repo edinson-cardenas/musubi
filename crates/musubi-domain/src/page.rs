@@ -6,6 +6,7 @@ use std::num::NonZeroU32;
 use crate::asset::{AssetRef, AssetRole, MaskRef};
 use crate::fingerprint::Fingerprint;
 use crate::geometry::{PageDimensions, RegionGeometry};
+use crate::history::editorial_fields;
 use crate::id::{ChapterId, PageId, PanelId, RegionId};
 use crate::region::TextRegion;
 use crate::review::{ReviewError, ensure_current};
@@ -190,18 +191,53 @@ impl Page {
         self.no_lettering == Some(current)
     }
 
+    /// Retira la confirmación «sin rotulación» si ya no corresponde a la
+    /// revisión vigente.
+    pub fn withdraw_no_lettering_if_outdated(&mut self, current: Fingerprint) -> bool {
+        if self.no_lettering.is_some_and(|seen| seen != current) {
+            self.no_lettering = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Retira la confirmación «sin rotulación» porque cambió una entrada de
+    /// la página. Devuelve `true` si la había.
+    pub fn withdraw_no_lettering(&mut self) -> bool {
+        self.no_lettering.take().is_some()
+    }
+
+    /// Comprueba que el paso de `self` (antes) a `after` (después) es un
+    /// efecto derivado de otro cambio (§4.4): solo retira la confirmación
+    /// «sin rotulación».
+    pub fn allows_derived_change(&self, after: &Self) -> bool {
+        let mut expected = self.clone();
+        if after.no_lettering.is_none() {
+            expected.withdraw_no_lettering();
+        }
+        expected == *after
+    }
+
+    /// `self` y `other` son la misma página del capítulo, con el mismo
+    /// número, dimensiones e imagen de origen. Esos datos los fija la ingesta
+    /// y no son campos editoriales.
+    pub fn same_metadata(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.chapter_id == other.chapter_id
+            && self.number == other.number
+            && self.dimensions == other.dimensions
+            && self.resolution == other.resolution
+            && self.source == other.source
+    }
+
     /// Comprueba que el paso de `self` (antes) a `after` (después) no altera
     /// el estado reservado al editor (§4.4): identidad y metadatos de la
     /// página, secuencias manuales, banda de notas humana o despejada y la
     /// confirmación «sin rotulación». Una banda de notas automática o con un
     /// valor humano liberado puede recibir propuestas.
     pub fn preserves_human_decisions(&self, after: &Self) -> bool {
-        self.id == after.id
-            && self.chapter_id == after.chapter_id
-            && self.number == after.number
-            && self.dimensions == after.dimensions
-            && self.resolution == after.resolution
-            && self.source == after.source
+        self.same_metadata(after)
             && self.region_sequence == after.region_sequence
             && self.panel_sequence == after.panel_sequence
             && self.note_band.preserves_human_decision(&after.note_band)
@@ -219,6 +255,13 @@ impl Page {
             && self.no_lettering.is_none()
     }
 }
+
+editorial_fields!(Page {
+    region_sequence => RegionSequence,
+    panel_sequence => PanelSequence,
+    note_band => NoteBand,
+    no_lettering => NoLettering,
+});
 
 /// Viñeta de una página.
 #[derive(Debug, Clone, PartialEq)]
@@ -317,6 +360,10 @@ impl Panel {
         self.geometry.is_pure_proposal()
     }
 }
+
+editorial_fields!(Panel {
+    geometry => Geometry,
+});
 
 /// Página con sus viñetas y regiones.
 #[derive(Debug, Clone, PartialEq)]

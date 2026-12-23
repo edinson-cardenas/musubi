@@ -2,6 +2,7 @@
 
 use crate::asset::{AssetRef, MaskRef};
 use crate::fingerprint::Fingerprint;
+use crate::history::{EditorialField, FieldConflict, restore_value};
 use crate::id::{PageId, PatchId};
 
 /// Acción de un parche sobre los píxeles de su máscara.
@@ -36,6 +37,29 @@ pub enum PatchApplicability {
 }
 
 impl CleanPatch {
+    /// Un parche es un único campo editorial: devuelve [`EditorialField::Patch`]
+    /// si `other` es distinto.
+    pub fn changed_fields(&self, other: &Self) -> Vec<EditorialField> {
+        if self == other {
+            Vec::new()
+        } else {
+            vec![EditorialField::Patch]
+        }
+    }
+
+    /// Restaura el parche completo si cambia de `from` a `to` (véase
+    /// [`crate::history`]).
+    pub fn restore_fields(&self, from: &Self, to: &Self) -> Result<Self, FieldConflict> {
+        let mut restored = *self;
+        restore_value(&mut restored, from, to, EditorialField::Patch)?;
+        Ok(restored)
+    }
+
+    /// El editor cambió el parche después del estado `left`.
+    pub fn later_human_change(&self, left: &Self) -> Option<EditorialField> {
+        (self != left).then_some(EditorialField::Patch)
+    }
+
     /// Comprueba que el paso de `self` (antes) a `after` (después) no altera
     /// el parche. Todos sus campos son editoriales o de identidad (§4.4
     /// «Limpieza»), así que una etapa automática no puede modificarlo.

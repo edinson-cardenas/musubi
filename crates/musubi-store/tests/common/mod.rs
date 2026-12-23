@@ -24,8 +24,8 @@ use musubi_domain::{
     TextRegion, Tracked,
 };
 use musubi_store::{
-    CommandKind, Precondition, Project, ProjectRevision, PublishedAsset, RevisionScope,
-    SeriesSnapshot, SeriesStore, SeriesVersion,
+    CommandKind, PROJECT_DATABASE, Precondition, Project, ProjectRevision, PublishedAsset,
+    RevisionScope, SeriesSnapshot, SeriesStore, SeriesVersion,
 };
 
 pub fn proptest_config(file: &'static str) -> ProptestConfig {
@@ -528,6 +528,35 @@ pub fn fixture() -> Fixture {
         ids,
         assets,
     }
+}
+
+/// Devuelve la base a la versión 1 o 2 del esquema. Al abrirla, el almacén
+/// exige que sus tablas coincidan exactamente con las de esa versión, así que
+/// la prueba parte de una base auténtica.
+pub fn downgrade(root: &Path, version: i64) {
+    let connection = rusqlite::Connection::open(root.join(PROJECT_DATABASE)).unwrap();
+    connection
+        .execute_batch(
+            "DROP TABLE unit_event_assets;
+             DROP TABLE unit_events;
+             DROP TABLE conflict_events;
+             DROP TABLE editorial_actions;
+             ALTER TABLE panels DROP COLUMN dismissed;
+             ALTER TABLE patches DROP COLUMN archived_revision;",
+        )
+        .unwrap();
+    if version == 1 {
+        connection
+            .execute_batch(
+                "ALTER TABLE work_units DROP COLUMN result_digest;
+                 ALTER TABLE work_units DROP COLUMN result_max_chars;
+                 ALTER TABLE work_units DROP COLUMN result_kind;",
+            )
+            .unwrap();
+    }
+    connection
+        .pragma_update(None, "user_version", version)
+        .unwrap();
 }
 
 /// Retira el atributo de solo lectura para manipular un recurso en una prueba.

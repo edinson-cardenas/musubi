@@ -4,7 +4,9 @@
 //! (§3.2, §6.5). Los errores de SQLite y de E/S se reducen a su código o su
 //! categoría: sus mensajes originales pueden incluir rutas o valores.
 
-use musubi_domain::{ReconcileError, ReferenceError, StateError};
+use musubi_domain::{
+    EditError, EditorialField, ElementRef, ReconcileError, ReferenceError, ReviewError, StateError,
+};
 use rusqlite::ffi;
 
 use crate::revision::RevisionScope;
@@ -106,9 +108,30 @@ pub enum StoreError {
     CorruptReference(ReferenceError),
     #[error("reconciliación inválida: {0}")]
     Reconcile(#[from] ReconcileError),
-    #[error("{entity} está archivada; hay que restaurarla antes de modificarla")]
+    /// Acción editorial que el dominio rechaza.
+    #[error("acción editorial inválida: {0}")]
+    Edit(#[from] EditError),
+    /// El editor actuó sobre una revisión que ya no es la vigente.
+    #[error(transparent)]
+    Review(#[from] ReviewError),
+    /// El comando que se quiere deshacer o rehacer ya no es el siguiente:
+    /// otra edición cambió el historial. `next` es el siguiente, si lo hay.
+    #[error("el comando {target} ya no es el siguiente del historial")]
+    HistoryConflict { target: u64, next: Option<u64> },
+    /// Otra decisión del editor, o el archivado del elemento, impide deshacer
+    /// o rehacer el comando. No se aplicó nada.
+    #[error("no se puede restaurar el campo «{field}» de {element}: cambió después del comando")]
+    LaterChange {
+        element: ElementRef,
+        field: EditorialField,
+    },
+    /// Operación que no se puede deshacer dentro de
+    /// [`crate::Project::edit`].
+    #[error("la operación no se puede deshacer y no se admite en una edición")]
+    NotUndoable,
+    #[error("{entity} está en el archivo; hay que restaurar el elemento antes de modificarlo")]
     Archived { entity: &'static str },
-    #[error("{entity} no está archivada")]
+    #[error("{entity} no está en el archivo")]
     NotArchived { entity: &'static str },
     #[error("no existe {entity}")]
     NotFound { entity: &'static str },
@@ -164,6 +187,8 @@ impl StoreError {
             | Self::InvalidState(_)
             | Self::InvalidReference(_)
             | Self::Reconcile(_)
+            | Self::Edit(_)
+            | Self::NotUndoable
             | Self::Archived { .. }
             | Self::NotArchived { .. }
             | Self::NotFound { .. }
@@ -173,6 +198,9 @@ impl StoreError {
             | Self::UnguardedWrite => ErrorOrigin::Content,
             Self::RevisionConflict { .. }
             | Self::ScopeConflict { .. }
+            | Self::Review(_)
+            | Self::HistoryConflict { .. }
+            | Self::LaterChange { .. }
             | Self::ProjectInUse
             | Self::RemoteRunInProgress => ErrorOrigin::Conflict,
             Self::Abandoned => ErrorOrigin::Abandoned,
@@ -263,6 +291,7 @@ impl From<rusqlite_migration::Error> for StoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use musubi_domain::{Fingerprint, PageId, RawUlid};
 
     #[test]
     fn io_errors_keep_only_their_category() {
@@ -297,6 +326,30 @@ mod tests {
                 Conflict,
             ),
             (StoreError::RemoteRunInProgress, Conflict),
+            (StoreError::NotUndoable, Content),
+            (EditError::NothingToConfirm.into(), Content),
+            (
+                ReviewError::StaleRevision {
+                    seen: Fingerprint::from_bytes([1; 32]),
+                    current: Fingerprint::from_bytes([2; 32]),
+                }
+                .into(),
+                Conflict,
+            ),
+            (
+                StoreError::HistoryConflict {
+                    target: 3,
+                    next: None,
+                },
+                Conflict,
+            ),
+            (
+                StoreError::LaterChange {
+                    element: ElementRef::Page(PageId::from_raw(RawUlid::from_parts(1, 1))),
+                    field: EditorialField::NoteBand,
+                },
+                Conflict,
+            ),
             (StoreError::Abandoned, Abandoned),
             (
                 StoreError::Io {

@@ -10,6 +10,8 @@
 //! fondo en la página 2. La traducción propone una nota en cada globo.
 
 use musubi_domain::reconcile::{PanelDetection, RegionDetection};
+use musubi_domain::{CharacterId, Register};
+use musubi_pipeline::{NoteReply, TranslationReply};
 use musubi_store::{FingerprintHasher, SystemIdGenerator};
 
 use super::*;
@@ -91,7 +93,7 @@ fn mask_of(field: &musubi_domain::OptionalField<MaskRef>) -> String {
     )
 }
 
-fn page_of<'a>(input: &StageInput<'a>, id: PageId) -> &'a PageContent {
+pub fn page_of<'a>(input: &StageInput<'a>, id: PageId) -> &'a PageContent {
     input
         .chapter
         .pages
@@ -112,7 +114,7 @@ fn region_of<'a>(input: &StageInput<'a>, id: RegionId) -> (&'a PageContent, &'a 
         .unwrap()
 }
 
-fn sorted(page: &PageContent) -> Vec<&TextRegion> {
+pub fn sorted(page: &PageContent) -> Vec<&TextRegion> {
     let mut regions: Vec<&TextRegion> = page.regions.iter().collect();
     regions.sort_by_key(|region| region.reading_order());
     regions
@@ -128,7 +130,7 @@ fn dependency(input: &StageInput<'_>, stage: StageKind) -> String {
     results.join("|")
 }
 
-fn setting<'a>(input: &StageInput<'a>, stage: StageKind, key: &str) -> Option<&'a str> {
+pub fn setting<'a>(input: &StageInput<'a>, stage: StageKind, key: &str) -> Option<&'a str> {
     input
         .config
         .stage_settings(stage)
@@ -146,6 +148,10 @@ struct ChainDriver {
 pub struct ChainLog(Arc<Mutex<Vec<UnitKey>>>);
 
 impl ChainLog {
+    pub fn push(&self, key: &UnitKey) {
+        self.0.lock().unwrap().push(key.clone());
+    }
+
     pub fn take(&self) -> Vec<UnitKey> {
         std::mem::take(&mut *self.0.lock().unwrap())
     }
@@ -157,7 +163,7 @@ impl StageDriver for ChainDriver {
     }
 
     fn execute(&self, input: &StageInput<'_>) -> Result<Box<dyn StageOutcome>, StageError> {
-        self.log.0.lock().unwrap().push(input.unit.clone());
+        self.log.push(input.unit);
         simulate(input)
     }
 }
@@ -208,6 +214,8 @@ fn execute(input: &StageInput<'_>) -> ChainOutcome {
             for region in input.chapter.pages.iter().flat_map(sorted) {
                 parts.push(format!("{:?}", region.source_text().value()));
             }
+            // Otra respuesta del modelo para el mismo guion.
+            parts.extend(setting(input, StageKind::Bible, "respuesta").map(str::to_owned));
             result(UnitResult::Digest(digest(&parts)))
         }
         (UnitScope::Region(_), StageKind::EffectiveClassification) => {
@@ -250,16 +258,21 @@ fn execute(input: &StageInput<'_>) -> ChainOutcome {
     }
 }
 
+/// Con este valor del ajuste `viñetas`, una viñeta pequeña que contiene el
+/// globo queda dentro de la que ocupa la página.
+pub const NESTED: &str = "anidadas";
+
 /// Cajas de las viñetas: la página entera o, con el ajuste `viñetas`, su mitad
 /// superior y la inferior.
 fn panel_boxes(input: &StageInput<'_>) -> Vec<Rect> {
-    if setting(input, StageKind::PanelsOrder, "viñetas").is_some() {
-        vec![
+    let page = rect(0.0, 0.0, 1000.0, 1500.0);
+    match setting(input, StageKind::PanelsOrder, "viñetas") {
+        None => vec![page],
+        Some(NESTED) => vec![page, rect(50.0, 50.0, 400.0, 400.0)],
+        Some(_) => vec![
             rect(0.0, 0.0, 1000.0, 750.0),
             rect(0.0, 750.0, 1000.0, 750.0),
-        ]
-    } else {
-        vec![rect(0.0, 0.0, 1000.0, 1500.0)]
+        ],
     }
 }
 
@@ -331,31 +344,42 @@ fn panels_order(input: &StageInput<'_>, page: PageId) -> ChainOutcome {
             .collect();
         writer.reconcile_panels(page, panels, &mut SystemIdGenerator::new()?)?;
         let content = writer.page_content(page)?.unwrap();
-        // Viñeta de la mitad superior o inferior; con una sola, siempre esa.
+        // La viñeta más pequeña que contiene el centro de la región.
         let panel_of = |region: &TextRegion| {
-            let mut panels: Vec<&Panel> = content.panels.iter().collect();
-            panels.sort_by(|a, b| {
-                let top = |panel: &Panel| panel.geometry().value().bbox().y();
-                top(a).total_cmp(&top(b))
-            });
-            let panel = if is_upper(region) {
-                panels.first()
-            } else {
-                panels.last()
+            let bbox = region.geometry().value().bbox();
+            let (x, y) = (
+                bbox.x() + bbox.width() / 2.0,
+                bbox.y() + bbox.height() / 2.0,
+            );
+            let area = |panel: &Panel| {
+                let bbox = panel.geometry().value().bbox();
+                bbox.width() * bbox.height()
             };
-            (panel.unwrap().id(), panel.unwrap().reading_order())
+            let panel = content
+                .panels
+                .iter()
+                .filter(|panel| {
+                    let bbox = panel.geometry().value().bbox();
+                    (bbox.x()..bbox.x() + bbox.width()).contains(&x)
+                        && (bbox.y()..bbox.y() + bbox.height()).contains(&y)
+                })
+                .min_by(|a, b| area(a).total_cmp(&area(b)));
+            panel.map(|panel| (panel.reading_order(), panel.id()))
         };
         let sequence = content.page.region_sequence();
         let mut regions: Vec<&TextRegion> = content.regions.iter().collect();
         regions.sort_by_key(|region| {
             let fixed = sequence.iter().position(|id| *id == region.id());
-            (fixed, panel_of(region).1, !is_upper(region))
+            (fixed, panel_of(region), !is_upper(region))
         });
         for (order, region) in (0_u32..).zip(regions) {
-            let (panel, _) = panel_of(region);
+            // El editor puede haber descartado todas las viñetas.
+            let panel = panel_of(region).map(|(_, panel)| panel);
             writer.update_region(region.id(), |region| {
                 region.set_reading_order(order);
-                let _ = region.panel_id_mut().propose(proposal(panel));
+                if let Some(panel) = panel {
+                    let _ = region.panel_id_mut().propose(proposal(panel));
+                }
                 Ok(())
             })?;
         }
@@ -401,9 +425,15 @@ fn ocr(input: &StageInput<'_>, id: RegionId) -> ChainOutcome {
     })
 }
 
+/// Con este ajuste el arte limpio no depende de la página.
+pub const FIXED_ART: &str = "arte-fijo";
+
 fn clean(input: &StageInput<'_>, id: PageId) -> ChainOutcome {
     let page = page_of(input, id);
-    let mut content = format!("arte {}", page.page.source().fingerprint.to_hex());
+    let mut content = match setting(input, StageKind::Clean, FIXED_ART) {
+        Some(_) => "arte fijo".to_owned(),
+        None => format!("arte {}", page.page.source().fingerprint.to_hex()),
+    };
     for patch in &input.chapter.patches {
         if patch.page_id == id {
             content.push_str(&format!(
@@ -418,6 +448,9 @@ fn clean(input: &StageInput<'_>, id: PageId) -> ChainOutcome {
             mask.tracked().is_some_and(Tracked::allows_cleaning)
         };
         // El área autorizada es la intersección de las dos máscaras (§6.4).
+        if setting(input, StageKind::Clean, FIXED_ART).is_some() {
+            continue;
+        }
         if region.kind().value().is_cleanable()
             && apt(region.text_mask())
             && apt(region.bubble_mask())
@@ -465,21 +498,22 @@ fn translate(input: &StageInput<'_>, pages: &[PageId]) -> ChainOutcome {
     for page in pages.iter().map(|id| page_of(input, *id)) {
         for region in sorted(page) {
             if let Some(source) = region.source_text().value() {
-                lines.push((
-                    page.page.id(),
-                    region.id(),
-                    format!("traducción de {}", source.as_str()),
-                    is_upper(region),
-                ));
+                let translation = proposal(text(format!("traducción de {}", source.as_str())));
+                lines.push((page.page.id(), region.id(), translation, is_upper(region)));
             }
         }
     }
+    let context = input.translation_context();
     writes(move |writer, _| {
         for (page, id, translation, with_note) in &lines {
             writer.update_region(*id, |region| {
-                let _ = region
-                    .translation_mut()
-                    .propose(proposal(text(translation.clone())));
+                // La respuesta trae también el personaje y el registro (A.2).
+                let reply = TranslationReply {
+                    translation: translation.clone(),
+                    speaker: Some(proposal(speaker())),
+                    register: Some(proposal(Register::Ustedes)),
+                };
+                context.propose(region, reply);
                 if !with_note {
                     region
                         .issues_mut()
@@ -487,27 +521,45 @@ fn translate(input: &StageInput<'_>, pages: &[PageId]) -> ChainOutcome {
                 }
                 Ok(())
             })?;
-            let exists = writer
+            if !with_note {
+                continue;
+            }
+            let region = writer.region(*id)?.unwrap();
+            let reply = NoteReply {
+                term: proposal(text(TERM.to_owned())),
+                explanation: proposal(text("N. del T.: explicación".to_owned())),
+            };
+            let existing = writer
                 .notes_on_page(*page)?
                 .iter()
-                .any(|note| note.origin_region_id() == *id);
-            if *with_note && !exists {
-                let region = writer.region(*id)?.unwrap();
-                let anchor = anchor(&region).unwrap();
-                let note = CulturalNote::new(
+                .find(|note| note.origin_region_id() == *id)
+                .map(CulturalNote::id);
+            if let Some(note) = existing {
+                writer.update_note(note, |note| {
+                    context.propose_note(note, &region, reply);
+                    Ok(())
+                })?;
+            } else {
+                let mut note = CulturalNote::new(
                     NoteId::generate(&mut SystemIdGenerator::new()?),
                     chapter,
                     *id,
-                    Tracked::from_proposal(proposal(text(TERM.to_owned()))),
-                    Tracked::from_proposal(proposal(text("N. del T.: explicación".to_owned()))),
-                    Tracked::from_proposal(proposal(anchor)),
+                    Tracked::from_proposal(reply.term.clone()),
+                    Tracked::from_proposal(reply.explanation.clone()),
+                    Tracked::from_proposal(proposal(anchor(&region).unwrap())),
                     Tracked::from_proposal(proposal(NoteDisposition::Included)),
                 )?;
+                context.propose_note(&mut note, &region, reply);
                 writer.put_note(&note)?;
             }
         }
         Ok(())
     })
+}
+
+/// Personaje que asigna el doble de `translate`.
+pub fn speaker() -> CharacterId {
+    CharacterId::generate(&mut SequentialIdGenerator::new(1_764_547_250_000))
 }
 
 const TERM: &str = "traducción";

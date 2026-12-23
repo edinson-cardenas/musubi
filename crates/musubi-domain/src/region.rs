@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use crate::asset::MaskRef;
 use crate::fingerprint::Fingerprint;
 use crate::geometry::{Point, RegionGeometry};
+use crate::history::editorial_fields;
 use crate::id::{CharacterId, PageId, PanelId, RegionId};
 use crate::issue::Issue;
 use crate::review::{Review, ReviewError};
@@ -329,6 +330,14 @@ impl TextRegion {
         self.review.withdraw_if_outdated(current)
     }
 
+    /// Devuelve la revisión a `Pending` porque cambió una entrada editorial
+    /// de la región. Devuelve `true` si estaba revisada o aprobada.
+    pub fn withdraw_review(&mut self) -> bool {
+        let withdrawn = self.review != Review::pending();
+        self.review.withdraw();
+        withdrawn
+    }
+
     /// Incidencias derivadas por el pipeline; no son decisiones editoriales.
     pub const fn issues(&self) -> &BTreeSet<Issue> {
         &self.issues
@@ -363,6 +372,25 @@ impl TextRegion {
             && self.register.preserves_human_decision(&after.register)
             && self.sfx_anchor.preserves_human_decision(&after.sfx_anchor)
             && self.review == after.review
+    }
+
+    /// Comprueba que el paso de `self` (antes) a `after` (después) es un
+    /// efecto derivado de otro cambio (§4.4): solo retira la revisión, que
+    /// pasa a `Pending`, y pone o quita las incidencias de obsolescencia
+    /// [`Issue::StaleTranslation`] y [`Issue::StaleHumanField`].
+    pub fn allows_derived_change(&self, after: &Self) -> bool {
+        let mut expected = self.clone();
+        if after.review == Review::pending() {
+            expected.withdraw_review();
+        }
+        for issue in [Issue::StaleTranslation, Issue::StaleHumanField] {
+            if after.issues.contains(&issue) {
+                expected.issues.insert(issue);
+            } else {
+                expected.issues.remove(&issue);
+            }
+        }
+        expected == *after
     }
 
     /// Comprueba que la región solo contiene valores propuestos por etapas
@@ -401,6 +429,21 @@ impl TextRegion {
             || self.sfx_anchor.is_human_decision()
     }
 }
+
+editorial_fields!(TextRegion {
+    geometry => Geometry,
+    kind => Kind,
+    background => Background,
+    panel_id => Panel,
+    text_mask => TextMask,
+    bubble_mask => BubbleMask,
+    source_text => SourceText,
+    translation => Translation,
+    speaker => Speaker,
+    register => Register,
+    sfx_anchor => SfxAnchor,
+    review => Review,
+});
 
 #[cfg(test)]
 mod tests {

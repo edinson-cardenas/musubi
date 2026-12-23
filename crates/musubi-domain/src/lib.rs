@@ -31,6 +31,7 @@
 pub mod asset;
 pub mod fingerprint;
 pub mod geometry;
+pub mod history;
 pub mod id;
 pub mod image;
 pub mod issue;
@@ -56,6 +57,7 @@ pub use geometry::{
     GeometryError, PageDimensions, PhysicalPoint, PhysicalSize, PixelPoint, PixelRect, PixelSize,
     Point, Polygon, Rect, RegionGeometry, WorkSize,
 };
+pub use history::{EditorialField, FieldConflict};
 #[cfg(any(test, feature = "test-util"))]
 pub use id::SequentialIdGenerator;
 pub use id::{
@@ -73,11 +75,12 @@ pub use patch::{CleanPatch, PatchAction, PatchApplicability};
 pub use progress::{RegionUnits, Stage, StageKind, UnitResult, UnitScope, UnitState, UnitStatus};
 pub use project::{Chapter, ChapterContent, Series};
 pub use reconcile::{
-    CONTAINMENT_THRESHOLD, ConflictReason, DetectionOutcome, ExistingOutcome, IOU_THRESHOLD,
-    Intervention, PageNote, PanelChanges, PanelConflictRecord, PanelDetection, PanelPlan,
-    PendingProposal, PlannedDetection, ReconcileError, ReconciliationConflict, ReconciliationPlan,
-    RegionChanges, RegionConflictRecord, RegionDetection, RegionPlan, note_has_intervention,
-    panel_intervention, reconcile_panels, reconcile_regions, region_intervention,
+    CONTAINMENT_THRESHOLD, ConflictReason, ConflictResolution, DetectionOutcome, ExistingOutcome,
+    IOU_THRESHOLD, Intervention, PageNote, PanelChanges, PanelConflictRecord, PanelDetection,
+    PanelPlan, PendingProposal, PlannedDetection, ReconcileError, ReconciliationConflict,
+    ReconciliationPlan, RegionChanges, RegionConflictRecord, RegionDetection, RegionPlan,
+    note_has_intervention, panel_absorbs, panel_intervention, reconcile_panels, reconcile_regions,
+    region_intervention, restore_conflicts,
 };
 pub use region::{BackgroundTreatment, RegionKind, Register, TextRegion, TextRegionParts};
 pub use review::{Review, ReviewError, ReviewStatus};

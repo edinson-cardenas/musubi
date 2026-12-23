@@ -18,6 +18,10 @@
 //! [`ChapterWriter::apply_panel_plan`]. En ambos casos las viñetas, regiones y
 //! notas se archivan conservando su ID y su historial.
 //!
+//! Los comandos del editor se confirman con [`Project::edit`] y se deshacen y
+//! rehacen con [`Project::undo`] y [`Project::redo`], también tras reabrir. Se
+//! restauran los campos que cambió el comando, no la entidad entera.
+//!
 //! El almacén reconstruye las entidades del dominio exclusivamente con sus
 //! `from_persisted` y las guarda con `into_parts`, así que un estado
 //! persistido incoherente se rechaza con [`StoreError::CorruptState`]. Las
@@ -53,8 +57,10 @@ pub use ids::SystemIdGenerator;
 pub use lock::RemoteRunGuard;
 pub use project::{
     Archived, AssetProblem, AssetProblemKind, AssetReport, CACHE_DIRECTORY, ChapterWriter,
-    CleanupReport, EXPORTS_DIRECTORY, EntityChange, EntityKind, EntitySnapshot, PROJECT_DATABASE,
-    PageConflicts, Project, RequiredScopes, RevisionRecord, StoredUnit,
+    CleanupReport, ConflictChange, EXPORTS_DIRECTORY, EditorialAction, EditorialHistory,
+    EntityChange, EntityKind, EntitySnapshot, HistoryEntry, LostDetections, NextEdits,
+    PROJECT_DATABASE, PageConflicts, Project, RequiredScopes, ResolvedConflict, RevisionRecord,
+    StoredUnit, UnitChange,
 };
 pub use revision::{
     CommandKind, Committed, Precondition, ProjectRevision, RevisionScope, Revisions, SeriesVersion,

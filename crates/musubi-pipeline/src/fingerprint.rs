@@ -44,13 +44,13 @@
 //!   aunque el presupuesto esté obsoleto: un cambio de geometría, máscaras o
 //!   tipografía no lo invalida hasta que el valor recalculado es otro
 //!   (decisión del 2026-12-22). El envío exige igualmente el presupuesto
-//!   vigente ([`Planner::requirements`]).
+//!   vigente (`Planner::requirements`).
 //! * El guion no incluye las regiones que descartó el editor (`Ignore`). La
 //!   petición de S5 debe omitirlas también.
 //!
 //! **Alcance de S1.4.** `Ingest` no se planifica aquí: la ingesta real llega
 //! en S2.1. `Export` conserva su huella y su plan, pero la ejecución no lo
-//! despacha hasta que S1.5/S6.6 validen la instantánea aprobada.
+//! despacha hasta que S6.6 valide la instantánea aprobada.
 
 use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
@@ -70,6 +70,7 @@ use crate::canonical::{
     hash_unit_result, hash_value, note_band_tag, note_destination_tag, note_disposition_tag,
 };
 use crate::config::PipelineConfig;
+use crate::editorial::inputs::{Settings, unit_content};
 use crate::unit::{PlanState, PlannedUnit, UnitKey, UnitPlan, UnitStates};
 
 /// Etapas planificables en S1.4, en el orden de §5.
@@ -182,6 +183,28 @@ impl<'a> Planner<'a> {
             notes: OnceCell::new(),
             keys: RefCell::new(BTreeMap::new()),
         }
+    }
+
+    /// Ajustes y contexto de los que dependen los campos y las revisiones.
+    pub(crate) fn settings(&self) -> Settings {
+        Settings::new(
+            &self.content.chapter,
+            self.series,
+            self.states.get(&self.bible_key()).map(unit_content),
+        )
+    }
+
+    pub(crate) fn content(&self) -> &'a ChapterContent {
+        self.content
+    }
+
+    pub(crate) fn page(&self, id: PageId) -> Option<&'a PageContent> {
+        self.page_index.get(&id).copied()
+    }
+
+    /// Región activa y su página.
+    pub(crate) fn region(&self, id: RegionId) -> Option<(&'a PageContent, &'a TextRegion)> {
+        self.region_index.get(&id).copied()
     }
 
     // -- Unidades ----------------------------------------------------------
@@ -493,6 +516,11 @@ impl<'a> Planner<'a> {
             StageKind::ResolveNotes,
             UnitScope::Chapter(self.content.chapter.id),
         )
+    }
+
+    /// Lo persistido de una unidad, esté vigente o no.
+    pub(crate) fn stored(&self, key: &UnitKey) -> Option<&'a StoredUnit> {
+        self.states.get(key)
     }
 
     /// Lo persistido de una unidad si su resultado está vigente.

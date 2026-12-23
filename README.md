@@ -4,7 +4,7 @@ Musubi traduce y rotula manga del japonés o del inglés al español. Ofrece una
 
 ## Estado
 
-El proyecto inició el Sprint 1. La CLI genera un borrador PDF desde una carpeta de imágenes e instala y verifica modelos. Un ensayo independiente ejecuta inferencia ONNX en CPU. `musubi-domain` define los tipos y contratos editoriales; la persistencia del proyecto está pendiente.
+El proyecto está en el Sprint 1. La CLI genera un borrador PDF desde una carpeta de imágenes e instala y verifica modelos. Un ensayo independiente ejecuta inferencia ONNX en CPU. El proyecto ya se guarda en SQLite, y el orquestador reanuda ejecuciones y admite ediciones con historial, deshacer y aprobación. Esa parte se prueba con etapas simuladas: aún no está conectada a la CLI ni a los modelos.
 
 | Tarea | Estado |
 |-------|--------|
@@ -15,7 +15,11 @@ El proyecto inició el Sprint 1. La CLI genera un borrador PDF desde una carpeta
 | S0.5 Escena, PDF y segmentación preliminar | Verificada |
 | S0.6 Revisión de Koharu | Verificada |
 | S1.1 Dominio y contratos de etapa | Verificada |
-| S1.2 Bases SQLite y recursos inmutables | Pendiente |
+| S1.2 Bases SQLite y recursos inmutables | Verificada |
+| S1.3 Reconciliación y orden editorial | Verificada |
+| S1.4 Orquestación, caché y reanudación | Verificada |
+| S1.5 Comandos editoriales e historial | Verificada |
+| S1.6 Creación, reanudación e inspección en CLI | Pendiente |
 
 La evidencia de cada tarea está en los registros del [Sprint 0](docs/validacion/sprint-0.md) y del [Sprint 1](docs/validacion/sprint-1.md).
 

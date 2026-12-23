@@ -25,6 +25,7 @@
 //! Las operaciones son bloqueantes: el pipeline las ejecuta fuera de los
 //! trabajadores asíncronos (§3.2).
 
+mod history;
 mod read;
 mod units;
 mod writer;
@@ -36,8 +37,8 @@ use std::path::{Path, PathBuf};
 
 use musubi_domain::{
     AssetRef, Chapter, ChapterContent, CleanPatch, CulturalNote, Page, PageContent, PageId,
-    PageNote, Panel, PanelConflictRecord, ReconciliationPlan, RegionConflictRecord, TextRegion,
-    UnitResult, UnitState,
+    PageNote, Panel, PanelConflictRecord, ReconciliationPlan, RegionConflictRecord, StageKind,
+    TextRegion, UnitResult, UnitScope, UnitState,
 };
 use rusqlite::{Connection, TransactionBehavior, params};
 
@@ -52,14 +53,17 @@ use crate::revision::{
 use crate::schema::{self, OpenMode};
 use crate::series::SeriesSnapshot;
 
+use history::insert_action;
+pub use history::{ConflictChange, EditorialAction, EditorialHistory, HistoryEntry, NextEdits};
 use read::{
     ChapterRow, ConflictElement, insert_revision, load_chapter_content, load_page_content,
     page_notes, read_all_revisions, read_applied_series, read_archived_notes, read_archived_panels,
-    read_archived_regions, read_chapter, read_conflicts, read_history, read_in_use,
-    read_page_revision, read_protected, read_registered, registered_len,
+    read_archived_patches, read_archived_regions, read_chapter, read_conflicts,
+    read_dismissed_panels, read_history, read_in_use, read_page_revision, read_protected,
+    read_registered, registered_len,
 };
 use units::read_units;
-pub use writer::ChapterWriter;
+pub use writer::{ChapterWriter, LostDetections, ResolvedConflict};
 
 pub const PROJECT_DATABASE: &str = "project.sqlite";
 pub const CACHE_DIRECTORY: &str = "cache";
@@ -115,8 +119,8 @@ impl EntityKind {
     /// Entidades que se pueden archivar (§4.4).
     const fn archivable(self) -> bool {
         match self {
-            Self::Panel | Self::Region | Self::Note => true,
-            Self::Chapter | Self::Series | Self::Page | Self::Patch => false,
+            Self::Panel | Self::Region | Self::Note | Self::Patch => true,
+            Self::Chapter | Self::Series | Self::Page => false,
         }
     }
 }
@@ -137,7 +141,8 @@ pub enum EntitySnapshot {
 /// creación y `after` es `None` en un borrado. Un archivado o una
 /// restauración guardan el mismo estado antes y después y cambian solo
 /// `before_archived` y `after_archived`. Con las posiciones y esas marcas
-/// basta para deshacer o rehacer el cambio en otra sesión (S1.5).
+/// basta para deshacer o rehacer el cambio en otra sesión
+/// ([`Project::undo`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct EntityChange {
     pub entity: EntityKind,
@@ -148,9 +153,13 @@ pub struct EntityChange {
     /// `apply_order` de parches) antes y después del cambio.
     pub before_position: Option<u64>,
     pub after_position: Option<u64>,
-    /// La viñeta, región o nota estaba archivada antes o después del cambio.
+    /// La viñeta, región, nota o parche estaba archivado antes o después del cambio.
     pub before_archived: bool,
     pub after_archived: bool,
+    /// La viñeta estaba descartada por el editor antes o después del cambio.
+    /// Implica que estaba archivada.
+    pub before_dismissed: bool,
+    pub after_dismissed: bool,
     /// Recursos que usan el estado anterior o el posterior.
     pub assets: Vec<AssetKey>,
 }
@@ -216,6 +225,15 @@ pub struct RevisionRecord {
     pub command: CommandKind,
     pub created_at_ms: i64,
     pub changes: Vec<EntityChange>,
+    /// Conflictos de reconciliación que cambió un comando editorial. Los que
+    /// detecta el pipeline no se registran.
+    pub conflicts: Vec<ConflictChange>,
+    /// Unidades de trabajo que cambió un comando editorial. Las que confirma
+    /// el pipeline no se registran.
+    pub units: Vec<UnitChange>,
+    /// Papel de la revisión en la pila de deshacer. `None` si no entra en
+    /// ella, como las confirmaciones del pipeline.
+    pub action: Option<EditorialAction>,
 }
 
 /// Estado persistido de una unidad de trabajo con lo que produjo: sus
@@ -227,6 +245,16 @@ pub struct StoredUnit {
     pub result: UnitResult,
     /// Revisión en la que se confirmó por última vez.
     pub revision: ProjectRevision,
+}
+
+/// Cambio de una unidad de trabajo por un comando editorial. `None` si la
+/// unidad no existía antes o después.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnitChange {
+    pub stage: StageKind,
+    pub scope: UnitScope,
+    pub before: Option<StoredUnit>,
+    pub after: Option<StoredUnit>,
 }
 
 // ---------------------------------------------------------------------------
@@ -571,6 +599,17 @@ impl Project {
         })
     }
 
+    /// Viñetas de una página que descartó el editor y la revisión de su
+    /// alcance: están archivadas y absorben las detecciones que coinciden con
+    /// ellas (§4.4). Hacen falta para calcular un plan con
+    /// [`musubi_domain::reconcile_panels`] fuera de la transacción.
+    pub fn dismissed_panels(&self, page_id: PageId) -> Result<(Vec<Panel>, Revisions), StoreError> {
+        self.read(|connection, row| {
+            let revisions = Self::page_revisions(connection, row, page_id)?;
+            Ok((read_dismissed_panels(connection, page_id)?, revisions))
+        })
+    }
+
     /// Notas archivadas del capítulo.
     pub fn archived_notes(&self) -> Result<Vec<Archived<CulturalNote>>, StoreError> {
         self.read(|connection, _| read_archived_notes(connection))
@@ -582,6 +621,42 @@ impl Project {
         self.read(|connection, row| {
             let revisions = Self::page_revisions(connection, row, page_id)?;
             Ok((decode_page_conflicts(connection, page_id)?, revisions))
+        })
+    }
+
+    /// Parches archivados del capítulo.
+    pub fn archived_patches(&self) -> Result<Vec<Archived<CleanPatch>>, StoreError> {
+        self.read(|connection, _| read_archived_patches(connection))
+    }
+
+    /// Siguiente comando que se puede deshacer y siguiente que se puede
+    /// rehacer, y las revisiones de todos los alcances en la misma
+    /// instantánea. Solo lee los cambios de esos dos comandos, así que su
+    /// coste casi no depende de la longitud del historial.
+    pub fn next_edits(&self) -> Result<(NextEdits, Revisions), StoreError> {
+        self.read(|connection, row| {
+            Ok((
+                history::read_next_edits(connection)?,
+                Revisions::new(row.revision, read_all_revisions(connection, row)?),
+            ))
+        })
+    }
+
+    /// Los `limit` comandos más próximos que se pueden deshacer y los `limit`
+    /// que se pueden rehacer, con los alcances que tocó cada uno, y las
+    /// revisiones de todos los alcances en la misma instantánea. Se deriva de
+    /// lo persistido, así que no depende de la sesión. Lee los cambios de cada
+    /// comando que devuelve; para deshacer o rehacer basta
+    /// [`Self::next_edits`].
+    pub fn editorial_history(
+        &self,
+        limit: usize,
+    ) -> Result<(EditorialHistory, Revisions), StoreError> {
+        self.read(|connection, row| {
+            Ok((
+                history::read_editorial_history(connection, limit)?,
+                Revisions::new(row.revision, read_all_revisions(connection, row)?),
+            ))
         })
     }
 
@@ -640,6 +715,101 @@ impl Project {
         command: &CommandKind,
         apply: impl FnOnce(&mut ChapterWriter<'_>) -> Result<T, StoreError>,
     ) -> Result<Committed<ProjectRevision, T>, StoreError> {
+        self.transact(precondition, command, None, apply)
+    }
+
+    /// Confirma un comando editorial que se podrá deshacer (§6.2). El cambio
+    /// y su registro en la pila se guardan en la misma transacción, y una
+    /// edición nueva vacía lo rehacible.
+    ///
+    /// * Exige [`Precondition::Expected`]; con otra condición devuelve
+    ///   [`StoreError::UnguardedWrite`].
+    /// * Un comando que no cambia nada editorial no entra en la pila. Los
+    ///   estados de unidad y los efectos derivados
+    ///   ([`ChapterWriter::derive_region`]) no cuentan como edición.
+    /// * No admite lo que no se podría deshacer: borrar una entidad (se
+    ///   archiva), crear una página o cambiar sus metadatos, cambiar el
+    ///   capítulo o la versión de serie y reconciliar detecciones. Devuelve
+    ///   [`StoreError::NotUndoable`]; esas operaciones usan
+    ///   [`Self::commit`].
+    pub fn edit<T>(
+        &mut self,
+        expected: Precondition,
+        command: &CommandKind,
+        apply: impl FnOnce(&mut ChapterWriter<'_>) -> Result<T, StoreError>,
+    ) -> Result<Committed<ProjectRevision, T>, StoreError> {
+        self.transact(expected, command, Some(EditorialAction::Edit), apply)
+    }
+
+    /// Deshace la edición `target` como un comando nuevo (§4.4, §6.2).
+    ///
+    /// `target` es la revisión que vio el editor en [`Self::next_edits`] o
+    /// [`Self::editorial_history`]. Si ya no es la siguiente que se puede
+    /// deshacer, devuelve [`StoreError::HistoryConflict`]. `expected` debe
+    /// declarar los alcances de [`HistoryEntry::scopes`].
+    ///
+    /// Restaura solo los campos que cambió la edición (véase
+    /// [`musubi_domain::history`]) y conserva los demás. Si otra decisión del
+    /// editor cambió después uno de ellos, devuelve
+    /// [`StoreError::LaterChange`] y no aplica nada. Una entidad creada se
+    /// archiva y una archivada se restaura.
+    ///
+    /// Las unidades de trabajo que cambió el comando recuperan su estado
+    /// anterior completo (clave, salidas, resultado y revisión), salvo las que
+    /// cambiaron después, que no se tocan. Así, deshacer la reactivación de
+    /// una traducción no obliga a repetir su envío (§5.1). `redo` las deja
+    /// como estaban antes de deshacer, con la misma condición.
+    ///
+    /// Los ordinales y la incidencia `RegionConflict` se recalculan. Las
+    /// revisiones se restauran tal cual: `derive` se ejecuta después, en la
+    /// misma transacción, para retirar las que ya no valgan, marcar los campos
+    /// obsoletos e invalidar unidades. Solo admite efectos derivados
+    /// (`derive_*`), estados de unidad y recursos; cualquier otra escritura
+    /// devuelve [`StoreError::UnguardedWrite`].
+    ///
+    /// El comando se registra aunque no quede nada que restaurar, por ejemplo
+    /// si el pipeline ya había retirado la aprobación que se deshace. Si no,
+    /// la pila no podría avanzar.
+    pub fn undo<T>(
+        &mut self,
+        expected: Precondition,
+        command: &CommandKind,
+        target: ProjectRevision,
+        derive: impl FnOnce(&mut ChapterWriter<'_>) -> Result<T, StoreError>,
+    ) -> Result<Committed<ProjectRevision, T>, StoreError> {
+        let action = EditorialAction::Undo { target };
+        self.transact(expected, command, Some(action), |writer| {
+            writer.restore_edit(action, target)?;
+            derive(writer)
+        })
+    }
+
+    /// Rehace la edición `target`, que debe ser la última deshecha, con las
+    /// mismas reglas que [`Self::undo`].
+    pub fn redo<T>(
+        &mut self,
+        expected: Precondition,
+        command: &CommandKind,
+        target: ProjectRevision,
+        derive: impl FnOnce(&mut ChapterWriter<'_>) -> Result<T, StoreError>,
+    ) -> Result<Committed<ProjectRevision, T>, StoreError> {
+        let action = EditorialAction::Redo { target };
+        self.transact(expected, command, Some(action), |writer| {
+            writer.restore_edit(action, target)?;
+            derive(writer)
+        })
+    }
+
+    fn transact<T>(
+        &mut self,
+        precondition: Precondition,
+        command: &CommandKind,
+        action: Option<EditorialAction>,
+        apply: impl FnOnce(&mut ChapterWriter<'_>) -> Result<T, StoreError>,
+    ) -> Result<Committed<ProjectRevision, T>, StoreError> {
+        if action.is_some() && !matches!(precondition, Precondition::Expected(_)) {
+            return Err(StoreError::UnguardedWrite);
+        }
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -666,8 +836,14 @@ impl Project {
             guarded,
             pipeline,
         );
+        if let Some(action) = action {
+            writer.begin_action(action);
+        }
         let value = apply(&mut writer)?;
-        if writer.writes == 0 {
+        writer.sync_conflict_issues()?;
+        // Deshacer y rehacer se registran siempre, para que la pila avance.
+        let recorded = action.filter(|action| *action != EditorialAction::Edit || writer.edits > 0);
+        if writer.writes == 0 && recorded.is_none() {
             return Ok(Committed {
                 version: current,
                 changed: false,
@@ -677,6 +853,9 @@ impl Project {
         writer.validate()?;
         let touched = std::mem::take(&mut writer.touched);
         drop(writer);
+        if let Some(action) = recorded {
+            insert_action(&transaction, next, action)?;
+        }
         let next_sql = next.to_sql()?;
         transaction.execute(
             "UPDATE chapter SET revision = ?1 WHERE singleton = 1",

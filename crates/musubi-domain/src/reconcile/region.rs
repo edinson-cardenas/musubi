@@ -28,6 +28,20 @@ pub struct RegionDetection {
 }
 
 impl RegionDetection {
+    /// Región nueva con la geometría y el tipo detectados como propuestas. El
+    /// ordinal se deriva después. Falla con
+    /// [`ReconcileError::InvalidDetection`] si el tipo solo lo fija el editor.
+    pub fn to_region(&self, id: RegionId, page_id: PageId) -> Result<TextRegion, ReconcileError> {
+        TextRegion::new(
+            id,
+            page_id,
+            Tracked::from_proposal(self.geometry.clone()),
+            Tracked::from_proposal(self.kind.clone()),
+            0,
+        )
+        .map_err(|_| ReconcileError::InvalidDetection)
+    }
+
     fn canonical_cmp(&self, other: &Self) -> Ordering {
         cmp_geometry_proposal(&self.geometry, &other.geometry)
             .then_with(|| self.kind.value.cmp(&other.kind.value))
@@ -172,7 +186,7 @@ pub fn reconcile_regions(
         .iter()
         .map(|detection| detection.geometry.value.bbox())
         .collect();
-    let core = matching::reconcile(&candidates, &boxes);
+    let core = matching::reconcile(&candidates, &[], &boxes);
     let archived: BTreeSet<RegionId> = core
         .existing
         .iter()
@@ -292,15 +306,7 @@ impl ReconciliationPlan<RegionId, RegionDetection> {
             if !dimensions.contains_geometry(&detection.geometry.value) {
                 return Err(ReconcileError::InvalidDetection);
             }
-            let region = TextRegion::new(
-                id,
-                content.page.id(),
-                Tracked::from_proposal(detection.geometry.clone()),
-                Tracked::from_proposal(detection.kind.clone()),
-                0,
-            )
-            .map_err(|_| ReconcileError::InvalidDetection)?;
-            created.push(region);
+            created.push(detection.to_region(id, content.page.id())?);
         }
 
         let order = derive_ordinals(

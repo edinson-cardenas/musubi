@@ -21,6 +21,12 @@
 //! guarda `Uncertain`, que solo desaparece al confirmar el resultado o con un
 //! relanzamiento. Un proyecto admite una sola ejecución remota a la vez.
 //!
+//! **Ediciones.** Los comandos del editor, el historial y la aprobación están
+//! en [`crate::editorial`]. Cada confirmación de una unidad aplica los mismos
+//! efectos derivados que un comando: marca los campos obsoletos y retira las
+//! revisiones afectadas. Ninguna huella lee esas marcas, salvo la de `export`,
+//! así que no provocan trabajo.
+//!
 //! **Cancelación.** El token impide admitir unidades nuevas y descarta los
 //! resultados que terminen después. Las unidades ya confirmadas se conservan.
 
@@ -36,6 +42,7 @@ use crate::PipelineError;
 use crate::authorization::AuthorizationHandle;
 use crate::cancel::CancellationToken;
 use crate::config::PipelineConfig;
+use crate::editorial::SceneReader;
 use crate::fingerprint::{STAGE_ORDER, compute_plan};
 use crate::progress::ProgressSink;
 use crate::report::RunReport;
@@ -168,6 +175,11 @@ impl Orchestrator {
         self
     }
 
+    pub fn register_scene_reader(&mut self, reader: Arc<dyn SceneReader>) -> &mut Self {
+        self.registry.register_scene_reader(reader);
+        self
+    }
+
     /// Planifica el proyecto sin ejecutar ninguna unidad.
     pub fn plan(&self, project: &Project) -> Result<Vec<UnitPlan>, PipelineError> {
         plan_project(project, &self.config)
@@ -196,11 +208,14 @@ impl Orchestrator {
             .then(|| project.begin_remote_run())
             .transpose()?;
         let mut run = Run::new(project, &self.config, &self.registry, options, progress)?;
+        run.settle_reviews()?;
+        let settled = run.revision();
         for stage in STAGE_ORDER {
             if let Some(driver) = self.registry.driver(stage) {
                 run.stage(stage, driver)?;
             }
         }
+        run.settle_since(settled)?;
         Ok(run.finish())
     }
 

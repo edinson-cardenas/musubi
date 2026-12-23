@@ -7,7 +7,7 @@ use crate::asset::AssetRole;
 use crate::id::{ChapterId, NoteId, PageId, PanelId, PatchId, RegionId, SeriesId};
 
 /// Elemento al que se refiere un error.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ElementRef {
     Page(PageId),
     Panel(PanelId),
