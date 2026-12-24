@@ -1,10 +1,14 @@
 # Musubi
 
-Musubi traduce y rotula manga del japonés o del inglés al español. Ofrece una CLI y un editor para Windows. El recorrido importa un capítulo y pasa por OCR, limpieza, traducción, maquetación y revisión humana. Termina con un PDF web que el editor ha aprobado. El arte original se conserva y una etapa automática nunca sobrescribe una edición humana.
+Musubi traduce y rotula manga del japonés o del inglés al español. Ofrece una CLI y prepara un editor para Windows. El recorrido previsto importa un capítulo y pasa por OCR, limpieza, traducción, maquetación y revisión humana hasta un PDF web aprobado. El arte original se conserva y una etapa automática nunca sobrescribe una edición humana.
 
 ## Estado
 
-El Sprint 1 está implementado hasta S1.5. S1.6 tiene el recorrido de CLI de creación, reanudación e inspección implementado, pero su cierre documental y de revisión sigue pendiente. También instala y verifica modelos. El proyecto se guarda en SQLite, y el orquestador reanuda ejecuciones y admite ediciones con historial, deshacer y aprobación. La detección, el OCR, la limpieza y la traducción aún no están implementados: el flujo completo se prueba con etapas simuladas.
+El Sprint 1 está implementado hasta S1.5. S1.6 incluye creación con `--input`, reapertura y reanudación, informes y `inspect`, pero su cierre documental y sus revisiones todavía están pendientes. La CLI también instala y verifica modelos. Los proyectos se guardan en SQLite; el orquestador reanuda ejecuciones y admite ediciones con historial, deshacer y aprobación.
+
+La detección, el OCR, la limpieza y la traducción todavía no están implementados en la ruta de producción. El recorrido de S1.6 se verifica con etapas sintéticas y no representa todavía el flujo editorial completo.
+
+S1.6 está en revisión: la CI de Rust ha aprobado su pull request, mientras que el cierre funcional/documental sigue pendiente hasta resolver y acreditar las revisiones de conformidad, calidad, pruebas y seguridad.
 
 | Tarea | Estado |
 |-------|--------|
@@ -19,7 +23,7 @@ El Sprint 1 está implementado hasta S1.5. S1.6 tiene el recorrido de CLI de cre
 | S1.3 Reconciliación y orden editorial | Verificada |
 | S1.4 Orquestación, caché y reanudación | Verificada |
 | S1.5 Comandos editoriales e historial | Verificada |
-| S1.6 Creación, reanudación e inspección en CLI | Pendiente |
+| S1.6 Creación, reanudación e inspección en CLI | Pendiente de cierre |
 
 La evidencia de cada tarea está en los registros del [Sprint 0](docs/validacion/sprint-0.md) y del [Sprint 1](docs/validacion/sprint-1.md).
 
