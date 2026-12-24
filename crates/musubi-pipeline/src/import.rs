@@ -4,8 +4,10 @@
 //! Todas las páginas se comprueban antes de crear nada y se leen de una en
 //! una. Después se crean la serie, si hace falta, y el proyecto; se publican
 //! las imágenes y se confirman las páginas en una sola transacción. Un corte
-//! deja como mucho un proyecto sin páginas, que se completa repitiendo la
-//! misma petición.
+//! o un error después de empezar a crear puede dejar solo la serie, o la serie
+//! y un proyecto sin páginas. También si [`SeriesStore::create`] publica la
+//! serie y falla al abrirla. En los dos casos se completa repitiendo la misma
+//! petición, que reutiliza esa serie.
 //!
 //! Todo este módulo bloquea mientras lee y escribe. Desde código asíncrono
 //! debe llamarse en `spawn_blocking`.
@@ -585,6 +587,35 @@ mod tests {
         ] {
             assert_eq!(series_name(Path::new(file)), name);
         }
+    }
+
+    /// Otro proceso crea la serie justo después de comprobar que no existía.
+    #[test]
+    fn a_series_created_meanwhile_is_reused() {
+        struct OtherProcess<'a> {
+            ids: SystemIdGenerator,
+            path: &'a Path,
+            created: Option<SeriesId>,
+        }
+        impl IdGenerator for OtherProcess<'_> {
+            fn next_ulid(&mut self) -> musubi_domain::RawUlid {
+                if self.created.is_none() {
+                    let (other, reused) = open_or_create_series(self.path, &mut self.ids).unwrap();
+                    assert!(!reused);
+                    self.created = Some(other.series().id);
+                }
+                self.ids.next_ulid()
+            }
+        }
+        let folder = tempfile::tempdir().unwrap();
+        let mut ids = OtherProcess {
+            ids: SystemIdGenerator::new().unwrap(),
+            path: &folder.path().join("s.sqlite"),
+            created: None,
+        };
+        let (series, reused) = open_or_create_series(ids.path, &mut ids).unwrap();
+        assert!(reused);
+        assert_eq!(Some(series.series().id), ids.created);
     }
 
     /// Proyecto vacío y una página comprobada. El proyecto se cierra antes de

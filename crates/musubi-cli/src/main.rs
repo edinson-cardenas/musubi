@@ -75,6 +75,9 @@ fn init_tracing() -> Result<()> {
     let subscriber = tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(io::stderr)
+        // Si no, un evento que no se puede escribir termina en un pánico:
+        // `tracing-subscriber` avisa con `eprintln!`.
+        .log_internal_errors(false)
         .finish();
     tracing::subscriber::set_global_default(subscriber).context("No se pudo iniciar el registro")
 }

@@ -15,7 +15,7 @@ mod run;
 
 use std::fmt;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use clap::ArgMatches;
 use musubi_pipeline::{CancellationToken, DraftLabel, Orchestrator, PageContent};
@@ -41,10 +41,15 @@ pub struct Session<'a> {
 }
 
 impl Session<'_> {
-    fn classify(&self, what: &'static str, path: &Path) -> Result<Location, CommandError> {
+    /// Ruta absoluta y dónde está. Los comandos deben abrir esa misma ruta.
+    fn classify(
+        &self,
+        what: &'static str,
+        path: &Path,
+    ) -> Result<(PathBuf, Location), CommandError> {
         match self.locations.classify(path) {
-            Location::Network => Err(CommandError::NetworkLocation { what }),
-            location => Ok(location),
+            (_, Location::Network) => Err(CommandError::NetworkLocation { what }),
+            local => Ok(local),
         }
     }
 
@@ -59,17 +64,17 @@ impl Session<'_> {
         let _ = writeln!(self.err, "{message}");
     }
 
-    /// Rechaza una ruta de red y avisa de una carpeta sincronizada.
+    /// Como [`Self::classify`], y avisa de una carpeta sincronizada.
     fn check_location(
         &mut self,
         what: &'static str,
         path: &Path,
-    ) -> Result<Location, CommandError> {
-        let location = self.classify(what, path)?;
+    ) -> Result<(PathBuf, Location), CommandError> {
+        let (path, location) = self.classify(what, path)?;
         if location == Location::Synced {
             self.warn_synced(what);
         }
-        Ok(location)
+        Ok((path, location))
     }
 
     fn warn_synced(&mut self, what: &str) {

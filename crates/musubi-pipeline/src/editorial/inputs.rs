@@ -409,7 +409,7 @@ pub(crate) fn stale_region_fields(settings: Settings, site: RegionSite<'_>) -> V
     )
 }
 
-fn stale_panel_fields(page: &Page, panel: &Panel) -> Vec<StaleField> {
+pub(crate) fn stale_panel_fields(page: &Page, panel: &Panel) -> Vec<StaleField> {
     stale_of(
         ElementRef::Panel(panel.id()),
         &panel_fields(panel),

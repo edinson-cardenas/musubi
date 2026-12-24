@@ -4,12 +4,12 @@ mod support;
 
 use musubi_domain::reconcile::{PanelDetection, RegionDetection};
 use musubi_pipeline::{
-    EditorialCommand, EffectiveReview, FieldEdit, Issue, LlmFlag, ProjectSummary, QueueItem,
-    QueueTarget, ReviewTarget,
+    EditorialCommand, EffectiveReview, FieldEdit, Issue, LlmFlag, NoteEdit, OptionalFieldEdit,
+    ProjectSummary, QueueItem, QueueTarget, RegionEdit, ReviewTarget,
 };
 use musubi_store::{AssetProblemKind, CheckDepth, SystemIdGenerator};
 use support::chain::ART_BYTES;
-use support::scene::{Desk, set_translation};
+use support::scene::{Desk, set_source, set_translation, text};
 use support::*;
 
 fn summary(desk: &Desk) -> ProjectSummary {
@@ -215,7 +215,6 @@ fn an_approved_element_stays_in_the_queue_while_something_blocks_it() {
     for issue in [
         None,
         Some(Issue::LowOcrConfidence),
-        Some(Issue::LowKindConfidence),
         Some(Issue::TranslationFailed),
         Some(Issue::Flag(LlmFlag::Ambiguous)),
     ] {
@@ -229,6 +228,10 @@ fn an_approved_element_stays_in_the_queue_while_something_blocks_it() {
         Issue::MissingGlyph,
         Issue::MissingTextMask,
         Issue::MissingBubbleMask,
+        Issue::ProtectedArtOverlap,
+        Issue::NoSfxAnchor,
+        Issue::NoteConflict,
+        Issue::LowKindConfidence,
     ] {
         set_issue(&mut desk, Some(issue));
         let summary = summary(&desk);
@@ -279,6 +282,246 @@ fn a_stale_translation_accepted_by_approving_it_leaves_the_queue() {
     let issues = desk.region(bubble).issues().clone();
     assert!(issues.contains(&Issue::StaleTranslation), "la conserva");
     assert_eq!(find(&summary(&desk), target), None);
+}
+
+/// Aprobar no confirma una decisión del editor que quedó obsoleta.
+#[test]
+fn an_approved_region_with_an_outdated_decision_stays_in_the_queue() {
+    let mut desk = Desk::new();
+    let bubble = desk.chain.bubble(0);
+    let target = ReviewTarget::Region(bubble);
+    desk.edit_region(bubble, set_translation("Texto del editor"));
+    desk.edit_region(bubble, set_source("corregida"));
+    desk.run();
+    desk.approve(target);
+    let outdated = summary(&desk);
+    let item = find(&outdated, target).unwrap();
+    assert_eq!(item.status, Some(EffectiveReview::Approved));
+    assert!(item.issues.contains(&Issue::StaleHumanField));
+    assert!(item.blocks_publication);
+
+    let confirm = RegionEdit::Translation(OptionalFieldEdit::Confirm);
+    desk.edit_region(bubble, confirm);
+    desk.run();
+    desk.approve(target);
+    assert_eq!(find(&summary(&desk), target), None);
+}
+
+/// Deja una región como si no se hubiera traducido.
+fn retract_translation(desk: &mut Desk, region: RegionId) {
+    desk.chain.edit_region(region, |region| {
+        assert!(region.translation_mut().retract_proposal().is_applied());
+    });
+    // Local: compone la escena sin volver a traducir.
+    desk.run_with(&RunOptions::local_only());
+    assert!(desk.region(region).translation().is_unset());
+}
+
+fn set_only_issue(desk: &mut Desk, region: RegionId, issue: Issue) {
+    desk.chain.edit_region(region, |region| {
+        region.issues_mut().clear();
+        region.issues_mut().insert(issue);
+    });
+}
+
+/// Aprueba la región y comprueba si todavía hay algo que impide publicarla.
+#[track_caller]
+fn assert_approved(desk: &mut Desk, region: RegionId, blocks: bool) {
+    let target = ReviewTarget::Region(region);
+    // Pone la escena al día sin volver a traducir.
+    desk.run_with(&RunOptions::local_only());
+    if desk.status(target) != EffectiveReview::Approved {
+        desk.approve(target);
+    }
+    let summary = summary(desk);
+    let item = find(&summary, target);
+    assert_eq!(item.is_some(), blocks, "{item:?}");
+    assert!(item.is_none_or(|item| item.blocks_publication));
+}
+
+#[track_caller]
+fn assert_pending(desk: &Desk, region: RegionId, blocks: bool) {
+    let summary = summary(desk);
+    let item = find(&summary, ReviewTarget::Region(region)).unwrap();
+    assert_eq!(item.status, Some(EffectiveReview::Pending));
+    assert_eq!(item.blocks_publication, blocks, "{item:?}");
+}
+
+/// La SFX de la página 1, que el doble de `translate` marca como dudosa.
+#[test]
+fn approving_confirms_a_doubtful_reading_only_with_something_to_judge_it() {
+    let doubt = Issue::LowOcrConfidence;
+    let mut desk = Desk::new();
+    let sfx = desk.chain.label(0);
+    assert!(desk.region(sfx).issues().contains(&doubt));
+    assert_pending(&desk, sfx, true);
+    // Traducida.
+    assert_approved(&mut desk, sfx, false);
+
+    // Sin traducir: ni aprobada sale de la cola.
+    let mut desk = Desk::new();
+    let sfx = desk.chain.label(0);
+    retract_translation(&mut desk, sfx);
+    set_only_issue(&mut desk, sfx, doubt);
+    assert_pending(&desk, sfx, true);
+    assert_approved(&mut desk, sfx, true);
+    // Confirmar la lectura la resuelve, aprobada o no.
+    let confirm = RegionEdit::SourceText(OptionalFieldEdit::Confirm);
+    desk.edit_region(sfx, confirm);
+    assert!(desk.region(sfx).issues().contains(&doubt), "se conserva");
+    assert_approved(&mut desk, sfx, false);
+    // Reabrir el campo deja el texto visible, pero ya no confirmado.
+    let reactivate = RegionEdit::SourceText(OptionalFieldEdit::Reactivate);
+    desk.edit_region(sfx, reactivate);
+    let source = desk.region(sfx).source_text().tracked().cloned().unwrap();
+    assert!(source.is_released());
+    let reopened = summary(&desk);
+    let item = find(&reopened, ReviewTarget::Region(sfx)).unwrap();
+    assert_eq!(item.status, Some(EffectiveReview::Approved));
+    assert!(item.blocks_publication);
+    desk.edit_region(sfx, set_source("corregida"));
+    desk.run_with(&RunOptions::local_only());
+    assert_pending(&desk, sfx, false);
+
+    // Un texto en blanco no es una traducción.
+    let mut desk = Desk::new();
+    let sfx = desk.chain.label(0);
+    desk.edit_region(sfx, set_translation(" "));
+    desk.run();
+    set_only_issue(&mut desk, sfx, doubt);
+    assert_approved(&mut desk, sfx, true);
+
+    // El editor la quiere vacía, y al aprobarla lo confirma.
+    desk.edit_region(sfx, RegionEdit::Translation(OptionalFieldEdit::Clear));
+    desk.run();
+    set_only_issue(&mut desk, sfx, doubt);
+    assert_pending(&desk, sfx, true);
+    assert_approved(&mut desk, sfx, false);
+}
+
+#[test]
+fn only_the_editor_resolves_a_doubtful_kind() {
+    let mut desk = Desk::new();
+    let bubble = desk.chain.bubble(0);
+    set_only_issue(&mut desk, bubble, Issue::LowKindConfidence);
+    assert_pending(&desk, bubble, true);
+    assert_approved(&mut desk, bubble, true);
+    desk.edit_region(bubble, RegionEdit::Kind(FieldEdit::Confirm));
+    assert_approved(&mut desk, bubble, false);
+
+    // Tampoco bloquea antes de aprobar, y vuelve a hacerlo si el editor
+    // reabre el campo.
+    desk.edit_region(bubble, set_translation("Otra traducción"));
+    desk.run();
+    set_only_issue(&mut desk, bubble, Issue::LowKindConfidence);
+    assert_pending(&desk, bubble, false);
+    desk.edit_region(bubble, RegionEdit::Kind(FieldEdit::Reactivate));
+    assert_pending(&desk, bubble, true);
+}
+
+#[test]
+fn a_failed_translation_without_text_blocks_unless_the_editor_cleared_it() {
+    let failed = Issue::TranslationFailed;
+    let mut desk = Desk::new();
+    let bubble = desk.chain.bubble(0);
+    retract_translation(&mut desk, bubble);
+    set_only_issue(&mut desk, bubble, failed);
+    assert_pending(&desk, bubble, true);
+    assert_approved(&mut desk, bubble, true);
+
+    desk.edit_region(bubble, RegionEdit::Translation(OptionalFieldEdit::Clear));
+    desk.run();
+    set_only_issue(&mut desk, bubble, failed);
+    // Queda vacía solo si además se aprueba.
+    desk.chain.edit_region(bubble, |region| {
+        region.withdraw_review();
+    });
+    assert_pending(&desk, bubble, true);
+    assert_approved(&mut desk, bubble, false);
+}
+
+#[test]
+fn a_note_says_which_of_its_texts_are_outdated() {
+    let mut desk = Desk::new();
+    let (bubble, note) = (desk.chain.bubble(0), desk.chain.note(0));
+    let target = ReviewTarget::Note(note);
+    let explanation = NoteEdit::Explanation(FieldEdit::Set(text("Explicación del editor")));
+    desk.edit_note(note, explanation);
+    assert!(!find(&summary(&desk), target).unwrap().blocks_publication);
+
+    // El término es automático y la explicación, del editor.
+    desk.edit_region(bubble, set_source("corregida"));
+    desk.run_with(&RunOptions::local_only());
+    let pending = summary(&desk);
+    let item = find(&pending, target).unwrap();
+    assert_eq!(item.status, Some(EffectiveReview::Pending));
+    assert_eq!(
+        item.issues,
+        [Issue::StaleTranslation, Issue::StaleHumanField]
+    );
+    assert!(item.blocks_publication);
+    let [first, second] = [1, 2].map(|page| &pending.page(page).unwrap().overview.issues);
+    for issue in [Issue::StaleTranslation, Issue::StaleHumanField] {
+        // La región cuenta aparte su propia traducción obsoleta.
+        let region = usize::from(desk.region(bubble).issues().contains(&issue));
+        assert_eq!(first[&issue], 1 + region, "{issue:?}");
+        assert!(!second.contains_key(&issue), "{issue:?}");
+    }
+
+    // Aprobarla acepta el término, pero no confirma la explicación.
+    desk.approve(target);
+    let approved = summary(&desk);
+    let item = find(&approved, target).unwrap();
+    assert_eq!(item.status, Some(EffectiveReview::Approved));
+    assert!(item.blocks_publication);
+
+    desk.edit_note(note, NoteEdit::Explanation(FieldEdit::Confirm));
+    let confirmed = summary(&desk);
+    let item = find(&confirmed, target).unwrap();
+    assert_eq!(item.issues, [Issue::StaleTranslation]);
+    assert!(item.blocks_publication, "el término, sin aprobar, también");
+    desk.approve(target);
+    assert_eq!(find(&summary(&desk), target), None);
+}
+
+#[test]
+fn a_panel_with_an_outdated_decision_is_in_the_queue() {
+    let mut desk = Desk::new();
+    let panel = desk.chain.page(0).panels[0].id();
+    let confirm = EditorialCommand::EditPanel {
+        panel,
+        geometry: FieldEdit::Confirm,
+    };
+    desk.edit(confirm.clone());
+    let target = QueueTarget::Decision(panel);
+    let has_target = |summary: &ProjectSummary| {
+        let mut queue = summary.queue.iter();
+        queue.any(|item| item.target == target)
+    };
+    assert!(!has_target(&summary(&desk)));
+
+    // Cambia la imagen de la página en la que se decidió.
+    let page = desk.chain.page(0).page;
+    let assets = desk.chain.project.assets();
+    let source = assets.publish(page.id(), b"otra imagen").unwrap();
+    let mut parts = page.into_parts();
+    parts.source.fingerprint = source.fingerprint();
+    desk.chain.edit(|writer| {
+        writer.confirm_asset(&source)?;
+        writer.put_page(&Page::from_persisted(parts))
+    });
+    let outdated = summary(&desk);
+    let mut queue = outdated.queue.iter();
+    let item = queue.find(|item| item.target == target).unwrap();
+    assert_eq!((item.page, item.position, item.status), (1, Some(1), None));
+    assert_eq!(item.issues, [Issue::StaleHumanField]);
+    assert!(item.blocks_publication);
+    assert_eq!(outdated.chapter.issues[&Issue::StaleHumanField], 1);
+    let second = &outdated.page(2).unwrap().overview;
+    assert!(!second.issues.contains_key(&Issue::StaleHumanField));
+
+    desk.edit(confirm);
+    assert!(!has_target(&summary(&desk)));
 }
 
 #[test]

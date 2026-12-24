@@ -25,7 +25,7 @@ pub(crate) fn inspect(
         .get_one::<PathBuf>("project")
         .cloned()
         .unwrap_or_default();
-    session.check_location("El proyecto", &path)?;
+    let (path, _) = session.check_location("El proyecto", &path)?;
     let project = open_project(&path)?;
     let summary = session.orchestrator.summary(&project, CheckDepth::Full)?;
     match matches.get_one::<u32>("page") {
@@ -182,9 +182,14 @@ fn show_queue(
             QueueTarget::Review(ReviewTarget::Page(_)) => "sin regiones que rotular".to_owned(),
             QueueTarget::Conflict(ElementRef::Panel(_)) => format!("viñeta {position}"),
             QueueTarget::Conflict(_) => format!("región descartada {position}"),
+            QueueTarget::Decision(_) => format!("viñeta {position}"),
         };
-        let status = item.status.map_or("conflicto por resolver", labels::review);
-        let mut details = vec![status];
+        let mut details = match (item.target, item.status) {
+            (_, Some(status)) => vec![labels::review(status)],
+            (QueueTarget::Conflict(_), None) => vec!["conflicto por resolver"],
+            // La incidencia ya dice qué espera.
+            (_, None) => Vec::new(),
+        };
         details.extend(item.issues.iter().map(|issue| labels::issue(*issue)));
         writeln!(
             session.out,
@@ -256,6 +261,12 @@ mod tests {
                 Vec::new(),
             ),
             item(
+                QueueTarget::Decision(PanelId::generate(ids)),
+                Some(2),
+                None,
+                vec![Issue::StaleHumanField],
+            ),
+            item(
                 QueueTarget::Review(ReviewTarget::Page(PageId::generate(ids))),
                 None,
                 Some(EffectiveReview::Pending),
@@ -272,8 +283,8 @@ mod tests {
             err: &mut Vec::new(),
         };
         let queue: Vec<&QueueItem> = queue.iter().collect();
+        show_queue(&mut session, &queue, 5).unwrap();
         show_queue(&mut session, &queue, 4).unwrap();
-        show_queue(&mut session, &queue, 3).unwrap();
         let shown = String::from_utf8(out).unwrap();
         let (complete, limited) = shown.split_at(shown.rfind("Cola de revisión:").unwrap());
         assert_eq!(
@@ -282,6 +293,7 @@ mod tests {
              página 2, región 3: aprobado, conflicto de región\n  \
              página 2, viñeta 1: conflicto por resolver\n  \
              página 2, región descartada 4: conflicto por resolver\n  \
+             página 2, viñeta 2: decisión del editor por confirmar\n  \
              página 2, sin regiones que rotular: pendiente\n"
         );
         assert!(limited.ends_with("  y 1 más; usa --page para ver los de una página\n"));

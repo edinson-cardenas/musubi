@@ -4,12 +4,13 @@
 /apps/musubi-desktop/dist/
 /apps/musubi-desktop/src-tauri/target/
 *.musubi/
-*.series.sqlite
-*.series.sqlite-shm
-*.series.sqlite-wal
+*.sqlite
+*.sqlite-journal
+*.sqlite-shm
+*.sqlite-wal
+*BORRADOR*.pdf
 .musubi-create-*/
 .musubi-series-*/
-*-BORRADOR.pdf
 .musubi-draft-*
 .musubi-report-*
 .env

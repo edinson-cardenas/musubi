@@ -206,6 +206,11 @@ impl SeriesStore {
     /// entretanto, devuelve [`StoreError::AlreadyExists`]. También si solo
     /// queda un `-wal`, `-shm` o `-journal` de otra base con ese nombre: SQLite
     /// lo aplicaría a la nueva.
+    ///
+    /// Tras publicarla, la abre con [`SeriesStore::open`]. Si esa apertura
+    /// falla, devuelve su error con la serie ya creada y completa en `path`:
+    /// otra llamada devolvería [`StoreError::AlreadyExists`], y para
+    /// reutilizarla basta con abrirla.
     pub fn create(path: impl AsRef<Path>, series: &Series) -> Result<Self, StoreError> {
         let path = path.as_ref();
         if fs::symlink_metadata(path).is_ok() || schema::check_companions(path)? {

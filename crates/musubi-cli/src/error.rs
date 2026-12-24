@@ -35,14 +35,20 @@ impl Exit {
 pub(crate) enum CommandError {
     #[error(transparent)]
     Pipeline(#[from] PipelineError),
-    #[error("{what} está en una ruta de red")]
+    #[error("{what} está en una ruta de red o de dispositivo")]
     NetworkLocation { what: &'static str },
+    #[error("--{option} es una ruta de dispositivo")]
+    DevicePath { option: &'static str },
     #[error("la ruta del informe no es válida")]
     ReportPath,
     #[error("la carpeta del informe no existe")]
     ReportFolder,
     #[error("--{option} sustituiría un archivo interno de Musubi")]
     InternalFile { option: &'static str },
+    #[error("--{option} sustituiría una base de datos SQLite")]
+    DatabaseFile { option: &'static str },
+    #[error("no se puede leer lo que ya existe en la ruta de --{option}")]
+    UnreadableFile { option: &'static str },
     #[error("--{option} está dentro de la carpeta de --input")]
     InsideInput { option: &'static str },
     #[error("--report y --out guardarían el mismo archivo")]
@@ -74,9 +80,12 @@ impl CommandError {
                 | PipelineError::Export(ExportFailure::InvalidOutput | ExportFailure::MissingFolder),
             )
             | Self::NetworkLocation { .. }
+            | Self::DevicePath { .. }
             | Self::ReportPath
             | Self::ReportFolder
             | Self::InternalFile { .. }
+            | Self::DatabaseFile { .. }
+            | Self::UnreadableFile { .. }
             | Self::InsideInput { .. }
             | Self::SameFile => Exit::Usage,
             Self::Pipeline(_) | Self::SaveReport { .. } | Self::Output { .. } => Exit::Failure,
@@ -88,13 +97,24 @@ impl CommandError {
         match self {
             Self::Pipeline(error) => pipeline_hint(error),
             Self::NetworkLocation { .. } => Some(
-                "Usa una carpeta de un disco de este equipo: en una red la base puede dañarse.",
+                "Usa una carpeta de un disco de este equipo, escrita con su letra: en una red la \
+                 base puede dañarse.",
             ),
+            Self::DevicePath { .. } => {
+                Some(r"Escríbela con la letra de su disco o como \\servidor\carpeta.")
+            }
             Self::ReportPath => Some("Indica en --report la ruta de un archivo, no una carpeta."),
             Self::ReportFolder => Some("Crea la carpeta o indica otra en --report."),
             Self::InternalFile { .. } => Some(
                 "Elige una ruta que no sea la de la serie ni esté dentro del proyecto, salvo en \
                  su carpeta exports.",
+            ),
+            Self::DatabaseFile { .. } => {
+                Some("Elige otro nombre: ese archivo puede ser la serie de un proyecto.")
+            }
+            Self::UnreadableFile { .. } => Some(
+                "Elige otro nombre o cierra el programa que lo usa: sin leerlo no se sabe si es \
+                 una base que se perdería.",
             ),
             Self::InsideInput { .. } => {
                 Some("Elige otra carpeta: la de --input solo se lee y podría perder una página.")
