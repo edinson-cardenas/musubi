@@ -1,3 +1,4 @@
+mod image_page;
 mod png_page;
 
 use std::fmt;
@@ -6,7 +7,20 @@ use std::io;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
+pub use image_page::read_image_page;
 pub use png_page::{PngPage, read_png_page};
+
+/// Lee una página admitida y devuelve su representación normalizada.
+pub fn read_page(path: &std::path::Path) -> Result<PngPage, IngestError> {
+    if path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("png"))
+    {
+        read_png_page(path)
+    } else {
+        read_image_page(path)
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum IngestError {
@@ -42,6 +56,20 @@ pub enum IngestError {
         #[source]
         source: png::DecodingError,
     },
+    #[error("La página {path} no se pudo decodificar")]
+    ImageDecode {
+        path: PathBuf,
+        #[source]
+        source: image::ImageError,
+    },
+    #[error("La página {path} no se pudo normalizar")]
+    ImageEncode {
+        path: PathBuf,
+        #[source]
+        source: image::ImageError,
+    },
+    #[error("La página {path} usa una variante de imagen no admitida")]
+    UnsupportedImage { path: PathBuf },
     #[error("La página {path} supera el tamaño admitido")]
     PageTooLarge { path: PathBuf },
 }
@@ -53,7 +81,7 @@ pub struct PngFolder {
     /// Rutas de las páginas, en orden de lectura. Vacío si solo hay
     /// imágenes omitidas.
     pub pages: Vec<PathBuf>,
-    /// Archivos JPG, JPEG o WEBP omitidos.
+    /// Archivos de formatos conocidos que no se admiten.
     pub skipped_formats: usize,
     /// Enlaces con nombre de imagen omitidos, sin comprobar su destino.
     pub skipped_links: usize,
@@ -70,13 +98,12 @@ impl fmt::Debug for PngFolder {
     }
 }
 
-/// Enumera archivos PNG regulares del nivel superior en orden natural por nombre
-/// y cuenta las imágenes que omite, para que quien importa pueda rechazar un
-/// capítulo incompleto. No decodifica las páginas.
+/// Enumera archivos PNG/JPG/JPEG/WEBP regulares del nivel superior en orden
+/// natural por nombre y cuenta formatos conocidos no admitidos y enlaces.
+/// No decodifica las páginas.
 ///
 /// Los formatos se reconocen por la extensión. Las carpetas y los archivos que
-/// no son imágenes no se cuentan. Devuelve [`IngestError::NoPngPages`] solo si
-/// no hay páginas ni imágenes omitidas.
+/// no son imágenes no se cuentan.
 pub fn scan_png_folder(input: &Path) -> Result<PngFolder, IngestError> {
     let entries = fs::read_dir(input).map_err(|source| IngestError::ReadFolder {
         path: input.to_path_buf(),
@@ -96,8 +123,13 @@ pub fn scan_png_folder(input: &Path) -> Result<PngFolder, IngestError> {
             path.extension()
                 .is_some_and(|extension| extension.eq_ignore_ascii_case(expected))
         };
-        let is_png = has_extension("png");
-        if !is_png && !["jpg", "jpeg", "webp"].into_iter().any(has_extension) {
+        let is_page = ["png", "jpg", "jpeg", "webp"]
+            .into_iter()
+            .any(has_extension);
+        let is_rejected = ["tif", "tiff", "gif", "bmp", "avif"]
+            .into_iter()
+            .any(has_extension);
+        if !is_page && !is_rejected {
             continue;
         }
 
@@ -111,9 +143,9 @@ pub fn scan_png_folder(input: &Path) -> Result<PngFolder, IngestError> {
         if kind.is_symlink() {
             skipped_links += 1;
         } else if kind.is_file() {
-            if is_png {
+            if is_page {
                 pages.push((entry.file_name(), path));
-            } else {
+            } else if is_rejected {
                 skipped_formats += 1;
             }
         }
@@ -194,6 +226,10 @@ mod tests {
             "page3.jpg",
             "page4.JPEG",
             "page5.webp",
+            "page11.tiff",
+            "page12.gif",
+            "page13.bmp",
+            "page14.avif",
             "Thumbs.db",
             "notes.txt",
             "jpg",
@@ -214,10 +250,16 @@ mod tests {
         assert_eq!(
             scan_png_folder(input.path()).unwrap(),
             PngFolder {
-                pages: ["page2.png", "page10.png"]
-                    .map(|name| input.path().join(name))
-                    .to_vec(),
-                skipped_formats: 3,
+                pages: [
+                    "page2.png",
+                    "page3.jpg",
+                    "page4.JPEG",
+                    "page5.webp",
+                    "page10.png"
+                ]
+                .map(|name| input.path().join(name))
+                .to_vec(),
+                skipped_formats: 4,
                 skipped_links: 2,
             }
         );
@@ -226,7 +268,7 @@ mod tests {
     #[test]
     fn folders_with_only_skipped_images_report_how_many_there_are() {
         let formats = tempfile::tempdir().unwrap();
-        for name in ["page1.jpg", "page2.webp"] {
+        for name in ["page1.tiff", "page2.bmp"] {
             fs::write(formats.path().join(name), []).unwrap();
         }
         let links = tempfile::tempdir().unwrap();

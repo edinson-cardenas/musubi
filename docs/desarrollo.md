@@ -69,10 +69,10 @@ El ejemplo `onnx_smoke` también acepta `--runtime`, `--model` y `--provider cpu
 
 ## Proyectos desde la CLI
 
-`run` crea un proyecto desde una carpeta de PNG en orden natural o reanuda uno que ya existe. Repetir la misma orden continúa donde se quedó. La carpeta se rechaza si contiene imágenes que aún no se admiten (JPG, WEBP o enlaces a imágenes).
+`run` crea un proyecto desde una carpeta de PNG, JPG, JPEG o WEBP en orden natural o reanuda uno que ya existe. Repetir la misma orden continúa donde se quedó. La carpeta se rechaza si contiene enlaces a imágenes o formatos conocidos no admitidos (TIFF, GIF, BMP o AVIF).
 
 ```powershell
-cargo run --locked -p musubi-cli -- run --project cap01.musubi --input ruta/a/png --lang ja --target es-419 --local-only
+cargo run --locked -p musubi-cli -- run --project cap01.musubi --input ruta/a/imagenes --lang ja --target es-419 --local-only
 cargo run --locked -p musubi-cli -- run --project cap01.musubi --local-only --draft --out cap01.pdf
 cargo run --locked -p musubi-cli -- inspect cap01.musubi --page 1
 ```

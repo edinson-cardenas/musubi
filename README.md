@@ -4,7 +4,9 @@ Musubi traduce y rotula manga del japonés o del inglés al español. Ofrece una
 
 ## Estado
 
-El Sprint 1 está completo. La CLI crea un proyecto desde una carpeta de PNG, lo reanuda tras una interrupción, lo inspecciona por página, guarda informes y exporta un borrador. También instala y verifica modelos. Los proyectos se guardan en SQLite. El orquestador reanuda ejecuciones y admite ediciones con historial, deshacer y aprobación.
+El Sprint 1 está completo. La CLI crea un proyecto desde una carpeta de imágenes PNG, JPG, JPEG o WEBP, lo reanuda tras una interrupción, lo inspecciona por página, guarda informes y exporta un borrador. También instala y verifica modelos. Los proyectos se guardan en SQLite. El orquestador reanuda ejecuciones y admite ediciones con historial, deshacer y aprobación.
+
+**S2.1: Pendiente de cierre.** La implementación y las revisiones independientes no han aprobado todavía el cierre; no se considera verificada la ingesta de carpetas.
 
 La detección, el OCR, la limpieza y la traducción todavía no están implementados. El recorrido completo se prueba con etapas sintéticas.
 

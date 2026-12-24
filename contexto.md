@@ -430,7 +430,7 @@ Sin dependencias de E/S. El dominio contiene las reglas puras de edición, recon
   * El renderizado usa 300 DPI por defecto. Las dimensiones físicas provienen del área visible y la rotación del PDF (§4.2).
   * El paquete instala una versión de PDFium fijada y validada por plataforma de distribución.
 * **Carpetas:** `PNG`/`JPG`/`JPEG`/`WEBP`, ordenadas con `natord` y un desempate estable por nombre. Si la imagen no trae resolución utilizable, se aplica el DPI de ingesta y se registra como asumido.
-  * Si la carpeta contiene imágenes que no se pueden importar (enlaces o formatos que aún no se admiten), no se crea ni se cambia nada y el error indica cuántas son. Hasta S2.1 solo se admite PNG, y se reconocen como imágenes no admitidas JPG, JPEG, WEBP y los enlaces a imágenes. Los demás archivos se ignoran. Decisión del usuario del 2026-12-23.
+  * Si la carpeta contiene imágenes que no se pueden importar (enlaces o formatos que aún no se admiten), no se crea ni se cambia nada y el error indica cuántas son. S2.1 admite PNG, JPG, JPEG y WEBP; TIFF, GIF, BMP y AVIF son formatos conocidos no admitidos y los enlaces a imágenes se rechazan. Los demás archivos se ignoran.
 * **Color:**
   * Se convierte al espacio de trabajo (sRGB) respetando el perfil ICC si existe.
   * Una página en escala de grises se mantiene en escala de grises para no inflar la exportación.
@@ -714,6 +714,22 @@ El [plan de trabajo](plan-de-trabajo.md) describe los sprints 0–7, las pruebas
 ### 11.2 Decisiones abiertas y validaciones técnicas
 
 Las decisiones de producto D1–D8 están confirmadas. Una nueva decisión de producto se documenta con el siguiente ID, su motivo y la evidencia para confirmarla. Las siguientes elecciones técnicas se cierran con las pruebas del [plan de trabajo](plan-de-trabajo.md).
+
+#### Decisiones provisionales de S2.1 (2026-12-24)
+
+No hubo respuesta del usuario a la consulta del relevo. Mientras no se confirme
+lo contrario, S2.1 usa las recomendaciones registradas:
+
+1. Una imagen dañada no impide conservar las páginas válidas: se crea el
+   proyecto y la página dañada queda como unidad fallida con su número
+   reservado.
+2. Al reintentar se acepta reemplazar el archivo dañado, pero se rechazan
+   cambios, faltas o nuevas páginas entre las páginas confirmadas.
+3. Se publica la imagen normalizada como origen y se conserva la huella del
+   archivo original para la comparación al reanudar.
+4. La transparencia se compone sobre blanco, WEBP animado y JPEG CMYK se
+   rechazan con diagnóstico claro, los 16 bits se convierten a 8 bits y un ICC
+   dañado se trata como sRGB con aviso.
 
 | Elección pendiente | Evidencia para decidir |
 |--------------------|------------------------|

@@ -265,14 +265,14 @@ fn unsupported_images_are_counted_and_nothing_is_imported_or_changed() {
     // El recuento va antes que las páginas: una está dañada.
     let damaged = desk.page("3.png");
     fs::write(&damaged, "roto").unwrap();
-    fs::write(desk.page("4.jpg"), "").unwrap();
+    fs::write(desk.page("4.tiff"), "").unwrap();
     let text = expect(1, 0, &["entrada"]);
-    assert!(text.contains("1 archivo JPG, JPEG o WEBP"), "{text}");
-    fs::write(desk.page("5.WebP"), "").unwrap();
+    assert!(text.contains("1 archivo TIFF, GIF, BMP o AVIF"), "{text}");
+    fs::write(desk.page("5.gif"), "").unwrap();
     link_folder(&desk.page("6.png"), desk.directory.path());
     let text = expect(2, 1, &["entrada"]);
     assert!(
-        text.contains("2 archivos JPG, JPEG o WEBP y 1 enlace"),
+        text.contains("2 archivos TIFF, GIF, BMP o AVIF y 1 enlace"),
         "{text}"
     );
 
@@ -285,8 +285,8 @@ fn unsupported_images_are_counted_and_nothing_is_imported_or_changed() {
     expect(2, 1, &["entrada"]);
 
     // Al comparar con un proyecto que ya tiene esas páginas.
-    fs::remove_file(desk.page("4.jpg")).unwrap();
-    fs::remove_file(desk.page("5.WebP")).unwrap();
+    fs::remove_file(desk.page("4.tiff")).unwrap();
+    fs::remove_file(desk.page("5.gif")).unwrap();
     // Un enlace basta para rechazarla.
     let text = expect(0, 1, &["entrada"]);
     assert!(text.ends_with(": 1 enlace"), "{text}");
@@ -299,7 +299,7 @@ fn unsupported_images_are_counted_and_nothing_is_imported_or_changed() {
     let (project, _) = desk.import().unwrap();
     let before = project.revisions().unwrap();
     drop(project);
-    fs::write(desk.page("4.jpeg"), "").unwrap();
+    fs::write(desk.page("4.avif"), "").unwrap();
     expect(1, 0, &["cap01.musubi", "cap01.series.sqlite", "entrada"]);
     let project = open_project(&desk.request.project).unwrap();
     assert_eq!(project.revisions().unwrap(), before);
