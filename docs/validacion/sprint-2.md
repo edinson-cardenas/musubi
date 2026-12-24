@@ -28,9 +28,10 @@ CMYK y trata canales de 16 bits como 8 bits.
 
 ### Comprobaciones de esta entrega
 
-Las pruebas dirigidas de `musubi-ingest` y `musubi-pipeline` estaban aprobadas
-al preparar el registro. Las comprobaciones completas, las revisiones
-independientes y la decisión sobre cierre están pendientes.
+Las comprobaciones mecánicas registradas en `target/s2-1/comprobaciones.txt`
+terminaron con código 0: formato, ambos pases de Clippy, pruebas workspace,
+documentación, cargo-deny y cargo metadata. No se incluyen aquí como cierre,
+porque las revisiones independientes no aprobaron S2.1.
 
 ### Revisiones de cierre
 
