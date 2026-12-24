@@ -1,122 +1,125 @@
-use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
-use musubi_pipeline::PipelineError;
-use std::path::{Path, PathBuf};
-use thiserror::Error;
+//! Comandos de la CLI que trabajan con proyectos (§6.8).
+//!
+//! La lógica está en `musubi-pipeline`. Este crate traduce las opciones,
+//! muestra el resultado y decide el código de salida. El binario y las pruebas
+//! entran por [`execute`]; solo cambia la [`Session`] que aportan.
 
-pub use musubi_pipeline::DraftLabel;
+mod args;
+mod error;
+mod inspect;
+mod interrupt;
+mod labels;
+mod location;
+mod report;
+mod run;
 
-pub fn command() -> Command {
-    Command::new("musubi")
-        .version(env!("CARGO_PKG_VERSION"))
-        .about("Herramienta editorial para la traducción y rotulación de manga")
-        .subcommand(
-            Command::new("init-models")
-                .about("Instala los recursos del manifiesto y comprueba su SHA-256")
-                .arg(
-                    Arg::new("verify")
-                        .long("verify")
-                        .action(ArgAction::SetTrue)
-                        .help("Comprueba solo los archivos locales, sin escribir ni descargar"),
-                ),
-        )
-        .subcommand(
-            Command::new("run")
-                .about("Genera un PDF borrador local desde una carpeta de páginas PNG")
-                .arg(
-                    Arg::new("project")
-                        .long("project")
-                        .value_parser(value_parser!(PathBuf))
-                        .required(true)
-                        .help("Directorio del proyecto"),
-                )
-                .arg(
-                    Arg::new("input")
-                        .long("input")
-                        .value_parser(value_parser!(PathBuf))
-                        .required(true)
-                        .help("Carpeta de páginas PNG"),
-                )
-                .arg(
-                    Arg::new("lang")
-                        .long("lang")
-                        .value_parser(["ja", "en"])
-                        .required(true)
-                        .help("Idioma de origen"),
-                )
-                .arg(
-                    Arg::new("target")
-                        .long("target")
-                        .value_parser(["es-419", "es-ES"])
-                        .required(true)
-                        .help("Variante editorial de destino"),
-                )
-                .arg(
-                    Arg::new("local-only")
-                        .long("local-only")
-                        .action(ArgAction::SetTrue)
-                        .required(true)
-                        .help("Procesa solo el arte local"),
-                )
-                .arg(
-                    Arg::new("draft")
-                        .long("draft")
-                        .action(ArgAction::SetTrue)
-                        .required(true)
-                        .help("Incluye una marca visible de borrador"),
-                )
-                .arg(
-                    Arg::new("out")
-                        .long("out")
-                        .value_parser(value_parser!(PathBuf))
-                        .required(true)
-                        .help("Ruta solicitada para el PDF"),
-                ),
-        )
+use std::fmt;
+use std::io::Write;
+use std::path::Path;
+
+use clap::ArgMatches;
+use musubi_pipeline::{CancellationToken, DraftLabel, Orchestrator, PageContent};
+
+pub use args::command;
+pub use error::Exit;
+pub use interrupt::watch as watch_interrupts;
+pub use location::Locations;
+
+use error::CommandError;
+use location::Location;
+
+/// Lo que un comando recibe de quien lo ejecuta.
+pub struct Session<'a> {
+    /// Configuración y ejecutores de etapa disponibles.
+    pub orchestrator: Orchestrator,
+    /// Etiquetas de cada página de un borrador, además de su marca.
+    pub labels: &'a dyn Fn(&PageContent) -> Vec<DraftLabel>,
+    pub cancel: CancellationToken,
+    pub locations: Locations,
+    pub out: &'a mut dyn Write,
+    pub err: &'a mut dyn Write,
 }
 
-#[derive(Debug, Error)]
-pub enum RunCommandError {
-    #[error("No se pudo leer la opción --{0}")]
-    Option(&'static str),
-    #[error(transparent)]
-    Pipeline(#[from] PipelineError),
+impl Session<'_> {
+    fn classify(&self, what: &'static str, path: &Path) -> Result<Location, CommandError> {
+        match self.locations.classify(path) {
+            Location::Network => Err(CommandError::NetworkLocation { what }),
+            location => Ok(location),
+        }
+    }
+
+    /// Muestra una línea informativa de `run`. Si no se puede escribir, el
+    /// trabajo sigue y su resultado no cambia.
+    fn inform(&mut self, message: fmt::Arguments<'_>) {
+        let _ = writeln!(self.out, "{message}");
+    }
+
+    /// Como [`Self::inform`], en la salida de error.
+    fn warn(&mut self, message: fmt::Arguments<'_>) {
+        let _ = writeln!(self.err, "{message}");
+    }
+
+    /// Rechaza una ruta de red y avisa de una carpeta sincronizada.
+    fn check_location(
+        &mut self,
+        what: &'static str,
+        path: &Path,
+    ) -> Result<Location, CommandError> {
+        let location = self.classify(what, path)?;
+        if location == Location::Synced {
+            self.warn_synced(what);
+        }
+        Ok(location)
+    }
+
+    fn warn_synced(&mut self, what: &str) {
+        self.warn(format_args!(
+            "Aviso: {what} está en una carpeta de OneDrive, que puede dañar la base al \
+             sincronizarla. Pausa la sincronización o usa una carpeta que no se sincronice."
+        ));
+    }
+
+    fn show_error(&mut self, error: &CommandError) {
+        match error {
+            CommandError::Pipeline(musubi_pipeline::PipelineError::Cancelled) => self.warn(
+                format_args!("Cancelado. Repite la orden para continuar donde se quedó."),
+            ),
+            _ => self.warn(format_args!("Error: {error}.")),
+        }
+        if let Some(hint) = error.hint() {
+            self.warn(format_args!("{hint}"));
+        }
+    }
 }
 
-/// Ejecuta "run" con los argumentos obtenidos de "command".
-/// Las etiquetas se suministran localmente. El binario no genera propuestas.
-pub fn run_local_draft(
-    matches: &ArgMatches,
-    labels_for_page: impl FnMut(&Path) -> Vec<DraftLabel>,
-) -> Result<Option<PathBuf>, RunCommandError> {
-    let Some(("run", options)) = matches.subcommand() else {
-        return Ok(None);
+/// Ejecuta `run` o `inspect` y muestra su error, si lo hay. Devuelve `None`
+/// con cualquier otro comando.
+pub fn execute(matches: &ArgMatches, session: &mut Session<'_>) -> Option<Exit> {
+    let result = match matches.subcommand()? {
+        ("run", options) => run::run(options, session),
+        ("inspect", options) => inspect::inspect(options, session),
+        _ => return None,
     };
-    let local_only = options
-        .try_get_one::<bool>("local-only")
-        .map_err(|_| RunCommandError::Option("local-only"))?;
-    if local_only != Some(&true) {
-        return Err(RunCommandError::Option("local-only"));
-    }
-    let draft = options
-        .try_get_one::<bool>("draft")
-        .map_err(|_| RunCommandError::Option("draft"))?;
-    if draft != Some(&true) {
-        return Err(RunCommandError::Option("draft"));
-    }
+    Some(result.unwrap_or_else(|error| {
+        session.show_error(&error);
+        error.exit()
+    }))
+}
 
-    let required_path = |name| {
-        options
-            .try_get_one::<PathBuf>(name)
-            .ok()
-            .flatten()
-            .map(PathBuf::as_path)
-            .ok_or(RunCommandError::Option(name))
-    };
-    let saved = musubi_pipeline::run_draft(
-        required_path("project")?,
-        required_path("input")?,
-        required_path("out")?,
-        labels_for_page,
-    )?;
-    Ok(Some(saved))
+/// Sustituye el aviso de pánico por uno sin su mensaje, que podría llevar
+/// texto del capítulo o rutas del usuario. Del código solo muestra el nombre
+/// del archivo y la línea: su ruta es la del equipo que compiló.
+pub fn hide_panic_messages() {
+    std::panic::set_hook(Box::new(|panic| {
+        let location = panic.location().map_or_else(String::new, |location| {
+            // `file` lleva los separadores del equipo que compiló.
+            let name = location.file().rsplit(['/', '\\']).next();
+            format!(" ({}:{})", name.unwrap_or_default(), location.line())
+        });
+        // `eprintln!` provocaría otro pánico si stderr está cerrado.
+        let _ = writeln!(
+            std::io::stderr(),
+            "Error interno de Musubi{location}. Lo que ya estaba guardado se conserva."
+        );
+    }));
 }

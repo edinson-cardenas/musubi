@@ -3082,7 +3082,7 @@ fn errors_of_a_command_do_not_show_editorial_text() {
 #[ignore = "medición manual"]
 fn measure_editing_a_large_chapter() {
     const ROUNDS: u32 = 10;
-    let mut desk = Desk::large(40);
+    let mut desk = Desk::large(40, |_| {});
     let bubble = desk.chain.bubble(P1);
     let orchestrator = desk.orchestrator();
     let seen = |desk: &Desk| desk.revisions();

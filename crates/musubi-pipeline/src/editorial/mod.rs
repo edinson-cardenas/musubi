@@ -222,6 +222,27 @@ impl Orchestrator {
         }
     }
 
+    /// Escenas guardadas de las que depende la revisión de `targets`. Las
+    /// salidas de las demás unidades ya deben estar comprobadas en los estados
+    /// de `planner`.
+    pub(crate) fn read_scenes(
+        &self,
+        project: &Project,
+        planner: &Planner<'_>,
+        targets: &[ReviewTarget],
+    ) -> Scenes {
+        let reader = self.registry().scene_reader();
+        let mut scenes = Scenes::new(reader);
+        if let Some(reader) = reader {
+            for key in scene_keys(planner, targets) {
+                if let Some(unit) = planner.stored(&key) {
+                    scenes.read_stored(reader, project, &key, unit);
+                }
+            }
+        }
+        scenes
+    }
+
     /// Lee las escenas que elige `scenes` y comprueba los recursos de las
     /// unidades de las que dependen. Los del resto del capítulo no cambian su
     /// huella.

@@ -41,6 +41,7 @@ mod assets;
 mod codec;
 mod error;
 mod fingerprint;
+mod header;
 mod ids;
 mod lock;
 mod paths;
@@ -51,7 +52,7 @@ mod series;
 mod time;
 
 pub use assets::{AssetKey, AssetStore, CheckDepth, PAGES_DIRECTORY, PublishedAsset};
-pub use error::{ConstraintKind, DatabaseKind, ErrorOrigin, StoreError};
+pub use error::{ConstraintKind, DatabaseFailure, DatabaseKind, ErrorOrigin, StoreError};
 pub use fingerprint::{FingerprintHasher, sha256, sha256_reader};
 pub use ids::SystemIdGenerator;
 pub use lock::RemoteRunGuard;

@@ -45,7 +45,9 @@ use crate::editorial::review::{
     ReviewTarget, Reviewer, SceneOutput, Scenes, reviewed_targets, scene_units, withdraw,
 };
 use crate::editorial::settle::{NetChanges, outdated_marks, settle, settle_marks};
+use crate::error::OptionsError;
 use crate::fingerprint::Planner;
+use crate::interval::{missing_inputs, unmet_requirements};
 use crate::orchestrator::RunOptions;
 use crate::progress::{Emitter, ProgressSink};
 use crate::report::{ReportBuilder, RunReport, UnitOutcome};
@@ -170,6 +172,25 @@ impl<'a> Run<'a> {
             self.stop == Some(Stop::Cancelled),
             self.stop == Some(Stop::Interrupted),
         )
+    }
+
+    /// Comprueba, sin escribir nada, que el intervalo pedido se puede ejecutar
+    /// en este proyecto: sus extremos remotos están autorizados y la primera
+    /// etapa tiene las entradas que esta ejecución no va a producir.
+    pub(crate) fn check_interval(&self) -> Result<(), PipelineError> {
+        let RunOptions { from, until, .. } = *self.options;
+        let remote = from
+            .into_iter()
+            .chain(until)
+            .find(|stage| stage.is_remote());
+        if let Some(stage) = remote
+            && self.authorization().is_none()
+        {
+            return Err(OptionsError::UnauthorizedStage { stage }.into());
+        }
+        let missing = from
+            .and_then(|from| missing_inputs(&self.view.planner(self.config), self.registry, from));
+        missing.map_or(Ok(()), |missing| Err(PipelineError::MissingInputs(missing)))
     }
 
     /// Ejecuta una etapa hasta que no quede ninguna unidad lista.
@@ -375,10 +396,9 @@ impl<'a> Run<'a> {
                 dependencies: Vec::new(),
             });
         }
-        let blocked = planner.requirements(key).iter().any(|required| {
-            (required.strict || self.registry.driver(required.key.stage).is_some())
-                && !planner.state(&required.key).is_reusable()
-        });
+        let blocked = unmet_requirements(planner, self.registry, key)
+            .next()
+            .is_some();
         let dependencies = planner
             .dependencies(key)
             .into_iter()
@@ -1087,7 +1107,7 @@ fn next_task(
     pending.remove(index)
 }
 
-fn unit_pages(key: &UnitKey, content: &ChapterContent) -> Vec<PageId> {
+pub(crate) fn unit_pages(key: &UnitKey, content: &ChapterContent) -> Vec<PageId> {
     match &key.scope {
         UnitScope::Page(page_id) => vec![*page_id],
         UnitScope::Region(region_id) => content

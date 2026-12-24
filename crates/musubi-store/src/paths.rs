@@ -8,7 +8,7 @@
 
 use std::fs;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::error::StoreError;
 
@@ -124,6 +124,23 @@ fn clear_readonly(_path: &Path, _metadata: &fs::Metadata) -> Result<(), StoreErr
     Ok(())
 }
 
+/// Lleva un archivo cerrado y completo a `target`, en el mismo volumen, sin
+/// sustituir nunca lo que ya haya: falla con [`StoreError::AlreadyExists`]
+/// aunque lo cree otro proceso en ese momento. Quien llama sincroniza el
+/// directorio.
+///
+/// En Windows y Linux es un renombrado que rechaza un destino existente, que
+/// no necesita enlaces duros y funciona en exFAT. Donde el sistema no lo
+/// ofrece se usa un enlace duro y, si tampoco lo hay, falla sin publicar.
+pub(crate) fn publish_new(staged: PathBuf, target: &Path) -> Result<(), StoreError> {
+    tempfile::TempPath::try_from_path(staged)?
+        .persist_noclobber(target)
+        .map_err(|error| match error.error.kind() {
+            ErrorKind::AlreadyExists => StoreError::AlreadyExists,
+            _ => error.error.into(),
+        })
+}
+
 /// Hace duradera la creación o el renombrado de entradas de un directorio.
 #[cfg(unix)]
 pub(crate) fn sync_directory(directory: &Path) -> Result<(), StoreError> {
@@ -175,6 +192,29 @@ mod tests {
         assert!(fs::metadata(&path).unwrap().permissions().readonly());
         remove_file(&path).unwrap();
         assert!(!path.exists());
+    }
+
+    /// El destino puede aparecer después de la comprobación previa.
+    #[test]
+    fn publishing_never_replaces_an_existing_entry() {
+        let directory = tempfile::tempdir().unwrap();
+        let [staged, file, folder] =
+            ["staged", "file", "folder"].map(|name| directory.path().join(name));
+        fs::write(&file, b"de otro proceso").unwrap();
+        fs::create_dir(&folder).unwrap();
+        for target in [&file, &folder] {
+            fs::write(&staged, b"nuevo").unwrap();
+            assert_eq!(
+                publish_new(staged.clone(), target),
+                Err(StoreError::AlreadyExists)
+            );
+        }
+        assert_eq!(fs::read(&file).unwrap(), b"de otro proceso");
+        fs::write(&staged, b"nuevo").unwrap();
+        let free = directory.path().join("free");
+        publish_new(staged.clone(), &free).unwrap();
+        assert_eq!(fs::read(&free).unwrap(), b"nuevo");
+        assert!(!staged.exists());
     }
 
     #[test]

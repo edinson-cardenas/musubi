@@ -1,0 +1,134 @@
+//! Definición de los comandos y sus opciones (§6.8).
+
+use std::path::PathBuf;
+
+use clap::builder::{PossibleValuesParser, TypedValueParser};
+use clap::{Arg, ArgAction, Command, value_parser};
+use musubi_pipeline::{stage_from_name, stage_names};
+
+pub fn command() -> Command {
+    Command::new("musubi")
+        .version(env!("CARGO_PKG_VERSION"))
+        .about("Herramienta editorial para la traducción y rotulación de manga")
+        .subcommand(
+            Command::new("init-models")
+                .about("Instala los recursos del manifiesto y comprueba su SHA-256")
+                .arg(
+                    Arg::new("verify")
+                        .long("verify")
+                        .action(ArgAction::SetTrue)
+                        .help("Comprueba solo los archivos locales, sin escribir ni descargar"),
+                ),
+        )
+        .subcommand(run())
+        .subcommand(
+            Command::new("inspect")
+                .about("Muestra el estado de un proyecto sin procesar nada")
+                .arg(
+                    Arg::new("project")
+                        .value_name("PROYECTO")
+                        .value_parser(value_parser!(PathBuf))
+                        .required(true)
+                        .help("Carpeta del proyecto"),
+                )
+                .arg(
+                    Arg::new("page")
+                        .long("page")
+                        .value_name("N")
+                        .value_parser(value_parser!(u32).range(1..))
+                        .help("Muestra solo esa página, con su cola de revisión completa"),
+                ),
+        )
+}
+
+fn run() -> Command {
+    Command::new("run")
+        .about("Crea un proyecto desde una carpeta de páginas PNG o reanuda uno que ya existe")
+        .after_help(
+            "Repetir la orden continúa donde se quedó: lo que sigue vigente no se vuelve a hacer. \
+             Ctrl+C guarda lo confirmado y termina; otro Ctrl+C termina de inmediato.",
+        )
+        .arg(
+            path("project", "CARPETA")
+                .required(true)
+                .help("Carpeta del proyecto, por ejemplo cap01.musubi"),
+        )
+        .arg(
+            path("input", "CARPETA")
+                .requires("lang")
+                .requires("target")
+                .help(
+                    "Carpeta de páginas PNG con la que se crea el proyecto; se rechaza si tiene \
+                     imágenes de otros formatos",
+                ),
+        )
+        .arg(
+            Arg::new("lang")
+                .long("lang")
+                .value_name("IDIOMA")
+                .value_parser(["ja", "en"])
+                .requires("input")
+                .help("Idioma de origen"),
+        )
+        .arg(
+            Arg::new("target")
+                .long("target")
+                .value_name("VARIANTE")
+                .value_parser(["es-419", "es-ES"])
+                .requires("input")
+                .help("Variante editorial de destino"),
+        )
+        .arg(path("series", "ARCHIVO").requires("input").help(
+            "Serie del capítulo; se crea si no existe [por defecto: \
+                 <proyecto>.series.sqlite junto al proyecto, que se reutiliza si ya existe]",
+        ))
+        .arg(stage("from").help(
+            "Primera etapa que se puede ejecutar. Los resultados anteriores que necesitan todas \
+             sus unidades deben estar vigentes",
+        ))
+        .arg(stage("until").help("Última etapa que se puede ejecutar"))
+        .arg(
+            Arg::new("local-only")
+                .long("local-only")
+                .action(ArgAction::SetTrue)
+                .help("Limita la ejecución al trabajo local"),
+        )
+        .arg(path("report", "ARCHIVO").help(
+            "Guarda un informe JSON con los contadores de la ejecución. Un contador sin \
+                     datos es null",
+        ))
+        .arg(
+            Arg::new("draft")
+                .long("draft")
+                .action(ArgAction::SetTrue)
+                .requires("out")
+                .help("Al terminar, exporta un PDF con una marca visible de borrador"),
+        )
+        .arg(
+            path("out", "ARCHIVO")
+                .requires("draft")
+                .help("Ruta solicitada para el PDF"),
+        )
+}
+
+fn path(name: &'static str, value: &'static str) -> Arg {
+    Arg::new(name)
+        .long(name)
+        .value_name(value)
+        .value_parser(value_parser!(PathBuf))
+}
+
+fn stage(name: &'static str) -> Arg {
+    Arg::new(name).long(name).value_name("ETAPA").value_parser(
+        PossibleValuesParser::new(stage_names())
+            .try_map(|name| stage_from_name(&name).ok_or("etapa desconocida")),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_command_definition_is_consistent() {
+        super::command().debug_assert();
+    }
+}

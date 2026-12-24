@@ -1,0 +1,292 @@
+//! `musubi run`: crea o reanuda un proyecto, lo procesa y, si se pide, exporta
+//! un borrador y un informe (§6.8).
+
+use std::path::{Path, PathBuf};
+
+use clap::ArgMatches;
+use musubi_pipeline::{
+    ImportOutcome, ImportRequest, ImportedProject, OptionsError, PipelineError, Project,
+    RunOptions, RunReport, SourceLanguage, StageKind, TargetLanguage, check_draft_output,
+    default_series_path, draft_output_path, export_draft, import_project, resume_project,
+    stage_name,
+};
+
+use crate::Session;
+use crate::error::{CommandError, Exit};
+use crate::labels::{OUTCOMES, count};
+use crate::location::Location;
+use crate::report::{self, Progress};
+
+struct Request {
+    project: PathBuf,
+    /// Lo que se importa. `None` si solo se reanuda.
+    import: Option<ImportRequest>,
+    options: RunOptions,
+    report: Option<PathBuf>,
+    /// Ruta del borrador.
+    draft: Option<PathBuf>,
+}
+
+pub(crate) fn run(matches: &ArgMatches, session: &mut Session<'_>) -> Result<Exit, CommandError> {
+    let request = Request::read(matches, session);
+    request.check(session)?;
+
+    let unavailable = session.orchestrator.unavailable_stages();
+    let mut progress = Progress::default();
+    let result = request.process(session, &unavailable, &mut progress);
+    let exit = match &result {
+        Ok(exit) => *exit,
+        Err(error) => error.exit(),
+    };
+    // Una opción que solo se pudo rechazar al abrir el proyecto tampoco
+    // escribe nada.
+    if let Some(path) = &request.report
+        && exit != Exit::Usage
+    {
+        let saved = report::save(path, exit, result.is_ok(), &progress, &unavailable);
+        // El primer error es el que explica lo que pasó.
+        if result.is_ok() {
+            saved?;
+        } else if let Err(error) = saved {
+            session.show_error(&error);
+        }
+    }
+    result
+}
+
+impl Request {
+    fn read(matches: &ArgMatches, session: &Session<'_>) -> Self {
+        let path = |name: &str| matches.get_one::<PathBuf>(name).cloned();
+        let tag = |name: &str| matches.get_one::<String>(name).map(String::as_str);
+        let stage = |name: &str| matches.get_one::<StageKind>(name).copied();
+        // `clap` exige la carpeta del proyecto y que `--input` lleve los dos
+        // idiomas.
+        let project = path("project").unwrap_or_default();
+        let languages = tag("lang")
+            .and_then(SourceLanguage::from_tag)
+            .zip(tag("target").and_then(TargetLanguage::from_tag));
+        let import =
+            path("input")
+                .zip(languages)
+                .map(
+                    |(input, (source_language, target_language))| ImportRequest {
+                        project: project.clone(),
+                        input,
+                        series: path("series"),
+                        source_language,
+                        target_language,
+                        from: stage("from"),
+                    },
+                );
+        let mut options = RunOptions::new().between(stage("from"), stage("until"));
+        options.local_only = matches.get_flag("local-only");
+        options.cancel = session.cancel.clone();
+        Self {
+            project,
+            import,
+            options,
+            report: path("report"),
+            draft: path("out"),
+        }
+    }
+
+    /// Comprueba todo lo que se puede saber antes de escribir nada y avisa de
+    /// las carpetas sincronizadas.
+    fn check(&self, session: &mut Session<'_>) -> Result<(), CommandError> {
+        let project = session.check_location("El proyecto", &self.project)?;
+        // Al reanudar, el proyecto no dice en qué archivo está su serie: solo
+        // se puede proteger el que le corresponde por su nombre.
+        let series = match self
+            .import
+            .as_ref()
+            .and_then(|import| import.series.clone())
+        {
+            Some(series) => series,
+            None => default_series_path(&self.project)?,
+        };
+        if self.import.is_some() {
+            // Se clasifica antes de compararla con nada.
+            let location = session.classify("La serie", &series)?;
+            // El pipeline compara las rutas como texto; aquí se resuelven.
+            if session.locations.contains(&self.project, &series) {
+                return Err(PipelineError::from(OptionsError::SeriesInsideProject).into());
+            }
+            // Sin `--series` está junto al proyecto: el aviso sería el mismo.
+            if location == Location::Synced && project != Location::Synced {
+                session.warn_synced("La serie");
+            }
+        }
+        session.orchestrator.check_options(&self.options)?;
+        self.check_destinations(&series, session)
+    }
+
+    /// Comprueba las rutas de los archivos que se van a guardar. Primero las
+    /// compara y después consulta las carpetas, que pueden estar en una red.
+    fn check_destinations(&self, series: &Path, session: &Session<'_>) -> Result<(), CommandError> {
+        // El borrador se guarda con otro nombre que el pedido.
+        let draft = self.draft.as_deref().map(draft_output_path).transpose()?;
+        if let Some(draft) = &draft {
+            self.check_destination("out", draft, series, session)?;
+        }
+        if let Some(report) = &self.report {
+            if report.file_name().is_none() {
+                return Err(CommandError::ReportPath);
+            }
+            self.check_destination("report", report, series, session)?;
+            if let Some(draft) = &draft
+                && session.locations.same_file(draft, report)
+            {
+                return Err(CommandError::SameFile);
+            }
+        }
+        if let Some(out) = &self.draft {
+            check_draft_output(out)?;
+        }
+        if let Some(report) = &self.report {
+            if report.is_dir() {
+                return Err(CommandError::ReportPath);
+            }
+            if report
+                .parent()
+                .is_some_and(|folder| !folder.as_os_str().is_empty() && !folder.is_dir())
+            {
+                return Err(CommandError::ReportFolder);
+            }
+        }
+        Ok(())
+    }
+
+    /// Un archivo que se va a guardar no puede sustituir la base ni los
+    /// recursos del proyecto, salvo en `exports`, ni la serie, ni una página de
+    /// la entrada.
+    fn check_destination(
+        &self,
+        option: &'static str,
+        path: &Path,
+        series: &Path,
+        session: &Session<'_>,
+    ) -> Result<(), CommandError> {
+        let locations = &session.locations;
+        if locations.contains(&self.project.join("exports"), path) {
+            return Ok(());
+        }
+        // SQLite guarda parte de la serie en estos archivos mientras se usa.
+        let mut series_files = ["", "-wal", "-shm", "-journal"].into_iter().map(|suffix| {
+            let mut file = series.as_os_str().to_owned();
+            file.push(suffix);
+            PathBuf::from(file)
+        });
+        if locations.contains(&self.project, path)
+            || series_files.any(|file| locations.contains(&file, path))
+        {
+            return Err(CommandError::InternalFile { option });
+        }
+        if let Some(import) = &self.import
+            && locations.contains(&import.input, path)
+        {
+            return Err(CommandError::InsideInput { option });
+        }
+        Ok(())
+    }
+
+    fn process(
+        &self,
+        session: &mut Session<'_>,
+        unavailable: &[StageKind],
+        progress: &mut Progress,
+    ) -> Result<Exit, CommandError> {
+        let mut project = self.open(session, progress)?;
+        if !unavailable.is_empty() {
+            let names: Vec<_> = unavailable.iter().copied().map(stage_name).collect();
+            session.inform(format_args!(
+                "Etapas no disponibles en esta versión: {}.",
+                names.join(", ")
+            ));
+        }
+        let report = session
+            .orchestrator
+            .run_blocking(&mut project, &self.options, None)?;
+        // Antes de mostrarlo: el informe JSON no depende de la salida.
+        let report = progress.report.insert(report);
+        show_report(session, report);
+        let (cancelled, interrupted, failed) =
+            (report.cancelled, report.interrupted, report.failed > 0);
+        if cancelled {
+            return Err(PipelineError::Cancelled.into());
+        }
+        if interrupted {
+            session.warn(format_args!(
+                "La ejecución se interrumpió antes de terminar. Repite la orden para continuar."
+            ));
+            return Ok(Exit::Failure);
+        }
+        if let Some(out) = &self.draft {
+            let saved = export_draft(&project, out, &session.cancel, session.labels)?;
+            progress.draft = true;
+            session.inform(format_args!("Borrador exportado a {}", saved.display()));
+        }
+        if failed {
+            session.warn(format_args!(
+                "Algunas unidades fallaron; el resto quedó guardado. Repite la orden para \
+                 reintentarlas y usa inspect para ver a qué páginas afectan."
+            ));
+            return Ok(Exit::Failure);
+        }
+        Ok(Exit::Success)
+    }
+
+    fn open(
+        &self,
+        session: &mut Session<'_>,
+        progress: &mut Progress,
+    ) -> Result<Project, CommandError> {
+        let ImportedProject {
+            project,
+            outcome,
+            reused_default_series,
+        } = match &self.import {
+            Some(import) => import_project(import, &session.cancel)?,
+            None => ImportedProject {
+                project: resume_project(&self.project)?,
+                outcome: ImportOutcome::Resumed,
+                reused_default_series: false,
+            },
+        };
+        if reused_default_series {
+            session.warn(format_args!(
+                "Aviso: se reutiliza la serie que ya existía junto al proyecto con su mismo \
+                 nombre. Para usar otra, indícala con --series al crear el proyecto."
+            ));
+        }
+        let pages = project.load()?.0.pages.len();
+        progress.pages = Some(pages);
+        session.inform(format_args!(
+            "{} {}.",
+            match outcome {
+                ImportOutcome::Created => "Proyecto creado con",
+                ImportOutcome::Completed => "Importación completada con",
+                ImportOutcome::Resumed => "Proyecto reanudado con",
+            },
+            count(pages, "página", "páginas")
+        ));
+        Ok(project)
+    }
+}
+
+/// Una línea por etapa con sus contadores distintos de cero.
+fn show_report(session: &mut Session<'_>, report: &RunReport) {
+    for (stage, units) in report::by_stage(report) {
+        let counters: Vec<String> = OUTCOMES
+            .iter()
+            .filter_map(|(outcome, _, (one, many))| {
+                let amount = units.iter().filter(|unit| unit.outcome == *outcome).count();
+                (amount > 0).then(|| count(amount, one, many))
+            })
+            .collect();
+        session.inform(format_args!(
+            "{}: {}",
+            stage_name(stage),
+            counters.join(", ")
+        ));
+    }
+}

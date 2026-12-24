@@ -2,23 +2,52 @@ mod models;
 
 use anyhow::{Context, Result};
 use clap::{ArgMatches, Command};
-use musubi_cli::{command, run_local_draft};
+use musubi_cli::{Exit, Locations, Session, command, execute, hide_panic_messages};
+use musubi_pipeline::{CancellationToken, Orchestrator, PipelineConfig};
 use std::io::{self, Read, Write};
 use std::path::Path;
+use std::process::ExitCode;
 use tracing_subscriber::EnvFilter;
 
-fn main() -> Result<()> {
+fn main() -> Result<ExitCode> {
+    hide_panic_messages();
     let mut cli = command();
     let matches = cli.get_matches_mut();
     init_tracing()?;
     tracing::debug!("CLI iniciada");
 
+    if let Some(exit) = run_project_command(&matches) {
+        return Ok(exit.code().into());
+    }
     dispatch(
         &mut cli,
         &matches,
         Path::new("models"),
         &mut io::stdout().lock(),
         models::https_source,
+    )?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_project_command(matches: &ArgMatches) -> Option<Exit> {
+    let cancel = CancellationToken::new();
+    if matches.subcommand_name() == Some("run")
+        && let Err(error) = musubi_cli::watch_interrupts(cancel.clone())
+    {
+        // Ctrl+C terminará el proceso, y eso tampoco pierde lo confirmado.
+        tracing::warn!(kind = ?error.kind(), "no se pudo preparar la cancelación con Ctrl+C");
+    }
+    execute(
+        matches,
+        &mut Session {
+            // Las etapas de visión se registran a partir de S3.
+            orchestrator: Orchestrator::new(PipelineConfig::default()),
+            labels: &|_| Vec::new(),
+            cancel,
+            locations: Locations::system(),
+            out: &mut io::stdout().lock(),
+            err: &mut io::stderr(),
+        },
     )
 }
 
@@ -31,10 +60,6 @@ fn dispatch<R: Read, S: FnMut(&str) -> Result<R>>(
 ) -> Result<()> {
     if let Some(("init-models", options)) = matches.subcommand() {
         return models::run(models, options.get_flag("verify"), output, create_source);
-    }
-    if let Some(path) = run_local_draft(matches, |_| Vec::new())? {
-        writeln!(output, "Borrador exportado a {}", path.display())?;
-        return Ok(());
     }
 
     cli.write_help(output)

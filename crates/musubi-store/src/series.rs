@@ -7,7 +7,8 @@
 //! una transacción.
 
 use std::fmt;
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use musubi_domain::stages::translation::{GlossaryEntry, KnownCharacter};
 use musubi_domain::{
@@ -19,9 +20,13 @@ use serde_json::{Value, json};
 use crate::codec::{self, DecodeError, Decoded};
 use crate::error::{DatabaseKind, StoreError};
 use crate::fingerprint::sha256;
+use crate::paths;
 use crate::revision::{CommandKind, Committed, SeriesVersion};
 use crate::schema::{self, OpenMode};
 use crate::time::now_ms;
+
+/// Prefijo del directorio hermano en el que se prepara una serie nueva.
+const STAGING_PREFIX: &str = ".musubi-series-";
 
 /// Datos aplicados de una versión de la serie: lo que necesita un capítulo
 /// para reproducir sus entradas sin leer `series.sqlite`.
@@ -190,21 +195,37 @@ impl fmt::Debug for SeriesStore {
 }
 
 impl SeriesStore {
-    /// Crea `series.sqlite` con la versión 1 de la serie.
+    /// Crea `series.sqlite` con la versión 1 de la serie. La carpeta de `path`
+    /// debe existir.
+    ///
+    /// La base se prepara en un directorio hermano temporal
+    /// (`.musubi-series-*`) y se publica cuando está completa: una creación
+    /// interrumpida deja como mucho ese directorio, que se puede borrar.
+    ///
+    /// Nunca sustituye un archivo. Si `path` ya existe, o lo crea otro proceso
+    /// entretanto, devuelve [`StoreError::AlreadyExists`]. También si solo
+    /// queda un `-wal`, `-shm` o `-journal` de otra base con ese nombre: SQLite
+    /// lo aplicaría a la nueva.
     pub fn create(path: impl AsRef<Path>, series: &Series) -> Result<Self, StoreError> {
-        let mut connection = schema::open(path.as_ref(), DatabaseKind::Series, OpenMode::Create)?;
-        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        transaction.execute(
-            "INSERT INTO series(singleton, id, data, version) VALUES (1, ?1, ?2, 1)",
-            params![
-                series.id.to_string(),
-                series_data(&series.name, &series.style)
-            ],
-        )?;
-        let command = CommandKind::new("series.create")?;
-        record_version(&transaction, SeriesVersion::FIRST, None, &command)?;
-        transaction.commit()?;
-        Ok(Self { connection })
+        let path = path.as_ref();
+        if fs::symlink_metadata(path).is_ok() || schema::check_companions(path)? {
+            return Err(StoreError::AlreadyExists);
+        }
+        let parent = match path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent,
+            _ => Path::new("."),
+        };
+        let staging = tempfile::Builder::new()
+            .prefix(STAGING_PREFIX)
+            .tempdir_in(parent)?;
+        let staged = prepare(staging.path(), series)?;
+        paths::publish_new(staged, path)?;
+        // La serie ya está completa en su destino: como en
+        // [`crate::Project::create`], un fallo al sincronizar la carpeta o al
+        // retirar el directorio vacío no se puede deshacer y se ignora.
+        let _ = paths::sync_directory(parent);
+        drop(staging);
+        Self::open(path)
     }
 
     /// Abre una serie y comprueba que sus tablas vivas coinciden con la
@@ -381,6 +402,34 @@ impl SeriesWriter<'_> {
     }
 }
 
+/// Crea en `directory` una base con la versión 1 de la serie y la cierra con
+/// todo su contenido en el archivo principal, que es lo único que se publica.
+fn prepare(directory: &Path, series: &Series) -> Result<PathBuf, StoreError> {
+    let path = directory.join("series.sqlite");
+    let mut connection = schema::open(&path, DatabaseKind::Series, OpenMode::Create)?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    transaction.execute(
+        "INSERT INTO series(singleton, id, data, version) VALUES (1, ?1, ?2, 1)",
+        params![
+            series.id.to_string(),
+            series_data(&series.name, &series.style)
+        ],
+    )?;
+    let command = CommandKind::new("series.create")?;
+    record_version(&transaction, SeriesVersion::FIRST, None, &command)?;
+    transaction.commit()?;
+    // Al cerrar, SQLite no avisa si no pudo volcar el WAL.
+    let busy: bool =
+        connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
+    if busy {
+        return Err(StoreError::Database {
+            code: rusqlite::ffi::SQLITE_BUSY,
+        });
+    }
+    connection.close().map_err(|(_, error)| error)?;
+    Ok(path)
+}
+
 pub(crate) fn position_sql(position: usize) -> Result<i64, StoreError> {
     i64::try_from(position).map_err(|_| StoreError::CounterOverflow)
 }
@@ -520,4 +569,28 @@ fn record_version(
         ],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use musubi_domain::{RawUlid, SeriesId};
+
+    #[test]
+    fn a_prepared_series_is_complete_in_a_single_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let series = Series {
+            id: SeriesId::from_raw(RawUlid::from_parts(1, 1)),
+            name: "Serie".to_owned(),
+            style: StyleGuide::default(),
+        };
+        let path = prepare(directory.path(), &series).unwrap();
+        let files: Vec<_> = fs::read_dir(directory.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(files, std::slice::from_ref(&path));
+        let store = SeriesStore::open(&path).unwrap();
+        assert_eq!(store.current().unwrap().series(), &series);
+    }
 }

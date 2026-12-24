@@ -7,7 +7,7 @@
 | S1.3 | Verificada en Windows | Reconciliación con fusiones, divisiones, conflictos y orden persistido, revisión por página y capítulo. 282 pruebas (1 ignorada) |
 | S1.4 | Verificada en Windows | Orquestación con caché por huella, reanudación, cancelación y contrato de escritura del pipeline. Corregida el 2026-12-22: 433 pruebas (4 ignoradas) |
 | S1.5 | Verificada en Windows | Comandos editoriales, deshacer y rehacer persistidos y aprobación ligada a la revisión, con escenas controladas. 568 pruebas (5 ignoradas) |
-| S1.6 | Pendiente | Creación, reanudación e inspección en CLI |
+| S1.6 | Pendiente de cierre | Creación, reanudación e inspección en CLI; implementación comprobada, faltan aprobar las revisiones y cerrar el registro |
 
 ## S1.1 Dominio y contratos de etapa
 
@@ -377,4 +377,43 @@ La salida está en `target/s1-5/comprobaciones-r4.txt`, y la de los errores a pr
 - Un texto automático ya aceptado como obsoleto que recibe otro cambio de contexto con la escena también obsoleta aparece como `AwaitingScene`, y no como `Pending`, hasta la siguiente ejecución. No permite exportar.
 - Linux y macOS: siguen sin ejecutarse las pruebas propias de Unix.
 
-La siguiente tarea planificada es [S1.6, creación, reanudación e inspección en CLI](../../plan-de-trabajo.md#s16-creación-reanudación-e-inspección-en-cli).
+## S1.6 Creación, reanudación e inspección en CLI
+
+Estado al 2026-12-23: implementación pendiente de cierre. El recorrido crea o reabre proyectos, aplica intervalos de etapas, guarda informes, inspecciona el proyecto por página y conecta el borrador sintético al proyecto reanudable.
+
+**Decisiones.**
+- Sin `--series`, se reutiliza `<nombre-del-proyecto>.series.sqlite` junto al proyecto y se avisa al crear o completar la importación; no se avisa al reanudar ni cuando la serie acaba de crearse.
+- Una carpeta con imágenes no admitidas no crea ni cambia el proyecto y cuenta JPG/JPEG/WEBP y enlaces por separado.
+- Las rutas de red se rechazan antes de resolverlas; OneDrive solo produce aviso.
+
+**Diseño.**
+- La CLI valida opciones y destinos antes de escribir y protege bases, series, recursos internos y entradas de sustitución.
+- El pipeline comparte creación/importación y reapertura con Desktop, confirma páginas en una transacción y conserva resultados vigentes al reanudar.
+- `inspect` muestra el resumen por capítulo/página y diagnósticos separados para proyecto, base, esquema, páginas y recursos.
+- Los informes JSON son operativos, sin rutas privadas ni contenido editorial, usan temporal reconocible y publicación atómica.
+
+**Comprobaciones.** En Windows x64 con Rust 1.100.0, la ejecución registrada en `target/s1-6/comprobaciones-r2.txt` terminó con código 0 en:
+- `cargo fmt --all -- --check`
+- `cargo clippy --locked --workspace --all-targets -- -D warnings`
+- `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`
+- `cargo test --locked --workspace`
+- `cargo doc --locked --workspace --no-deps` con `RUSTDOCFLAGS=-D warnings`
+- `target/musubi-tools/bin/cargo-deny.exe --locked check`
+- `cargo metadata --locked --format-version 1 --no-deps`
+
+Las pruebas dirigidas de `musubi-cli --tests` y `musubi-pipeline --tests` pasaron antes de la batería final. La prueba exacta de interrupción debe conservarse en el cierre:
+
+```powershell
+cargo test --locked -p musubi-cli --test run -- --exact a_killed_process_is_resumed_with_the_same_command
+```
+
+**Revisiones.** La revisión final todavía no aprueba el cierre:
+- `spec-conformance` señaló documentación inconsistente y requiere una única fuente de estado y el registro completo.
+- `rust-quality` no señaló un bloqueante técnico confirmado en la lectura estática, pero remitió dudas estructurales y exigió conservar evidencia de ejecución.
+- `test-qa` señaló como crítico comprobar específicamente el orden de clasificación de rutas de red y quedó pendiente ampliar o acreditar pruebas/mutaciones.
+- `security-privacy` no confirmó hallazgos bloqueantes en los controles revisados.
+
+Estas conclusiones no se presentan como aprobaciones independientes hasta que se repita la revisión sobre el estado corregido y se conserven sus resultados.
+
+**Pendientes de alcance.**
+- E-6 (S6.5), la opción de relanzamiento remoto en la CLI (S5.1 y S5.4), Ctrl+C con etapas reales (S3), confirmar por página e `ingest` en `--from`/`--until` (S2.1), y exFAT, Linux y macOS sin probar.

@@ -221,9 +221,10 @@ impl Desk {
     }
 
     /// Capítulo grande para medir: `count` páginas con diez regiones.
-    pub fn large(count: u32) -> Self {
+    pub fn large(count: u32, configure: impl FnOnce(&mut PipelineConfig)) -> Self {
         let mut config = remote_config(ConcurrencyLimits::new(2, 2).unwrap());
         config.set_stage_setting(StageKind::Detect, "globos", "8");
+        configure(&mut config);
         let mut desk = Self {
             chain: ChainProject::with_pages(count, config),
         };

@@ -2390,8 +2390,17 @@ fn rendered_error_chain(error: &PipelineError) -> String {
 fn pipeline_error_formatting_and_source_do_not_expose_paths() {
     let secret = "ruta-privada-musubi";
     let missing = PathBuf::from(format!("/{secret}/inexistente"));
-    let ingest = musubi_ingest::read_png_folder(&missing).unwrap_err();
-    let ingest_error = PipelineError::from(ingest);
+    let request = ImportRequest {
+        project: missing.join("proyecto.musubi"),
+        input: missing,
+        series: None,
+        source_language: SourceLanguage::Japanese,
+        target_language: TargetLanguage::LatinAmericanSpanish,
+        from: None,
+    };
+    let ingest_error = import_project(&request, &CancellationToken::new()).unwrap_err();
+    assert!(matches!(ingest_error, PipelineError::Ingest(_)));
+    assert!(!format!("{request:?}").contains(secret));
     assert!(!rendered_error_chain(&ingest_error).contains(secret));
 
     let draft_error = PipelineError::from(musubi_typeset::DraftError::InvalidOutput(
@@ -2414,7 +2423,7 @@ fn pipeline_error_formatting_and_source_do_not_expose_paths() {
     let variants = [
         PipelineError::Config(ConfigError::ZeroLimit { field: "cpu_tasks" }),
         PipelineError::BackgroundTask,
-        PipelineError::InvalidOptions("opción inválida"),
+        PipelineError::InvalidOptions(OptionsError::ExportStage),
         PipelineError::UnstableSnapshot,
     ];
     for error in variants {

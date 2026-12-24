@@ -4,7 +4,7 @@ El workspace compila el binario `musubi` desde `crates/musubi-cli`. Rust 1.100.0
 
 | Ruta | Uso |
 |------|-----|
-| `crates/musubi-cli` | Entrada de la CLI. Disponible con `--help`, `--version`, `init-models` y `run` para el recorrido de borrador local |
+| `crates/musubi-cli` | Entrada de la CLI. Comandos `init-models`, `run` e `inspect` |
 | `crates/musubi-domain` y `crates/musubi-pipeline` | Dominio puro y orquestación compartida |
 | `crates/musubi-store`, `musubi-ingest`, `musubi-vision`, `musubi-agents` y `musubi-typeset` | Persistencia y adaptadores de procesamiento |
 | `apps/musubi-desktop` | Editor de escritorio |
@@ -67,16 +67,32 @@ El script prepara el modelo verificado por `init-models`, descarga el paquete CP
 
 El ejemplo `onnx_smoke` también acepta `--runtime`, `--model` y `--provider cpu|directml|cuda`. La ruta de runtime debe señalar una biblioteca de confianza y los proveedores acelerados requieren su feature de Cargo y los binarios correspondientes. Una vez cargado el runtime, si el proveedor solicitado falla, el informe indica la causa y la ejecución de respaldo en CPU. La evidencia y las limitaciones de cada variante están en [la validación del Sprint 0](validacion/sprint-0.md#s04-inferencia-cpu-y-variantes-windows).
 
-## Borrador PDF local
+## Proyectos desde la CLI
 
-El recorrido inicial usa una carpeta de PNG en orden natural y genera un PDF con `BORRADOR` en el nombre, los metadatos y cada página. `--project` prepara el directorio del proyecto. El binario exporta el arte local y la marca. La prueba de integración inyecta las detecciones y traducciones sintéticas.
+`run` crea un proyecto desde una carpeta de PNG en orden natural o reanuda uno que ya existe. Repetir la misma orden continúa donde se quedó. La carpeta se rechaza si contiene imágenes que aún no se admiten (JPG, WEBP o enlaces a imágenes).
 
 ```powershell
-cargo run --locked -p musubi-cli -- run --project cap01.musubi --input ruta/a/png --lang ja --target es-419 --local-only --draft --out cap01.pdf
-cargo test --locked -p musubi-cli --test s0_draft
+cargo run --locked -p musubi-cli -- run --project cap01.musubi --input ruta/a/png --lang ja --target es-419 --local-only
+cargo run --locked -p musubi-cli -- run --project cap01.musubi --local-only --draft --out cap01.pdf
+cargo run --locked -p musubi-cli -- inspect cap01.musubi --page 1
 ```
 
-Para conservar el resultado sintético de la prueba, define `MUSUBI_S0_DRAFT_ARTIFACT_DIR` con una ruta de salida. La CI publica el PDF y su informe JSON como artefacto `s0-draft`.
+- `--series <archivo>` indica la serie del capítulo, que pueden compartir varios. Sin esa opción se usa `cap01.series.sqlite`, junto al proyecto.
+- `--from` y `--until` limitan las etapas que se pueden ejecutar. No repiten lo que está vigente.
+- `--report <archivo>` guarda un informe JSON con estados y contadores, sin rutas ni contenido del capítulo.
+- Ctrl+C guarda lo confirmado y termina con el código 130. Un error de uso termina con 2 y un fallo de la ejecución, con 1.
+- El proyecto debe estar en un disco local. Una ruta de red se rechaza y una carpeta de OneDrive produce un aviso.
+
+El binario aún no incluye ejecutores de detección, OCR ni las demás etapas, que llegan a partir del Sprint 3. Hasta entonces importa las páginas y exporta el arte original. El PDF lleva `BORRADOR` en el nombre, los metadatos y cada página.
+
+Las pruebas de integración usan etapas sintéticas. La primera orden comprueba el borrador y la segunda termina un proceso a mitad del OCR y lo reanuda con la misma orden.
+
+```powershell
+cargo test --locked -p musubi-cli --test s0_draft
+cargo test --locked -p musubi-cli --test run -- --exact a_killed_process_is_resumed_with_the_same_command
+```
+
+Para conservar el resultado sintético de la primera, define `MUSUBI_S0_DRAFT_ARTIFACT_DIR` con una ruta de salida. La CI publica el PDF y su informe JSON como artefacto `s0-draft`.
 
 ## Comprobaciones locales
 

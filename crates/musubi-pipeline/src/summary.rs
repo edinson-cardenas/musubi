@@ -1,0 +1,432 @@
+//! Resumen de un proyecto para `inspect` y Desktop (§5 «Cola de revisión»,
+//! §6.8). Solo lee, y no contiene texto editorial ni rutas.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use musubi_domain::{
+    ChapterContent, CulturalNote, ElementRef, Issue, NoteDisposition, PageContent, PageId,
+    SourceLanguage, StageKind, TargetLanguage, TextRegion, UnitScope,
+};
+use musubi_store::{AssetKey, AssetProblemKind, AssetReport, CheckDepth, PageConflicts, Project};
+
+use crate::editorial::review::{Reviewer, has_publishable_regions, is_publishable};
+use crate::editorial::{EffectiveReview, ReviewState, ReviewTarget};
+use crate::error::PipelineError;
+use crate::fingerprint::{Planner, STAGE_ORDER};
+use crate::orchestrator::Orchestrator;
+use crate::run::unit_pages;
+use crate::unit::{PlanState, UnitPlan, UnitStates};
+use crate::view::{self, ChapterSnapshot};
+
+/// Contadores de una página o del capítulo entero.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Overview {
+    /// Regiones y viñetas activas.
+    pub regions: usize,
+    pub panels: usize,
+    /// Notas activas. Cada una cuenta en la página de su anclaje.
+    pub notes: usize,
+    /// Unidades de cada etapa por su estado frente a las entradas actuales,
+    /// que puede no ser el guardado. Las que abarcan todo el capítulo solo
+    /// cuentan en él.
+    pub stages: BTreeMap<StageKind, BTreeMap<PlanState, usize>>,
+    /// Incidencias de regiones y notas.
+    pub issues: BTreeMap<Issue, usize>,
+    /// Conflictos de reconciliación por resolver.
+    pub conflicts: usize,
+    /// Elementos que se revisan, por estado.
+    pub review: BTreeMap<EffectiveReview, usize>,
+    pub assets: Vec<AssetIssue>,
+}
+
+/// Recurso que falta o está dañado.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AssetIssue {
+    /// Número de su página. `None` si ya no está en el capítulo.
+    pub page: Option<u32>,
+    pub kind: AssetProblemKind,
+    /// Lo usa el estado vigente. Si no, solo hace falta para el historial.
+    pub in_use: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageSummary {
+    pub number: u32,
+    pub overview: Overview,
+}
+
+/// Lo que espera al editor en la cola.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum QueueTarget {
+    /// Elemento que se revisa y se aprueba.
+    Review(ReviewTarget),
+    /// Viñeta o región descartada con un conflicto de reconciliación. No se
+    /// aprueba: el conflicto se resuelve con su comando. Si afecta a varias,
+    /// es la primera en orden de lectura.
+    Conflict(ElementRef),
+}
+
+/// Elemento sin aprobar, o aprobado con algo que todavía impide publicar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueueItem {
+    pub target: QueueTarget,
+    pub page: u32,
+    /// Posición de lectura, desde 1, de la región, de la que lleva la nota o
+    /// de la viñeta. `None` si se revisa la página.
+    pub position: Option<u32>,
+    /// `None` si no se aprueba ([`QueueTarget::Conflict`]).
+    pub status: Option<EffectiveReview>,
+    pub issues: Vec<Issue>,
+    /// Es un conflicto o alguna de sus incidencias impide publicar (§6.6).
+    pub blocks_publication: bool,
+}
+
+/// Estado de un proyecto en una lectura.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectSummary {
+    pub source_language: SourceLanguage,
+    pub target_language: TargetLanguage,
+    pub chapter: Overview,
+    /// En orden de página.
+    pub pages: Vec<PageSummary>,
+    /// Lo que falta para publicar: regiones, notas incluidas y páginas sin
+    /// rotulación por aprobar, las aprobadas con una incidencia que lo sigue
+    /// impidiendo y los conflictos de viñeta. Primero lo que tiene incidencias
+    /// que impiden publicar y, dentro de cada grupo, en orden de lectura.
+    pub queue: Vec<QueueItem>,
+}
+
+impl ProjectSummary {
+    pub fn page(&self, number: u32) -> Result<&PageSummary, PipelineError> {
+        self.pages
+            .iter()
+            .find(|page| page.number == number)
+            .ok_or(PipelineError::UnknownPage {
+                page: number,
+                pages: self.pages.len(),
+            })
+    }
+}
+
+impl Orchestrator {
+    /// Resume un proyecto abierto sin ejecutar ninguna etapa ni guardar nada.
+    ///
+    /// * Con [`CheckDepth::Full`] recalcula la huella de todos los recursos.
+    /// * [`CheckDepth::Quick`] solo mira que existan y su tamaño: un recurso
+    ///   dañado que lo conserva cuenta como válido, y su unidad, como vigente.
+    ///   Las escenas se comprueban siempre, porque hay que leerlas.
+    ///
+    /// Bloquea mientras lee SQLite y los archivos. Desde código asíncrono
+    /// debe llamarse en `spawn_blocking`.
+    pub fn summary(
+        &self,
+        project: &Project,
+        depth: CheckDepth,
+    ) -> Result<ProjectSummary, PipelineError> {
+        let (snapshot, stored) = view::read(project)?;
+        let content = &snapshot.content;
+        let _span =
+            tracing::debug_span!("pipeline.summary", chapter = %content.chapter.id).entered();
+        // Después de leer los estados: así incluye todas sus salidas. Es la
+        // única comprobación de los recursos; el plan y las revisiones usan su
+        // resultado.
+        let assets = project.check_assets(depth)?;
+        let damaged: BTreeSet<AssetKey> = assets
+            .problems
+            .iter()
+            .map(|problem| problem.asset)
+            .collect();
+        let states = UnitStates::new(stored, |output| !damaged.contains(&AssetKey::from(*output)));
+        let planner = Planner::new(content, &snapshot.series, self.config(), &states);
+        let plan: Vec<UnitPlan> = STAGE_ORDER
+            .into_iter()
+            .flat_map(|stage| planner.units(stage))
+            .filter_map(|key| planner.plan(&key))
+            .collect();
+        let targets = review_targets(content);
+        let scenes = self.read_scenes(project, &planner, &targets);
+        let reviewer = Reviewer::new(&planner, &scenes);
+        let reviews: Vec<ReviewState> = targets
+            .into_iter()
+            .map(|target| reviewer.state(target))
+            .collect();
+        Ok(summarize(&snapshot, &plan, &reviews, &assets))
+    }
+}
+
+/// Lo que hay que aprobar para publicar el capítulo.
+fn review_targets(content: &ChapterContent) -> Vec<ReviewTarget> {
+    let pages = content.pages.iter().flat_map(|page| {
+        let regions = page
+            .regions
+            .iter()
+            .filter(|region| is_publishable(region))
+            .map(|region| ReviewTarget::Region(region.id()));
+        let empty = (!has_publishable_regions(page)).then(|| ReviewTarget::Page(page.page.id()));
+        regions.chain(empty)
+    });
+    let notes = content
+        .notes
+        .iter()
+        .filter(|note| *note.disposition().value() == NoteDisposition::Included)
+        .map(|note| ReviewTarget::Note(note.id()));
+    pages.chain(notes).collect()
+}
+
+/// Página y región en las que se lee un elemento.
+struct Site<'a> {
+    page: &'a PageContent,
+    region: Option<&'a TextRegion>,
+    note: Option<&'a CulturalNote>,
+}
+
+fn site<'a>(content: &'a ChapterContent, target: ReviewTarget) -> Option<Site<'a>> {
+    let region_site = |id| {
+        content.pages.iter().find_map(|page| {
+            let region = page.regions.iter().find(|region| region.id() == id)?;
+            Some(Site {
+                page,
+                region: Some(region),
+                note: None,
+            })
+        })
+    };
+    match target {
+        ReviewTarget::Region(id) => region_site(id),
+        ReviewTarget::Note(id) => {
+            let note = content.notes.iter().find(|note| note.id() == id)?;
+            Some(Site {
+                note: Some(note),
+                ..region_site(note.anchor().value().region_id())?
+            })
+        }
+        ReviewTarget::Page(id) => {
+            let page = content.pages.iter().find(|page| page.page.id() == id)?;
+            Some(Site {
+                page,
+                region: None,
+                note: None,
+            })
+        }
+    }
+}
+
+fn note_issues(note: &CulturalNote) -> impl Iterator<Item = Issue> {
+    let overflow = note.overflow().then_some(Issue::Overflow);
+    let collision = note.collision().then_some(Issue::LayoutCollision);
+    overflow.into_iter().chain(collision)
+}
+
+/// Contadores del capítulo y de cada página, que se rellenan a la vez.
+struct Counters {
+    chapter: Overview,
+    pages: BTreeMap<PageId, (u32, Overview)>,
+}
+
+impl Counters {
+    /// Cuenta algo en el capítulo y en las páginas indicadas.
+    fn add(&mut self, pages: &[PageId], count: impl Fn(&mut Overview)) {
+        count(&mut self.chapter);
+        for page in pages {
+            if let Some((_, overview)) = self.pages.get_mut(page) {
+                count(overview);
+            }
+        }
+    }
+}
+
+fn summarize(
+    snapshot: &ChapterSnapshot,
+    plan: &[UnitPlan],
+    reviews: &[ReviewState],
+    assets: &AssetReport,
+) -> ProjectSummary {
+    let content = &snapshot.content;
+    let mut counters = Counters {
+        chapter: Overview::default(),
+        pages: content
+            .pages
+            .iter()
+            .map(|page| {
+                let number = page.page.number().get();
+                (page.page.id(), (number, Overview::default()))
+            })
+            .collect(),
+    };
+    for page in &content.pages {
+        let conflicts = snapshot
+            .conflicts
+            .get(&page.page.id())
+            .map_or(0, count_conflicts);
+        counters.add(&[page.page.id()], |overview| {
+            overview.regions += page.regions.len();
+            overview.panels += page.panels.len();
+            overview.conflicts += conflicts;
+            for issue in page.regions.iter().flat_map(TextRegion::issues) {
+                *overview.issues.entry(*issue).or_default() += 1;
+            }
+        });
+    }
+    for note in &content.notes {
+        let page: Vec<PageId> = site(content, ReviewTarget::Note(note.id()))
+            .map(|site| site.page.page.id())
+            .into_iter()
+            .collect();
+        counters.add(&page, |overview| {
+            overview.notes += 1;
+            for issue in note_issues(note) {
+                *overview.issues.entry(issue).or_default() += 1;
+            }
+        });
+    }
+    for entry in plan {
+        let key = &entry.unit.key;
+        let pages = match key.scope {
+            UnitScope::Chapter(_) => Vec::new(),
+            _ => unit_pages(key, content),
+        };
+        counters.add(&pages, |overview| {
+            let states = overview.stages.entry(key.stage).or_default();
+            *states.entry(entry.state).or_default() += 1;
+        });
+    }
+    let mut queue = Vec::new();
+    for review in reviews {
+        let Some(site) = site(content, review.target) else {
+            continue;
+        };
+        counters.add(&[site.page.page.id()], |overview| {
+            *overview.review.entry(review.status).or_default() += 1;
+        });
+        let item = queue_item(review, &site);
+        if review.status != EffectiveReview::Approved || item.blocks_publication {
+            queue.push(item);
+        }
+    }
+    for page in &content.pages {
+        if let Some(conflicts) = snapshot.conflicts.get(&page.page.id()) {
+            queue.extend(conflict_items(page, conflicts));
+        }
+    }
+    queue.sort_by_key(|item| {
+        (
+            !item.blocks_publication,
+            item.page,
+            item.position,
+            item.target,
+        )
+    });
+    for problem in &assets.problems {
+        let page = problem.asset.page_id;
+        let issue = AssetIssue {
+            page: counters.pages.get(&page).map(|(number, _)| *number),
+            kind: problem.kind,
+            in_use: problem.in_use,
+        };
+        counters.add(&[page], |overview| overview.assets.push(issue));
+    }
+    counters.chapter.assets.sort_by_key(|issue| issue.page);
+    let mut pages: Vec<PageSummary> = counters
+        .pages
+        .into_values()
+        .map(|(number, overview)| PageSummary { number, overview })
+        .collect();
+    pages.sort_by_key(|page| page.number);
+    let chapter = &content.chapter;
+    ProjectSummary {
+        source_language: chapter.source_language,
+        target_language: snapshot
+            .series
+            .series()
+            .style
+            .for_chapter(&chapter.style)
+            .target,
+        chapter: counters.chapter,
+        pages,
+        queue,
+    }
+}
+
+fn count_conflicts(conflicts: &PageConflicts) -> usize {
+    conflicts.regions.len() + conflicts.panels.len()
+}
+
+/// La incidencia impide publicar (§4.4, §6.6). `approved` indica que el
+/// elemento está aprobado para su revisión vigente.
+fn blocks_publication(issue: Issue, approved: bool, region: Option<&TextRegion>) -> bool {
+    match issue {
+        // Orientativas: se evalúan al revisar.
+        Issue::Flag(_) => false,
+        // Aprobar acepta la traducción obsoleta y confirma una lectura o un
+        // tipo dudosos.
+        Issue::StaleTranslation | Issue::LowOcrConfidence | Issue::LowKindConfidence => !approved,
+        // Sin texto no hay nada que se pueda aceptar.
+        Issue::TranslationFailed => {
+            !approved || region.is_none_or(|region| region.translation().value().is_none())
+        }
+        Issue::MissingBubbleMask
+        | Issue::MissingTextMask
+        | Issue::ProtectedArtOverlap
+        | Issue::NoSfxAnchor
+        | Issue::Overflow
+        | Issue::MissingGlyph
+        | Issue::LayoutCollision
+        | Issue::StaleHumanField
+        | Issue::RegionConflict
+        | Issue::NoteConflict => true,
+    }
+}
+
+/// Conflictos que no aparecen con ningún elemento por aprobar: los de viñeta y
+/// los que solo afectan a regiones descartadas.
+fn conflict_items(page: &PageContent, conflicts: &PageConflicts) -> Vec<QueueItem> {
+    let panels = conflicts.panels.iter().filter_map(|conflict| {
+        let panels = page.panels.iter();
+        panels
+            .filter(|panel| conflict.existing.contains(&panel.id()))
+            .map(|panel| (panel.reading_order(), ElementRef::Panel(panel.id())))
+            .min()
+    });
+    let regions = conflicts.regions.iter().filter_map(|conflict| {
+        let affected = page
+            .regions
+            .iter()
+            .filter(|region| conflict.existing.contains(&region.id()));
+        if affected.clone().any(is_publishable) {
+            return None;
+        }
+        affected
+            .map(|region| (region.reading_order(), ElementRef::Region(region.id())))
+            .min()
+    });
+    panels
+        .chain(regions)
+        .map(|(order, element)| QueueItem {
+            target: QueueTarget::Conflict(element),
+            page: page.page.number().get(),
+            position: Some(order + 1),
+            status: None,
+            issues: Vec::new(),
+            blocks_publication: true,
+        })
+        .collect()
+}
+
+fn queue_item(review: &ReviewState, site: &Site<'_>) -> QueueItem {
+    let issues: Vec<Issue> = match (site.note, site.region) {
+        (Some(note), _) => note_issues(note).collect(),
+        (None, Some(region)) => region.issues().iter().copied().collect(),
+        (None, None) => Vec::new(),
+    };
+    let approved = review.status == EffectiveReview::Approved;
+    QueueItem {
+        target: QueueTarget::Review(review.target),
+        page: site.page.page.number().get(),
+        position: site.region.map(|region| region.reading_order() + 1),
+        status: Some(review.status),
+        blocks_publication: issues
+            .iter()
+            .any(|issue| blocks_publication(*issue, approved, site.region)),
+        issues,
+    }
+}

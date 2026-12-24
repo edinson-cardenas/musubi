@@ -1,0 +1,212 @@
+//! Errores de los comandos y qué puede hacer el usuario con cada uno.
+
+use std::io::ErrorKind;
+
+use musubi_pipeline::{
+    ExportFailure, IngestFailure, OpenFailure, OptionsError, PipelineError, ProjectMismatch,
+    StageKind, StoreError,
+};
+
+/// Código con el que termina un comando.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exit {
+    /// Terminó, aunque queden etapas pendientes.
+    Success,
+    /// Hubo un error o falló alguna unidad.
+    Failure,
+    /// Las opciones no se pueden cumplir. No se escribió nada.
+    Usage,
+    /// Se canceló con Ctrl+C.
+    Cancelled,
+}
+
+impl Exit {
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::Success => 0,
+            Self::Failure => 1,
+            Self::Usage => 2,
+            Self::Cancelled => 130,
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum CommandError {
+    #[error(transparent)]
+    Pipeline(#[from] PipelineError),
+    #[error("{what} está en una ruta de red")]
+    NetworkLocation { what: &'static str },
+    #[error("la ruta del informe no es válida")]
+    ReportPath,
+    #[error("la carpeta del informe no existe")]
+    ReportFolder,
+    #[error("--{option} sustituiría un archivo interno de Musubi")]
+    InternalFile { option: &'static str },
+    #[error("--{option} está dentro de la carpeta de --input")]
+    InsideInput { option: &'static str },
+    #[error("--report y --out guardarían el mismo archivo")]
+    SameFile,
+    #[error("no se pudo guardar el informe ({kind:?})")]
+    SaveReport { kind: ErrorKind },
+    #[error("no se pudo escribir en la salida ({kind:?})")]
+    Output { kind: ErrorKind },
+}
+
+impl From<std::io::Error> for CommandError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Output { kind: error.kind() }
+    }
+}
+
+impl From<StoreError> for CommandError {
+    fn from(error: StoreError) -> Self {
+        Self::Pipeline(error.into())
+    }
+}
+
+impl CommandError {
+    pub(crate) fn exit(&self) -> Exit {
+        match self {
+            Self::Pipeline(PipelineError::Cancelled) => Exit::Cancelled,
+            Self::Pipeline(
+                PipelineError::InvalidOptions(_)
+                | PipelineError::Export(ExportFailure::InvalidOutput | ExportFailure::MissingFolder),
+            )
+            | Self::NetworkLocation { .. }
+            | Self::ReportPath
+            | Self::ReportFolder
+            | Self::InternalFile { .. }
+            | Self::InsideInput { .. }
+            | Self::SameFile => Exit::Usage,
+            Self::Pipeline(_) | Self::SaveReport { .. } | Self::Output { .. } => Exit::Failure,
+        }
+    }
+
+    /// Acción que resuelve el problema, si se conoce.
+    pub(crate) fn hint(&self) -> Option<&'static str> {
+        match self {
+            Self::Pipeline(error) => pipeline_hint(error),
+            Self::NetworkLocation { .. } => Some(
+                "Usa una carpeta de un disco de este equipo: en una red la base puede dañarse.",
+            ),
+            Self::ReportPath => Some("Indica en --report la ruta de un archivo, no una carpeta."),
+            Self::ReportFolder => Some("Crea la carpeta o indica otra en --report."),
+            Self::InternalFile { .. } => Some(
+                "Elige una ruta que no sea la de la serie ni esté dentro del proyecto, salvo en \
+                 su carpeta exports.",
+            ),
+            Self::InsideInput { .. } => {
+                Some("Elige otra carpeta: la de --input solo se lee y podría perder una página.")
+            }
+            Self::SameFile => {
+                Some("Usa otro nombre en --report. El borrador se guarda con -BORRADOR en el suyo.")
+            }
+            Self::SaveReport { .. } => {
+                Some("Comprueba el espacio y los permisos; lo procesado sí quedó guardado.")
+            }
+            Self::Output { .. } => None,
+        }
+    }
+}
+
+fn pipeline_hint(error: &PipelineError) -> Option<&'static str> {
+    Some(match error {
+        PipelineError::Ingest(failure) => match failure {
+            IngestFailure::NoPngPages => "Comprueba que --input sea la carpeta de las páginas.",
+            IngestFailure::UnsupportedImages { .. } => {
+                "Convierte esas imágenes a PNG, sustituye los enlaces por copias o saca de la \
+                 carpeta lo que no sea una página."
+            }
+            IngestFailure::DecodePage { .. } => "Vuelve a exportar esa página como PNG.",
+            IngestFailure::PageTooLarge { .. } => "Reduce esa página: el límite es de 128 MiB.",
+            IngestFailure::PageChanged { .. } => {
+                "Repite la orden cuando nadie esté modificando la carpeta."
+            }
+            _ => "Comprueba que la carpeta de --input exista y que puedas leerla.",
+        },
+        PipelineError::OpenProject(failure) => match failure {
+            OpenFailure::Missing => {
+                "Comprueba la ruta. Para crearlo usa run con --input, --lang y --target."
+            }
+            OpenFailure::NotMusubi => "Indica la carpeta de un proyecto de Musubi, o una nueva.",
+            other => open_hint(*other),
+        },
+        PipelineError::OpenSeries(failure) => match failure {
+            OpenFailure::Missing => "Comprueba la ruta de --series.",
+            OpenFailure::NotMusubi => "Indica en --series el archivo de una serie de Musubi.",
+            OpenFailure::OrphanedFiles => {
+                "Recupera el archivo de la serie si lo moviste. Si no, aparta los que terminan en \
+                 -wal, -shm o -journal, o usa otro nombre en --series."
+            }
+            other => open_hint(*other),
+        },
+        PipelineError::Mismatch(mismatch) => match mismatch {
+            ProjectMismatch::PageCount { .. } | ProjectMismatch::Page { .. } => {
+                "No se cambió nada. Para seguir con el proyecto, repite la orden sin --input; \
+                 para importar otras páginas, usa otro --project."
+            }
+            _ => {
+                "No se cambió nada. Para seguir con el proyecto, repite la orden sin --input, \
+                 --lang, --target ni --series."
+            }
+        },
+        PipelineError::NoPages => {
+            "Repite la orden con la que lo creaste, con --input, --lang y --target."
+        }
+        PipelineError::MissingInputs(inputs) => {
+            // Una etapa remota exige una autorización que `run` aún no da.
+            if inputs
+                .missing
+                .iter()
+                .any(|missing| missing.stage.is_remote())
+            {
+                "Procesa antes esas etapas."
+            } else {
+                "Repite la orden sin --from para procesar también esas etapas."
+            }
+        }
+        PipelineError::InvalidOptions(options) => match options {
+            OptionsError::ExportStage => "Para obtener un PDF usa --draft y --out.",
+            OptionsError::InvertedInterval { .. } => "Intercambia --from y --until.",
+            OptionsError::UnavailableStage {
+                stage: StageKind::Ingest,
+            } => "Las páginas se importan con --input.",
+            OptionsError::UnavailableStage { .. } => "Quita esa etapa de --from o --until.",
+            OptionsError::RemoteStageInLocalRun { .. } => {
+                "Quita --local-only o elige una etapa local."
+            }
+            OptionsError::UnauthorizedStage { .. } => "Elige una etapa local.",
+            OptionsError::ProjectName => "Indica una carpeta con nombre, como cap01.musubi.",
+            OptionsError::SeriesInsideProject => {
+                "Guarda la serie fuera de la carpeta del proyecto."
+            }
+            OptionsError::DetectionRequired { .. } => {
+                "No se creó ni se cambió nada. Repite la orden sin --from."
+            }
+            OptionsError::AuthorizedLocalRun => return None,
+        },
+        PipelineError::Export(failure) => match failure {
+            ExportFailure::InvalidOutput => "Indica en --out un nombre de archivo .pdf.",
+            ExportFailure::MissingFolder => "Crea la carpeta o indica otra en --out.",
+            ExportFailure::SourceUnavailable { .. } => {
+                "Recupera el proyecto de una copia; inspect muestra los recursos afectados."
+            }
+            ExportFailure::SavePdf => "Comprueba que el PDF no esté abierto y que haya espacio.",
+            _ => return None,
+        },
+        PipelineError::Store(StoreError::ProjectInUse | StoreError::RemoteRunInProgress) => {
+            open_hint(OpenFailure::InUse)
+        }
+        _ => return None,
+    })
+}
+
+fn open_hint(failure: OpenFailure) -> &'static str {
+    match failure {
+        OpenFailure::NewerVersion => "Actualiza Musubi para abrirlo.",
+        OpenFailure::Damaged => "Recupéralo de una copia de seguridad.",
+        OpenFailure::InUse => "Cierra el otro proceso de Musubi y repite la orden.",
+        _ => "Comprueba la ruta y los permisos.",
+    }
+}

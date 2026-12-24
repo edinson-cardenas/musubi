@@ -1,5 +1,6 @@
 use lopdf::{Document, ObjectId};
-use musubi_cli::{DraftLabel, command, run_local_draft};
+use musubi_cli::{Exit, Locations, Session, command, execute};
+use musubi_pipeline::{CancellationToken, DraftLabel, Orchestrator, PageContent, PipelineConfig};
 use serde_json::json;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
@@ -24,25 +25,28 @@ fn exports_synthetic_pages_with_local_proposals_in_natural_order() {
         ("2.png", FIRST_LABEL, 320, 240),
         ("10.png", SECOND_LABEL, 360, 260),
     ];
-    let matches = command()
-        .try_get_matches_from(run_args(&project, &input, &requested_pdf))
-        .unwrap();
-    let pdf_path = run_local_draft(&matches, |image_path| {
+    // La página se reconoce por su tamaño: el proyecto no guarda los nombres
+    // de los archivos.
+    let labels = |page: &PageContent| {
+        let size = page.page.dimensions().work();
+        let size = (i64::from(size.width()), i64::from(size.height()));
         let (_, label, _, _) = expected
             .iter()
-            .find(|(name, _, _, _)| image_path.file_name() == Some(OsStr::new(name)))
+            .find(|(_, _, width, height)| size == (*width, *height))
             .expect("the pipeline must request proposals for an input PNG");
         vec![DraftLabel {
             text: (*label).to_owned(),
             x: 34.0,
             y: 120.0,
         }]
-    })
-    .unwrap()
-    .unwrap();
+    };
+    assert_eq!(
+        run(&run_args(&project, &input, &requested_pdf), &labels),
+        Exit::Success
+    );
+    let pdf_path = workspace.path().join(DRAFT_NAME);
 
     assert!(project.is_dir());
-    assert_eq!(pdf_path, workspace.path().join(DRAFT_NAME));
     assert!(!requested_pdf.exists());
 
     let pdf = Document::load(&pdf_path).unwrap();
@@ -106,6 +110,40 @@ fn exports_synthetic_pages_with_local_proposals_in_natural_order() {
         )
         .unwrap();
     }
+
+    // El proyecto basta para repetir el borrador, sin `--input`.
+    fs::remove_file(workspace.path().join(DRAFT_NAME)).unwrap();
+    fs::remove_dir_all(&input).unwrap();
+    let mut resume = run_args(&project, &input, &requested_pdf);
+    resume.drain(4..10);
+    assert_eq!(run(&resume, &labels), Exit::Success);
+    let again = Document::load(workspace.path().join(DRAFT_NAME)).unwrap();
+    for ((page_number, _), (_, label, _, _)) in again.get_pages().into_iter().zip(expected) {
+        assert!(again.extract_text(&[page_number]).unwrap().contains(label));
+    }
+    assert_eq!(again.get_pages().len(), expected.len());
+}
+
+/// Ejecuta la orden por la misma entrada que el binario, con etiquetas.
+fn run(arguments: &[OsString], labels: &dyn Fn(&PageContent) -> Vec<DraftLabel>) -> Exit {
+    let matches = command().try_get_matches_from(arguments).unwrap();
+    let mut err = Vec::new();
+    let exit = execute(
+        &matches,
+        &mut Session {
+            orchestrator: Orchestrator::new(PipelineConfig::default()),
+            labels,
+            cancel: CancellationToken::new(),
+            // Sin las carpetas de OneDrive del equipo: el aviso no es de esta
+            // prueba.
+            locations: Locations::new(Vec::new(), |path| fs::canonicalize(path)),
+            out: &mut Vec::new(),
+            err: &mut err,
+        },
+    )
+    .unwrap();
+    assert!(err.is_empty(), "{}", String::from_utf8_lossy(&err));
+    exit
 }
 
 #[test]
@@ -131,7 +169,17 @@ fn binary_exports_only_art_and_watermark_without_local_proposals() {
         "{}",
         String::from_utf8_lossy(&response.stderr)
     );
-    assert!(String::from_utf8_lossy(&response.stdout).contains(DRAFT_NAME));
+    let shown = String::from_utf8_lossy(&response.stdout);
+    assert!(shown.contains(DRAFT_NAME));
+    // El binario no simula las etapas que todavía no tiene.
+    assert!(shown.contains("Etapas no disponibles en esta versión: detect, bubble_seg"));
+    let inspected = Command::new(env!("CARGO_BIN_EXE_musubi"))
+        .arg("inspect")
+        .arg(&project)
+        .output()
+        .unwrap();
+    assert!(inspected.status.success());
+    assert!(String::from_utf8_lossy(&inspected.stdout).contains("detect: 1 pendiente\n"));
 
     let pdf = Document::load(workspace.path().join(DRAFT_NAME)).unwrap();
     let pages = pdf.get_pages();
@@ -142,7 +190,7 @@ fn binary_exports_only_art_and_watermark_without_local_proposals() {
 }
 
 #[test]
-fn binary_requires_local_only_and_draft_before_writing() {
+fn binary_requires_draft_and_out_together_before_writing() {
     let workspace = tempfile::tempdir().unwrap();
     let project = workspace.path().join("project");
     let input = workspace.path().join("input");
@@ -150,17 +198,18 @@ fn binary_requires_local_only_and_draft_before_writing() {
     fs::create_dir(&input).unwrap();
     write_png(&input.join("2.png"), 320, 240);
 
-    for flag in ["--local-only", "--draft"] {
+    for (flag, values) in [("--draft", 1), ("--out", 2)] {
+        let mut arguments = run_args(&project, &input, &requested_pdf);
+        let index = arguments
+            .iter()
+            .position(|arg| arg == OsStr::new(flag))
+            .unwrap();
+        arguments.drain(index..index + values);
         let response = Command::new(env!("CARGO_BIN_EXE_musubi"))
-            .args(
-                run_args(&project, &input, &requested_pdf)
-                    .into_iter()
-                    .skip(1)
-                    .filter(|arg| arg != OsStr::new(flag)),
-            )
+            .args(arguments.into_iter().skip(1))
             .output()
             .unwrap();
-        assert!(!response.status.success());
+        assert_eq!(response.status.code(), Some(2));
         assert!(String::from_utf8_lossy(&response.stderr).contains(flag));
         assert!(!project.exists());
         assert!(!requested_pdf.exists());

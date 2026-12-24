@@ -39,6 +39,45 @@ use crate::editorial::SceneReader;
 use crate::editorial::inputs::{Settings, TranslationContext};
 use crate::unit::UnitKey;
 
+const STAGE_NAMES: [(StageKind, &str); 15] = [
+    (StageKind::Ingest, "ingest"),
+    (StageKind::Detect, "detect"),
+    (StageKind::BubbleSeg, "bubble_seg"),
+    (StageKind::PanelsOrder, "panels_order"),
+    (StageKind::Classify, "classify"),
+    (StageKind::Ocr, "ocr"),
+    (StageKind::Bible, "bible"),
+    (
+        StageKind::EffectiveClassification,
+        "effective_classification",
+    ),
+    (StageKind::Clean, "clean"),
+    (StageKind::Budget, "budget"),
+    (StageKind::Translate, "translate"),
+    (StageKind::ResolveNotes, "resolve_notes"),
+    (StageKind::SfxAnchor, "sfx_anchor"),
+    (StageKind::Typeset, "typeset"),
+    (StageKind::Export, "export"),
+];
+
+/// Nombre de una etapa en las opciones, los mensajes y los informes (§5).
+pub fn stage_name(stage: StageKind) -> &'static str {
+    // La tabla sigue el orden de `StageKind`; lo comprueba una prueba.
+    STAGE_NAMES[stage as usize].1
+}
+
+/// Nombres de todas las etapas, en su orden.
+pub fn stage_names() -> impl Iterator<Item = &'static str> {
+    STAGE_NAMES.iter().map(|(_, name)| *name)
+}
+
+pub fn stage_from_name(name: &str) -> Option<StageKind> {
+    STAGE_NAMES
+        .iter()
+        .find(|(_, known)| *known == name)
+        .map(|(stage, _)| *stage)
+}
+
 /// Error de ejecución de una etapa. `Debug` y `Display` no incluyen rutas,
 /// texto editorial ni secretos.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -290,5 +329,20 @@ impl StageRegistry {
 impl fmt::Debug for StageRegistry {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_list().entries(self.drivers.keys()).finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_stage_has_its_own_name() {
+        for (stage, name) in STAGE_NAMES {
+            assert_eq!(stage_name(stage), name);
+            assert_eq!(stage_from_name(name), Some(stage));
+            assert!(name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'));
+        }
+        assert_eq!(stage_from_name("Detect"), None);
     }
 }

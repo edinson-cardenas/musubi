@@ -2,7 +2,7 @@
 
 **Especificación de referencia** v2.3 · **Fecha de referencia** 2026-12-01 · **Estado inicial** Planificado · **Primera tarea** S0.1
 
-Musubi entrega una CLI y un editor de Windows para traducir y rotular manga de japonés o inglés a español. El recorrido de aceptación comienza con la importación de un capítulo, pasa por OCR, limpieza, traducción, maquetación y revisión humana, y termina con un PDF web autorizado. El perfil print y la exportación PNG también forman parte de la primera fase. El alcance completo, las reglas editoriales y las decisiones D1–D7 se consultan en la [especificación técnica](contexto.md).
+Musubi entrega una CLI y un editor de Windows para traducir y rotular manga de japonés o inglés a español. El recorrido de aceptación comienza con la importación de un capítulo, pasa por OCR, limpieza, traducción, maquetación y revisión humana, y termina con un PDF web autorizado. El perfil print y la exportación PNG también forman parte de la primera fase. El alcance completo, las reglas editoriales y las decisiones D1–D8 se consultan en la [especificación técnica](contexto.md).
 
 - [Cómo ejecutar y registrar el trabajo](#ejecución-del-plan)
 - [Secuencia de sprints](#secuencia-de-sprints)
@@ -442,9 +442,21 @@ Los estados de las tareas son **Pendiente**, **En curso**, **Bloqueada** y **Ver
 
 **Se cierra cuando** la huella de cada rótulo válido cabe en el área útil y un caso imposible conserva el tamaño mínimo e informa el desborde. El nuevo presupuesto se observa en la entrada de B y sus cambios respetan la invalidación.
 
+### S6.8 Estilo sugerido a partir del texto original
+
+**Depende de** S2.4, S3.2, S6.1 y S6.2. Se ejecuta antes de S6.3; el número solo la identifica.
+
+1. Añadir `LetteringStyle` al dominio y al almacén con su migración, y los comandos para fijar, despejar y reactivar cada rasgo con historial. Una región existente queda sin estilo propio y sigue usando la guía.
+2. Implementar la etapa `text_style`: medir color, contorno, altura, rotación, alineación y grosor dentro de la máscara de texto. Comparar reglas sobre el trazo con un clasificador local de licencia verificada para la clase de letra, y registrar la elección en §11.2.
+3. Convertir los rasgos en una propuesta con las reglas de §6.6: fuentes del manifiesto, tamaño ajustado al globo, aspecto uniforme por página y contraste suficiente. Pasar el estilo efectivo a `budget` y a la composición.
+4. Anotar una muestra de recortes y medir la exactitud de la clase de letra y la diferencia de color. Probar texto claro sobre fondo oscuro, texto con contorno, vertical, rotado y de baja confianza.
+5. Probar que una propuesta no cambia un rasgo humano, que cambiar el estilo solo invalida lo previsto en §5.1 y que no provoca ninguna llamada remota.
+
+**Se cierra cuando** al colocar una traducción aparece un estilo sugerido legible en los casos de prueba, el editor puede cambiar cada rasgo sin que un reproceso lo sustituya y el informe recoge la línea base de aciertos. Si la clasificación de la letra no resulta fiable, la fuente usa la guía y se registra la desviación para que el usuario decida.
+
 ### S6.3 Etiquetas, llamadas y escena por página
 
-**Depende de** S4.5, S5.5 y S6.2.
+**Depende de** S4.5, S5.5, S6.2 y S6.8.
 
 1. Pasar a `sfx_anchor` las medidas reales de SFX y etiquetas de fondo. Componer las etiquetas con posición, rotación y contorno contrastante. Reservar anclas humanas y marcar `NoSfxAnchor` o `LayoutCollision` cuando corresponda.
 2. Componer la banda con las notas incluidas, pendientes o aprobadas. Usar `*` con una nota local, números reiniciados por página cuando haya varias, numeración corrida en modo capítulo y `C1`, `C2` para traslados al final en el modo por página. Un texto de fondo tratado como nota tiene referencia a página y región en la banda.
@@ -495,7 +507,7 @@ Los estados de las tareas son **Pendiente**, **En curso**, **Bloqueada** y **Ver
 
 **Se cierra cuando** un editor ha revisado el borrador real, la revisión aprobada produce un archivo final válido y el informe permite reproducir las mediciones previstas.
 
-**Cierre del sprint.** Completar S6.1–S6.7 y adjuntar la evidencia del control común de exportación en PDF y PNG, la fiel representación de la escena y el piloto real.
+**Cierre del sprint.** Completar S6.1–S6.8 y adjuntar la evidencia del control común de exportación en PDF y PNG, la fiel representación de la escena y el piloto real.
 
 ## Sprint 7
 
@@ -515,7 +527,7 @@ Los estados de las tareas son **Pendiente**, **En curso**, **Bloqueada** y **Ver
 
 **Depende de** S4.4, S6.3, S6.4 y S7.1.
 
-1. Completar herramientas de cajas, contornos, orden, clase, texto, anclas y parches de repintado o restauración. Permitir editar, reubicar, excluir y restaurar notas y ajustar la banda. Mostrar el resultado del guardado y recuperarse de una revisión concurrente.
+1. Completar herramientas de cajas, contornos, orden, clase, texto, estilo de rotulación, anclas y parches de repintado o restauración. Permitir editar, reubicar, excluir y restaurar notas y ajustar la banda. Mostrar el resultado del guardado y recuperarse de una revisión concurrente.
 2. Mostrar primero los bloqueos y después las propuestas pendientes. Llevar al editor a su elemento y revisión. Conectar atajos para ir al siguiente pendiente, aprobar y cambiar tipo. Mostrar las acciones de confirmación de lectura, descarte y página sin rotulación.
 3. Conectar autoguardado, deshacer y rehacer al historial. Probar edición y navegación en páginas distintas, guardado pendiente, reapertura y respuesta tardía durante una corrección.
 
@@ -598,7 +610,8 @@ Los objetivos cuantitativos iniciales se comparan con el método de §9. El info
 | S3.6 | Cobertura de detección ≥ 95 %, con precisión informada. Exactitud entre grupos limpiable y protegido ≥ 90 %. IoU media de globo ≥ 85 %. Precedencia de pares ≥ 95 %. CER japonés de globo ≤ 10 %. Para D7, cobertura de máscara de texto ≥ 95 % y precisión ≥ 90 % |
 | S4.1, S4.2 y S4.3 | Línea base de CER inglés. Cero píxeles alterados fuera del área autorizada en todas las pruebas de limpieza automática |
 | S5.6 | Diez capítulos con todos los IDs contabilizados, incluidas regiones pendientes y fallidas. Comparación pareada con atribución, aceptación, latencia y coste por capítulo |
-| S6.7 | ≥ 90 % de regiones con rótulo sin desborde y 100 % de términos en casos automáticamente verificables. Medir aceptación y distancia de edición. ≤ 10 minutos en frío para 25 páginas en CPU sin LLM, con pico de memoria y resultado en caliente por separado |
+| S6.8 | Exactitud de la clase de letra y diferencia de color sobre recortes anotados. Línea base, con objetivo por acordar |
+| S6.7 | ≥ 90 % de regiones con rótulo sin desborde y 100 % de términos en casos automáticamente verificables. Medir aceptación, distancia de edición y estilos sugeridos aprobados sin cambios. ≤ 10 minutos en frío para 25 páginas en CPU sin LLM, con pico de memoria y resultado en caliente por separado |
 
 ### Dependencias externas
 
@@ -606,9 +619,9 @@ Los objetivos cuantitativos iniciales se comparan con el método de §9. El info
 |--------|-----------------------|-----------------------------|
 | Equipo y runner de Windows | S0.1, S0.3, S0.4 y S7.4 | Preparar workspace, workflow y fixtures. Registrar como pendiente el resultado del runner o plataforma que aún no pudo ejecutarse |
 | GPU, controlador y bibliotecas compatibles | Ensayos de S0.4 y variante de S7.4 | Ejecutar el mismo caso en CPU. Validar cada variante antes de incluirla en el paquete |
-| Capítulos autorizados y tiempo de anotación | S2.4, S3.6, S6.7 y S7.5 | Preparar formato, anotador y métricas con muestras sintéticas. Mantener el resultado real pendiente hasta su validación |
+| Capítulos autorizados y tiempo de anotación | S2.4, S3.6, S6.7, S6.8 y S7.5 | Preparar formato, anotador y métricas con muestras sintéticas. Mantener el resultado real pendiente hasta su validación |
 | Consentimiento remoto y credenciales válidas | S5.6 y piloto remoto cuando corresponda | Completar esquemas y ensayos con transporte simulado. Registrar la modalidad, el destino o el material que sigue pendiente antes de enviar |
-| Licencias y huellas de los recursos | S0.2, S3.1, S4.1, S4.3, S6.1 y S7.4 | Probar el contrato con recursos sintéticos o ya verificados. Mantener pendiente la integración del artefacto hasta completar su ficha |
+| Licencias y huellas de los recursos | S0.2, S3.1, S4.1, S4.3, S6.1, S6.8 y S7.4 | Probar el contrato con recursos sintéticos o ya verificados. Mantener pendiente la integración del artefacto hasta completar su ficha |
 
 ## Cobertura de requisitos
 
@@ -624,4 +637,5 @@ Los objetivos cuantitativos iniciales se comparan con el método de §9. El info
 | D5. Deduplicación, anclaje y numeración de notas | S5.5, S6.3, S6.4 y S7.2 |
 | D6. Licencias del proyecto y recursos | S0.1, S0.2, S0.6, S3.1, S4.1, S4.3, S6.1 y S7.4 |
 | D7. Medición de la máscara de texto | S3.2, S3.6, S4.2 y S4.3 |
+| D8. Estilo sugerido a partir del texto original | S6.3, S6.7, S6.8 y S7.2 |
 | Editor completo, artefactos de entrega y verificación real | S6.7 y S7.1 a S7.5 |

@@ -428,6 +428,9 @@ fn ocr(input: &StageInput<'_>, id: RegionId) -> ChainOutcome {
 /// Con este ajuste el arte limpio no depende de la página.
 pub const FIXED_ART: &str = "arte-fijo";
 
+/// Bytes que se añaden al arte limpio, para medir con recursos grandes.
+pub const ART_BYTES: &str = "bytes";
+
 fn clean(input: &StageInput<'_>, id: PageId) -> ChainOutcome {
     let page = page_of(input, id);
     let mut content = match setting(input, StageKind::Clean, FIXED_ART) {
@@ -462,6 +465,9 @@ fn clean(input: &StageInput<'_>, id: PageId) -> ChainOutcome {
         }
     }
     content.push_str(&dependency(input, StageKind::EffectiveClassification));
+    if let Some(bytes) = setting(input, StageKind::Clean, ART_BYTES) {
+        content.push_str(&" ".repeat(bytes.parse().unwrap()));
+    }
     ChainOutcome {
         assets: vec![ProducedAsset {
             page_id: id,
@@ -625,7 +631,6 @@ fn sfx_anchor(input: &StageInput<'_>, id: PageId) -> ChainOutcome {
 
 /// Proyecto de la cadena.
 pub struct ChainProject {
-    pub directory: tempfile::TempDir,
     pub root: PathBuf,
     pub series_path: PathBuf,
     pub project: Project,
@@ -633,6 +638,8 @@ pub struct ChainProject {
     pub pages: [PageId; 2],
     pub config: PipelineConfig,
     pub log: ChainLog,
+    /// Al final: el proyecto debe cerrarse antes de borrar la carpeta.
+    pub directory: tempfile::TempDir,
 }
 
 impl ChainProject {
