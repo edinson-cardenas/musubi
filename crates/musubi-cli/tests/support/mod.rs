@@ -124,22 +124,39 @@ impl StageOutcome for Outcome {
     }
 }
 
-/// Resuelve una ruta local. Con una de red falla la prueba: consultaría un
-/// servidor.
+/// Resuelve una ruta de un disco. Con cualquier otra falla la prueba: podría
+/// consultar un servidor.
 pub fn canonicalize(path: &Path) -> io::Result<PathBuf> {
-    let text = path.to_string_lossy().to_lowercase().replace('/', "\\");
-    let network = match text
-        .strip_prefix(r"\\?\")
-        .or_else(|| text.strip_prefix(r"\\.\"))
-    {
-        Some(verbatim) => verbatim.starts_with(r"unc\"),
-        None => text.starts_with(r"\\"),
-    };
+    let text = path.to_string_lossy();
+    let text = text.strip_prefix(r"\\?\").unwrap_or(&text);
     assert!(
-        !network,
-        "no debe consultarse el servidor de una ruta de red"
+        !cfg!(windows) || text.get(1..2) == Some(":"),
+        "no debe consultarse una ruta que no es de un disco"
     );
     fs::canonicalize(path)
+}
+
+/// Enlace a una carpeta: unión en Windows, porque no requiere privilegios.
+pub fn link_folder(link: &Path, target: &Path) {
+    #[cfg(windows)]
+    {
+        let created = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([link, target])
+            .output()
+            .unwrap();
+        assert!(created.status.success(), "{created:?}");
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+}
+
+/// Quita solo el enlace.
+pub fn remove_link(link: &Path) {
+    #[cfg(windows)]
+    fs::remove_dir(link).unwrap();
+    #[cfg(unix)]
+    fs::remove_file(link).unwrap();
 }
 
 /// Salida de un comando, que puede estar cerrada.

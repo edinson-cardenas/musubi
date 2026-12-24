@@ -4,7 +4,12 @@
 //! una carpeta puede copiar la base a medio escribir. Una ruta de red se
 //! rechaza y una carpeta de OneDrive solo se avisa (decisión del usuario del
 //! 2026-12-23).
+//!
+//! En Windows se reconoce lo que se admite, y no lo que está en una red: hay
+//! demasiadas formas de escribir la misma ruta (`\\?\GLOBALROOT\...`,
+//! `\??\UNC\...`). Lo demás se rechaza sin consultarlo.
 
+use std::ffi::OsStr;
 use std::io;
 use std::path::{self, Component, Path, PathBuf, Prefix};
 
@@ -14,6 +19,8 @@ const ONEDRIVE_VARIABLES: [&str; 3] = ["OneDrive", "OneDriveConsumer", "OneDrive
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Location {
     Local,
+    /// En una red, o en una ruta de dispositivo, que también puede llevar a
+    /// una. Ninguna se admite.
     Network,
     Synced,
 }
@@ -35,7 +42,7 @@ impl Locations {
     }
 
     /// `canonicalize` resuelve los enlaces y las unidades asignadas de una
-    /// ruta existente.
+    /// ruta existente. Solo recibe rutas de un disco.
     pub fn new(synced: Vec<PathBuf>, canonicalize: fn(&Path) -> io::Result<PathBuf>) -> Self {
         Self {
             synced,
@@ -43,15 +50,17 @@ impl Locations {
         }
     }
 
-    pub(crate) fn classify(&self, path: &Path) -> Location {
-        let absolute = path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    /// Ruta absoluta y dónde está. Hay que usar esa misma ruta después: si
+    /// se vuelve a interpretar `path`, podría ser otra.
+    pub(crate) fn classify(&self, path: &Path) -> (PathBuf, Location) {
+        let (absolute, namespace) = absolute(path);
         // Primero la ruta tal como se escribió: resolver una de red esperaría
         // a un servidor.
-        if is_network(&absolute) {
-            return Location::Network;
+        if namespace != Namespace::Disk {
+            return (absolute, Location::Network);
         }
         let real = self.resolve(&absolute);
-        if is_network(&real) {
+        let location = if namespace_of(&real) != Namespace::Disk {
             Location::Network
         } else if self
             .synced
@@ -61,7 +70,8 @@ impl Locations {
             Location::Synced
         } else {
             Location::Local
-        }
+        };
+        (absolute, location)
     }
 
     /// Las dos rutas llevan al mismo archivo.
@@ -79,8 +89,8 @@ impl Locations {
     /// antecesor que sí. Una ruta de red se queda como se escribió: resolverla
     /// esperaría a un servidor.
     fn resolve(&self, path: &Path) -> PathBuf {
-        let absolute = path::absolute(path).unwrap_or_else(|_| path.to_owned());
-        if is_network(&absolute) {
+        let (absolute, namespace) = absolute(path);
+        if namespace != Namespace::Disk {
             return absolute;
         }
         for ancestor in absolute.ancestors() {
@@ -93,18 +103,73 @@ impl Locations {
     }
 }
 
-/// Ruta UNC, también con los prefijos `\\?\` y `\\.\`. Solo existen en
-/// Windows; en los demás sistemas no se detectan los montajes de red.
-fn is_network(path: &Path) -> bool {
+/// Qué nombra una ruta de Windows. En los demás sistemas todas son de un
+/// disco: no se detectan los montajes de red.
+///
+/// El orden importa: van de la menos a la más restrictiva, y [`absolute`] se
+/// queda con la mayor de las dos que obtiene.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Namespace {
+    /// `C:\`, `\\?\C:\` o `\\?\Volume{...}\`.
+    Disk,
+    /// `\\servidor\recurso` o `\\?\UNC\servidor\recurso`.
+    Share,
+    /// Cualquier otra: un dispositivo o una ruta interna del sistema, que
+    /// también puede llevar a una red.
+    Device,
+}
+
+/// La ruta no es de un disco ni de una carpeta compartida. Como no se puede
+/// comparar con otras sin consultarla, tampoco sirve para guardar un archivo.
+pub(crate) fn is_device(path: &Path) -> bool {
+    absolute(path).1 == Namespace::Device
+}
+
+/// Ruta absoluta y lo que nombra, sin consultar nada. Cuenta también cómo se
+/// escribió: al hacerla absoluta, `\??\UNC\servidor` parece de un disco.
+fn absolute(path: &Path) -> (PathBuf, Namespace) {
+    let mut components = path.components();
+    let written = match components.next() {
+        Some(Component::Prefix(_)) => namespace_of(path),
+        Some(Component::RootDir)
+            if cfg!(windows) && components.next() == Some(Component::Normal("??".as_ref())) =>
+        {
+            Namespace::Device
+        }
+        _ => Namespace::Disk,
+    };
+    let absolute = path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    // La más restrictiva, según el orden de `Namespace`.
+    let namespace = written.max(namespace_of(&absolute));
+    (absolute, namespace)
+}
+
+/// Lo que nombra una ruta absoluta.
+fn namespace_of(path: &Path) -> Namespace {
+    if !cfg!(windows) {
+        return Namespace::Disk;
+    }
     let Some(Component::Prefix(prefix)) = path.components().next() else {
-        return false;
+        return Namespace::Device;
     };
     match prefix.kind() {
-        Prefix::UNC(..) | Prefix::VerbatimUNC(..) => true,
-        // En minúsculas, `\\?\unc\` no se reconoce como `VerbatimUNC`.
-        Prefix::DeviceNS(name) | Prefix::Verbatim(name) => name.eq_ignore_ascii_case("UNC"),
-        _ => false,
+        Prefix::Disk(_) | Prefix::VerbatimDisk(_) => Namespace::Disk,
+        Prefix::Verbatim(name) if is_volume(name) => Namespace::Disk,
+        // `//?/GLOBALROOT/` se lee como una carpeta de un servidor `?`.
+        Prefix::UNC(server, _) if server == "?" => Namespace::Device,
+        Prefix::UNC(..) | Prefix::VerbatimUNC(..) => Namespace::Share,
+        Prefix::Verbatim(_) | Prefix::DeviceNS(_) => Namespace::Device,
     }
+}
+
+/// `Volume{...}`: un volumen de este equipo, tenga letra o no.
+fn is_volume(name: &OsStr) -> bool {
+    name.to_str().is_some_and(|name| {
+        name.ends_with('}')
+            && name
+                .get(..7)
+                .is_some_and(|start| start.eq_ignore_ascii_case("Volume{"))
+    })
 }
 
 /// Compara dos rutas absolutas. No tiene en cuenta la raíz, porque
@@ -171,7 +236,7 @@ mod tests {
             (synced.join("..").join("cap01.musubi"), Location::Local),
             (root.path().join("OneDrive2"), Location::Local),
         ] {
-            assert_eq!(locations.classify(&path), expected, "{path:?}");
+            assert_eq!(locations.classify(&path).1, expected, "{path:?}");
         }
     }
 
@@ -186,17 +251,54 @@ mod tests {
             r"\\.\UNC\servidor\manga\cap01.musubi",
             r"\\?\unc\servidor\manga\cap01.musubi",
             r"\\.\unc\servidor\manga\cap01.musubi",
+            r"\??\UNC\servidor\manga\cap01.musubi",
+            r"/??/UNC/servidor/manga/cap01.musubi",
+            r"\??\C:\manga\cap01.musubi",
+            r"\\?\GLOBALROOT\Device\Mup\servidor\manga\cap01.musubi",
+            r"\\.\GLOBALROOT\Device\Mup\servidor\manga\cap01.musubi",
+            r"//?/GLOBALROOT/Device/Mup/servidor/manga/cap01.musubi",
+            r"\\?\Volume\cap01.musubi",
+            r"\\.\C:\manga\cap01.musubi",
+            r"\\.\pipe\cap01.musubi",
+            "NUL",
         ] {
             assert_eq!(
-                locations.classify(Path::new(path)),
+                locations.classify(Path::new(path)).1,
                 Location::Network,
                 "{path}"
             );
         }
         let local = Locations::new(Vec::new(), missing);
-        for path in [r"C:\manga\cap01.musubi", r"\\?\C:\manga\cap01.musubi"] {
-            assert_eq!(local.classify(Path::new(path)), Location::Local, "{path}");
+        for path in [
+            r"C:\manga\cap01.musubi",
+            r"\\?\C:\manga\cap01.musubi",
+            r"\\?\Volume{0a1b2c3d-0000-0000-0000-100000000000}\manga\cap01.musubi",
+            r"\\?\volume{0a1b2c3d-0000-0000-0000-100000000000}\cap01.musubi",
+        ] {
+            let classified = local.classify(Path::new(path));
+            assert_eq!(classified, (path.into(), Location::Local));
         }
+    }
+
+    /// Un disco puede llevar a una ruta que no es de ninguno.
+    #[cfg(windows)]
+    #[test]
+    fn a_path_that_resolves_to_a_device_is_not_local() {
+        let locations = Locations::new(Vec::new(), |_| {
+            Ok(r"\\?\GLOBALROOT\Device\Mup\servidor\manga".into())
+        });
+        let (_, location) = locations.classify(Path::new(r"X:\cap01.musubi"));
+        assert_eq!(location, Location::Network);
+    }
+
+    #[test]
+    fn a_relative_path_is_classified_and_returned_as_absolute() {
+        let locations = Locations::new(Vec::new(), missing);
+        let path = Path::new("cap01.musubi");
+        assert_eq!(
+            locations.classify(path),
+            (path::absolute(path).unwrap(), Location::Local)
+        );
     }
 
     #[cfg(windows)]
@@ -204,7 +306,7 @@ mod tests {
     fn network_paths_are_compared_without_asking_the_server() {
         // La carpeta de OneDrive también puede estar en una red.
         let locations = Locations::new(vec![r"\\servidor\OneDrive".into()], |path| {
-            if is_network(path) {
+            if namespace_of(path) != Namespace::Disk {
                 unreachable(path)
             } else {
                 missing(path)
@@ -225,7 +327,7 @@ mod tests {
             assert!(!locations.same_file(folder, path));
         }
         assert!(locations.same_file(network, Path::new(r"\\?\UNC\servidor\manga")));
-        assert_eq!(locations.classify(local), Location::Local);
+        assert_eq!(locations.classify(local).1, Location::Local);
     }
 
     #[cfg(windows)]
@@ -244,7 +346,7 @@ mod tests {
             (r"C:\cap01.musubi", Location::Local),
             (r"C:\Users\Ana\OneDrive\cap01.musubi", Location::Synced),
         ] {
-            assert_eq!(locations.classify(Path::new(path)), expected, "{path}");
+            assert_eq!(locations.classify(Path::new(path)).1, expected, "{path}");
         }
     }
 }

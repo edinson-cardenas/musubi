@@ -300,6 +300,8 @@ El progreso `Stage` es una vista de las salidas vigentes y no se guarda en la re
 
 Un elemento cuyas entradas editoriales cambian vuelve a `Pending` en la misma confirmación. Los demás elementos de la página conservan su aprobación mientras la escena está obsoleta, pero no es válida para exportar. Al recomponer la escena se recalcula su revisión: si coincide, la aprobación vuelve a valer; si no, pasan a `Pending`. Deshacer una edición recupera la aprobación anterior con esa misma regla, solo si la revisión calculada es idéntica a la aprobada. Decisión del usuario del 2026-12-22.
 
+Aprobar una región confirma una lectura dudosa (`LowOcrConfidence`) si la región tiene traducción o si el editor la despejó a propósito. En los demás casos, como una SFX que quedó fuera de la traducción, la duda sigue en la cola hasta que el editor confirme o corrija el texto fuente. Despejarlo no confirma la lectura. Una duda de tipo que impide limpiar (`LowKindConfidence`, §5) no se confirma al aprobar: hay que confirmar o corregir el tipo. Una traducción despejada por el editor y aprobada se publica vacía; una vacía porque falló la traducción sigue bloqueando. Decisiones del usuario del 2026-12-24.
+
 Aprobar una región confirma también su traducción automática frente a cambios en el texto de otras regiones: esos cambios dejan obsoleto el lote para futuros relanzamientos, pero no retiran la aprobación ni impiden exportar esa región. Un cambio del glosario aplicado, la biblia, la guía lingüística o el idioma de destino sí marca `StaleTranslation` en las traducciones automáticas afectadas y retira su aprobación. Una decisión humana de traducción no queda obsoleta por el glosario, la biblia ni la guía. Aprobar de nuevo una traducción automática marcada como obsoleta cuenta como aceptarla y basta para la exportación final: conserva la marca y su procedencia automática, y otro cambio de contexto vuelve a retirar la aprobación. El término y la explicación automáticos de una nota siguen la misma regla: un cambio de ese contexto los deja obsoletos y retira la aprobación de la nota. Los personajes de la serie no cuentan por sí mismos: llegan a la traducción a través de la biblia (§6.5), así que solo retiran aprobaciones si la biblia se relanza y su contenido cambia. Decisiones del usuario del 2026-12-22 y el 2026-12-23.
 
 **Reconciliación al redetectar.** Identificar fusiones, divisiones y regiones descartadas antes del emparejamiento ordinario. Para las demás detecciones, usar IoU (área de intersección dividida por el área de unión), con umbral inicial de 0.5. El emparejamiento es uno a uno, de mayor a menor IoU, con desempate estable por ID y posición en la página.
@@ -360,7 +362,8 @@ El glosario y los personajes de la serie viven en `series.sqlite`, compartido po
 | `bible` | agents | Capítulo | Guion ordenado, tipos heurísticos o humanos, contexto de serie y configuración → biblia y sugerencias de tipo |
 | Clasificación efectiva | pipeline | Región | Tipo humano o combinación de heurística y sugerencia vigente → `kind` utilizable y decisión de limpieza |
 | `clean` | vision | Página | Origen, clasificación efectiva, máscaras y parches → arte limpio |
-| `budget` | typeset | Región | Contorno útil, guía tipográfica y estilo de la región → `max_chars` para los tipos que lo requieren |
+| Estilo sugerido | typeset | Página | Rasgos de `text_style`, tipo efectivo y guía → fuente, énfasis, color, contorno, alineación y rotación propuestos para cada región (D8) |
+| `budget` | typeset | Región | Contorno útil, guía tipográfica, y fuente y énfasis de la región → `max_chars` para los tipos que lo requieren |
 | `translate` | agents | Lote | Contexto fijo del capítulo y datos de las regiones elegibles → traducciones, propuestas de notas y glosario |
 | Resolver notas | pipeline | Capítulo | Texto traducido, propuestas, anclajes y orden → notas incluidas y conflictos |
 | `sfx_anchor` | vision | Página | Origen, zonas ocupadas y medidas de las etiquetas visibles → anclas |
@@ -395,7 +398,7 @@ Se invalidan las unidades que leen el valor cambiado. Si una salida derivada cam
 | Traducción, ancla manual o zona ocupada | Escena y, cuando cambian medidas u obstáculos, anclas automáticas de la página. Un cambio de término u orden vuelve a resolver las notas afectadas |
 | Contenido, inclusión, exclusión, anclaje o destino de una nota. Posición de banda o modo de notas | Banda y llamadas de las páginas afectadas. Con numeración por capítulo, también las llamadas y páginas de notas que cambien. Una aprobación sin cambio de presentación actualiza solo la elegibilidad de exportación |
 | Fuente, tamaño o guía tipográfica | Presupuestos, etiquetas y escenas que usen esa configuración. B queda obsoleta solo en las unidades cuyas entradas efectivas cambien |
-| Estilo de rotulación de una región, sugerido o humano | Presupuesto de la región si cambian la fuente, el énfasis o el tamaño. Etiqueta y escena de la página. B queda obsoleta solo si cambia `max_chars` |
+| Estilo de rotulación de una región, sugerido o humano | Presupuesto de la región si cambian la fuente o el énfasis. Etiqueta y escena de la página. B queda obsoleta solo si cambia `max_chars`, y el tamaño nunca lo cambia |
 | Parche de limpieza | Arte limpio y revisión de la página, según la base de arte que se incluya en la escena |
 
 `bible` y `translate` se relanzan solo a petición del usuario. Autorizar el envío remoto no equivale a esa petición: la autorización permite enviar las unidades pendientes, y las obsoletas requieren además pedir su relanzamiento (decisión del 2026-12-22). Cuando una dependencia queda obsoleta se retiran las aprobaciones afectadas antes de permitir una exportación final. Qué aprobaciones de traducciones y notas automáticas se ven afectadas lo fija §4.4.
@@ -427,7 +430,7 @@ Sin dependencias de E/S. El dominio contiene las reglas puras de edición, recon
   * El renderizado usa 300 DPI por defecto. Las dimensiones físicas provienen del área visible y la rotación del PDF (§4.2).
   * El paquete instala una versión de PDFium fijada y validada por plataforma de distribución.
 * **Carpetas:** `PNG`/`JPG`/`JPEG`/`WEBP`, ordenadas con `natord` y un desempate estable por nombre. Si la imagen no trae resolución utilizable, se aplica el DPI de ingesta y se registra como asumido.
-  * Si la carpeta contiene imágenes que no se pueden importar (enlaces o formatos que aún no se admiten), no se crea ni se cambia nada y el error indica cuántas son. Hasta S2.1 solo se admite PNG. Los demás archivos se ignoran. Decisión del usuario del 2026-12-23.
+  * Si la carpeta contiene imágenes que no se pueden importar (enlaces o formatos que aún no se admiten), no se crea ni se cambia nada y el error indica cuántas son. Hasta S2.1 solo se admite PNG, y se reconocen como imágenes no admitidas JPG, JPEG, WEBP y los enlaces a imágenes. Los demás archivos se ignoran. Decisión del usuario del 2026-12-23.
 * **Color:**
   * Se convierte al espacio de trabajo (sRGB) respetando el perfil ICC si existe.
   * Una página en escala de grises se mantiene en escala de grises para no inflar la exportación.
@@ -565,12 +568,13 @@ Cada rasgo lleva su confianza. Si falta la máscara o la confianza es baja, el r
 * Se verifica la cobertura de glifos (§2.6) al importar y al componer con fuentes de sustitución autorizadas. Un glifo sin alternativa genera `MissingGlyph`.
 * Se incrustan como subconjunto en el PDF con un mapa Unicode que conserve el texto buscable.
 
-**Estilo sugerido (D8).** Al colocar una traducción, `typeset` convierte los rasgos de `text_style` en una propuesta de fuente, tamaño, color, contorno, énfasis, alineación y rotación. Decisión del usuario del 2026-12-23.
+**Estilo sugerido (D8).** `typeset` convierte los rasgos de `text_style` en una propuesta de fuente, color, contorno, énfasis, alineación y rotación. Decisión del usuario del 2026-12-23.
+* La propuesta se calcula por página después de la clasificación efectiva y antes de `budget`. El tamaño se ajusta al colocar la traducción y no cambia `max_chars`. Así, sugerir un estilo no deja obsoleta una traducción recién hecha. Decisión del usuario del 2026-12-24.
 * La fuente se elige por clase de letra y tipo de región entre las del manifiesto, con licencia válida y la cobertura de §2.6. No se intenta identificar la fuente original.
 * El tamaño original es una referencia. El ajuste a la forma del globo y los límites de la guía mandan, y nunca se baja de `min_pt`. Un tamaño fijado por el editor que no cabe produce `Overflow`.
 * Los diálogos de una página mantienen un aspecto uniforme: una diferencia pequeña o poco fiable entre globos no cambia la fuente ni el color.
-* Si el color no contrasta lo suficiente con el fondo, se propone también un contorno.
-* Una propuesta NUNCA sustituye un rasgo fijado por el editor (§4.4). Un rasgo sin propuesta usa la guía. El editor ve qué es sugerido y puede volver a la guía.
+* Si el color no contrasta lo suficiente con el fondo, se propone también un contorno. Una etiqueta SFX siempre lleva contorno contrastante (§2.3), aunque el original no lo tenga.
+* Una propuesta NUNCA sustituye un rasgo fijado por el editor (§4.4). Un rasgo sin propuesta usa la guía. El editor ve qué es sugerido y puede volver a la guía, que es lo que significa despejar un rasgo (`ClearedByHuman`).
 
 **Etiquetas SFX:** contorno (*stroke*) de color contrastante calculado sobre el fondo, y rotación opcional.
 
@@ -590,7 +594,7 @@ Cada rasgo lleva su confianza. Si falta la máscara o la confianza es baja, el r
 | `print` | Sin pérdida, resolución de trabajo, gris si el original es gris | Vector, fuentes incrustadas | Entrega a imprenta o a un tercero |
 | `web` | JPEG (calidad configurable), 150–200 DPI | Vector | Lectura digital y previsualización |
 
-* **Final.** CLI y Desktop llaman a la misma comprobación en `pipeline` antes de renderizar PDF o PNG. La comprobación exige una escena completa y vigente, regiones y notas incluidas aprobadas para esa revisión, y confirmación de las páginas sin rotulación. Impiden publicar las dependencias obsoletas (salvo lo que §4.4 prevé para las traducciones y las notas aprobadas), los conflictos, los recursos requeridos que falten, las máscaras que impidan limpiar, los glifos ausentes, las colisiones y el desborde. Una duda de OCR o tipo que siga afectando la salida debe resolverse o confirmarse. Las banderas orientativas del LLM se evalúan al revisar la propuesta y no sustituyen los controles de la escena.
+* **Final.** CLI y Desktop llaman a la misma comprobación en `pipeline` antes de renderizar PDF o PNG. La comprobación exige una escena completa y vigente, regiones y notas incluidas aprobadas para esa revisión, y confirmación de las páginas sin rotulación. Impiden publicar las dependencias obsoletas (salvo lo que §4.4 prevé para las traducciones y las notas aprobadas), los conflictos, los recursos requeridos que falten, las máscaras que impidan limpiar, los glifos ausentes, las colisiones y el desborde. Una duda de OCR o tipo que siga afectando la salida debe resolverse o confirmarse, y §4.4 fija cuándo basta con aprobar. Un globo sin texto impide publicar, salvo que el editor haya despejado su traducción y lo haya aprobado. Las banderas orientativas del LLM se evalúan al revisar la propuesta y no sustituyen los controles de la escena.
 * Se exporta la misma instantánea de datos, escenas y referencias inmutables que pasó la comprobación. El perfil puede cambiar resolución o compresión sin mover la composición. Si cambia la composición, se aplica la revisión correspondiente. Ante un bloqueo, la CLI y Desktop listan los elementos afectados.
 * **Borrador.** Puede usar el arte original, decodificado y vuelto a codificar, y las capas disponibles en las páginas ingeridas. Cada página lleva una marca de agua visible y `BORRADOR` en el nombre de salida y en los metadatos del formato.
 * Si se necesita linealización web (*Fast Web View*), se puede evaluar una etapa opcional con `qpdf`.
@@ -619,7 +623,9 @@ musubi bench --dataset <dir_privado>               # métricas del §9
 * `init-models` instala los recursos del manifiesto y verifica su SHA-256 antes de activarlos. Con `--verify` solo comprueba los recursos locales.
 * `run` crea un proyecto con `--input` o reanuda el proyecto existente. Al crear, `--series` indica el archivo de la serie, que se crea si no existe y pueden compartir varios capítulos. Sin esa opción se crea una serie nueva junto al proyecto, con su mismo nombre. Si ya existe ese archivo, se reutiliza y la CLI avisa de ello. Decisiones del usuario del 2026-12-23.
 * `--from` fija la primera etapa que se puede ejecutar y comprueba que estén vigentes las salidas previas que necesitan todas las unidades de esa primera etapa. No repite lo que está vigente: solo se rehace lo pendiente u obsoleto. Decisión del usuario del 2026-12-23.
+* El proyecto y la serie deben estar en un disco local (§4.5). `--input`, `--out` y `--report` admiten rutas de red. Ni el informe ni el borrador pueden sustituir la entrada, la serie ni archivos internos del proyecto, salvo dentro de su carpeta `exports`. Tampoco un archivo que ya sea una base de SQLite o que no se pueda leer. Las rutas de dispositivo de Windows (`\\.\...`) se rechazan en todas las opciones.
 * `--local-only` limita la ejecución al trabajo local y es incompatible con las opciones de envío remoto. Para detenerse tras limpiar de forma local se usa `--local-only --until clean`. Con `--draft` publica un borrador posterior al procesamiento y exige `--out`.
+* Las unidades remotas obsoletas solo se relanzan si se pide expresamente (§5.1). S5.4 añade la opción de `run` para pedirlo.
 * `--allow-remote-llm` da consentimiento de texto para esa ejecución del proyecto y el destino resuelto en su configuración. La CLI muestra el destino efectivo antes del primer envío. Habilitar imágenes en la configuración requiere también `--allow-remote-images` para enviarlas.
 * `export` lee un proyecto existente. Sin `--draft` exige aprobaciones vigentes. La CLI de procesamiento no aprueba automáticamente materiales.
 
@@ -703,7 +709,7 @@ El [plan de trabajo](plan-de-trabajo.md) describe los sprints 0–7, las pruebas
 | D5 | Notas al pie | `*` con una nota en la página y números con dos o más; cintillo por página, con opción de agruparlas al final del capítulo | §2.5, §6.6 |
 | D6 | Licencia del proyecto | `MIT OR Apache-2.0` (dual, a elección de quien lo use) | §8, Sprint 0 |
 | D7 | `comic-text-detector` | No se usa; se descarta definitivamente si el umbral adaptativo alcanza las métricas | §6.4, Sprint 3 |
-| D8 | Estilo de rotulación a partir del texto original | Incluido en el MVP (2026-12-23). Se sugieren fuente, tamaño, color, contorno y demás rasgos al colocar la traducción. El editor decide | §4.3, §6.4, §6.6, Sprint 6 |
+| D8 | Estilo de rotulación a partir del texto original | Incluido en el MVP (2026-12-23). Se sugieren fuente, color, contorno y demás rasgos antes de traducir, y el tamaño se ajusta al colocar la traducción. El editor decide | §4.3, §6.4, §6.6, Sprint 6 |
 
 ### 11.2 Decisiones abiertas y validaciones técnicas
 

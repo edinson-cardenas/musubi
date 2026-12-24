@@ -7,7 +7,7 @@
 | S1.3 | Verificada en Windows | Reconciliación con fusiones, divisiones, conflictos y orden persistido, revisión por página y capítulo. 282 pruebas (1 ignorada) |
 | S1.4 | Verificada en Windows | Orquestación con caché por huella, reanudación, cancelación y contrato de escritura del pipeline. Corregida el 2026-12-22: 433 pruebas (4 ignoradas) |
 | S1.5 | Verificada en Windows | Comandos editoriales, deshacer y rehacer persistidos y aprobación ligada a la revisión, con escenas controladas. 568 pruebas (5 ignoradas) |
-| S1.6 | Pendiente de cierre | Creación, reanudación e inspección en CLI; implementación comprobada, faltan aprobar las revisiones y cerrar el registro |
+| S1.6 | Verificada en Windows | Creación, reanudación, inspección, informe y borrador desde la CLI, con etapas sintéticas. 702 pruebas (8 ignoradas) |
 
 ## S1.1 Dominio y contratos de etapa
 
@@ -379,41 +379,87 @@ La salida está en `target/s1-5/comprobaciones-r4.txt`, y la de los errores a pr
 
 ## S1.6 Creación, reanudación e inspección en CLI
 
-Estado al 2026-12-23: implementación pendiente de cierre. El recorrido crea o reabre proyectos, aplica intervalos de etapas, guarda informes, inspecciona el proyecto por página y conecta el borrador sintético al proyecto reanudable.
+Verificación del 2026-12-24 en Windows x64 con Rust 1.100.0. El SHA-256 del lockfile probado es `5B67D84AD14A0689C97D424557BB1A6CE880F1661AF4D4161F662479B03A65B9`. Implementaron `pipeline-cli` (importación, intervalos, resumen y CLI), `vision-ingest` (lectura de PNG), `domain-store` (creación atómica de la serie e identidad de las bases) y `typeset-export` (borrador desde el proyecto).
 
-**Decisiones.**
-- Sin `--series`, se reutiliza `<nombre-del-proyecto>.series.sqlite` junto al proyecto y se avisa al crear o completar la importación; no se avisa al reanudar ni cuando la serie acaba de crearse.
-- Una carpeta con imágenes no admitidas no crea ni cambia el proyecto y cuenta JPG/JPEG/WEBP y enlaces por separado.
-- Las rutas de red se rechazan antes de resolverlas; OneDrive solo produce aviso.
+La implementación se integró en `main` con el [PR #10](https://github.com/edinson-cardenas/musubi/pull/10) (`d76382a`) antes de cerrar la segunda ronda de revisiones, que `CLAUDE.md` exige completar primero. Esa ronda se hizo después sobre el mismo código, y sus correcciones van en un PR de cierre aparte.
+
+**Decisiones del usuario (2026-12-23 y 2026-12-24).** Están en [contexto.md](../../contexto.md) §4.4, §4.5, §5, §5.1, §6.3, §6.6 y §6.8.
+
+| Asunto | Decisión |
+|--------|----------|
+| Serie | `--series` indica el archivo y lo crea si no existe. Sin la opción se usa `<proyecto>.series.sqlite`, junto al proyecto. Si ya existe, se reutiliza y se avisa |
+| `--from` | Limita por dónde se empieza. No repite lo que está vigente |
+| Carpetas | Una ruta de red se rechaza para el proyecto y la serie. OneDrive produce un aviso |
+| Imágenes no admitidas | Se rechaza la carpeta sin crear ni cambiar nada, con el recuento de JPG, JPEG y WEBP y de enlaces |
+| Lectura dudosa | Aprobar la confirma si la región tiene traducción o el editor la despejó. En otro caso hay que confirmar el texto fuente |
+| Tipo dudoso que impide limpiar | Aprobar no lo confirma: hay que confirmar o corregir el tipo |
+| Globo sin texto | Se publica vacío solo si el editor despejó la traducción y lo aprobó |
+
+El PR #10 registró también D8 (estilo de rotulación sugerido, 2026-12-23), que se implementa en S6.8. El cierre añade la decisión del 2026-12-24 de proponer la fuente antes de traducir.
 
 **Diseño.**
-- La CLI valida opciones y destinos antes de escribir y protege bases, series, recursos internos y entradas de sustitución.
-- El pipeline comparte creación/importación y reapertura con Desktop, confirma páginas en una transacción y conserva resultados vigentes al reanudar.
-- `inspect` muestra el resumen por capítulo/página y diagnósticos separados para proyecto, base, esquema, páginas y recursos.
-- Los informes JSON son operativos, sin rutas privadas ni contenido editorial, usan temporal reconocible y publicación atómica.
+- **Importación.** Todas las páginas se comprueban antes de crear nada. Las páginas se confirman en una transacción. Un corte puede dejar la serie, o la serie y un proyecto sin páginas, y se completa repitiendo la misma orden. Sobre un proyecto existente, la orden se acepta si páginas, idiomas y serie coinciden.
+- **Serie.** Se prepara aparte y se publica completa sin sustituir ningún archivo, tampoco si dos procesos la crean a la vez.
+- **Bases ajenas.** La identidad se comprueba leyendo la cabecera, también la del WAL, antes de crear carpetas o el bloqueo del proyecto.
+- **Rutas.** Solo se admiten rutas de disco para el proyecto y la serie. Las demás se rechazan como se escribieron, sin consultarlas. El pipeline recibe la misma ruta absoluta que se comprobó.
+- **Destinos.** `--report` y `--out` no pueden sustituir la entrada, la serie, archivos internos fuera de `exports`, una base de SQLite ni un archivo ilegible. Se publican completos desde un temporal.
+- **Informe.** JSON con estados y contadores, sin rutas ni contenido. Un contador sin datos es `null`.
+- **Resumen.** `inspect` y Desktop comparten `Orchestrator::summary`. La cola incluye lo aprobado que sigue sin poder publicarse, los conflictos y las decisiones humanas obsoletas de regiones, notas y viñetas.
 
-**Comprobaciones.** En Windows x64 con Rust 1.100.0, la ejecución registrada en `target/s1-6/comprobaciones-r2.txt` terminó con código 0 en:
-- `cargo fmt --all -- --check`
-- `cargo clippy --locked --workspace --all-targets -- -D warnings`
-- `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`
-- `cargo test --locked --workspace`
-- `cargo doc --locked --workspace --no-deps` con `RUSTDOCFLAGS=-D warnings`
-- `target/musubi-tools/bin/cargo-deny.exe --locked check`
-- `cargo metadata --locked --format-version 1 --no-deps`
+**Criterio de cierre.** `musubi-cli/tests/run.rs` entra por los mismos comandos que el binario y comprueba:
+- crear, cancelar y reanudar sin repetir lo confirmado, con el resumen por página (`a_cancelled_run_is_resumed_without_repeating_what_was_confirmed`);
+- terminar el proceso a mitad del OCR y reanudarlo con la misma orden (`a_killed_process_is_resumed_with_the_same_command`);
+- el diagnóstico de `--from` sin entradas, con etapa, unidades y páginas (`starting_at_a_stage_without_its_inputs_explains_what_is_missing`).
 
-Las pruebas dirigidas de `musubi-cli --tests` y `musubi-pipeline --tests` pasaron antes de la batería final. La prueba exacta de interrupción debe conservarse en el cierre:
+`musubi-cli/tests/s0_draft.rs` ejecuta el binario real con `run` e `inspect` y genera el borrador.
+
+| Comprobación | Resultado |
+|--------------|-----------|
+| `cargo fmt --all -- --check` | Aprobada |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings`, también con `--all-features` | Aprobada |
+| `cargo test --locked --workspace` | Aprobada. 702 pruebas superadas y 8 ignoradas (cinco procesos hijos que lanzan otras pruebas y tres mediciones manuales). No quedan archivos temporales |
+| `cargo doc --locked --workspace --no-deps` con `-D warnings` | Aprobada |
+| `cargo deny --locked check` | Aprobada |
+| `cargo metadata --locked --format-version 1 --no-deps` | Dependencias internas conformes a §3.1. La CLI solo depende del pipeline, y la ingesta, del dominio |
+| Errores introducidos a propósito | Antes del cierre se detectaron 26 de los 27 que ejecutó el coordinador; el restante es equivalente, según confirmó `test-qa`. En el cierre se detectan los 18: siete propuestos por `test-qa`, tres que sustituyen al octavo tras la decisión sobre las dudas y ocho de las reglas nuevas. `pipeline-cli` informa de 43 más en el cierre |
+
+La salida está en `target/s1-6/comprobaciones-final.txt` y `test-final.txt`, y la de los errores a propósito, en `mutaciones-coordinador-r2.txt`, `mutaciones-typeset-coordinador.txt`, `mutaciones-coordinador.txt` y `mutaciones-cierre.txt`. La primera ejecución del caso de la ingesta no lanzaba sus pruebas; repetido con ellas, se detecta.
+
+**Medición.** Con 40 páginas y 400 regiones, `summary` pasó de entre 2,6 y 4,3 s a entre 0,5 y 1,0 s al comprobar los recursos una sola vez. Con las correcciones de cierre, en release, tarda unos 0,2 s con la comprobación rápida de recursos y entre 0,6 y 0,8 s con la completa y artes de 4 MiB. Son mediciones de `pipeline-cli`.
+
+**Revisiones.** `spec-conformance`, `rust-quality`, `test-qa` y `security-privacy`.
+- **Primera ronda (2026-12-23).** Aprobaron `spec-conformance` y `rust-quality`. No aprobaron `security-privacy`, porque comprobar la serie consultaba un servidor de red antes de rechazarlo y dos tipos del borrador mostraban contenido en `Debug`, ni `test-qa`, porque ninguna prueba ejercitaba la protección de la base frente al informe.
+- **Segunda ronda (2026-12-24), sobre `main`.** Aprobaron las cuatro sin bloqueantes. Sus mejoras se aplicaron en el cierre: rutas de dispositivo, dos formas de sustituir archivos a través de `exports`, series con otro nombre al reanudar, decisiones obsoletas de notas y viñetas que desaparecían de la cola, el registro con la salida de errores cerrada y las pruebas que faltaban de cancelación, informe y cola.
+- **Tercera pasada, solo sobre las correcciones de cierre.** Aprobaron las cuatro. Los retoques que sugirieron se aplicaron y lo demás está en los pendientes.
+
+**Pendiente.**
+- S2.1: confirmar por página, aceptar `ingest` en `--from` y `--until`, y tratar los demás formatos de imagen.
+- S3: probar Ctrl+C con señales reales y etapas de verdad. El binario aún no registra ejecutores.
+- S3.4: precisar qué etapa registra `LowKindConfidence` y cuándo. Hoy impide publicar hasta que el editor fije el tipo, así que registrarla entre dos tipos que permiten limpiar bloquearía de más (§5, §6.4).
+- S5.4: opción de `run` para pedir el relanzamiento de unidades remotas obsoletas.
+- S5.5: las notas no guardan incidencias. Revisar la cola cuando una etapa produzca conflictos de nota.
+- S6.4: bloquear una región publicable sin texto, no despejada y sin incidencias. Hoy, si se aprueba, sale de la cola.
+- S6.5: el borrador provisional se compone en memoria, con un límite de 256 MiB.
+- Desktop debe tratar `QueueTarget::Decision`, una viñeta con una decisión humana obsoleta.
+- Una unidad de red con letra se rechaza, pero reconocerla puede consultar el servidor.
+- Al reanudar, la serie con otro nombre se protege por su contenido. Sus archivos `-wal`, `-shm` y `-journal` no.
+- Un destino local escrito a través de una carpeta compartida (`\\localhost\C$\...`) se compara solo como texto, y `--report` podría sustituir así una página o un recurso. Las bases siguen protegidas por su contenido. Lo cerraría permitir que se sustituyan solo archivos vacíos, informes o PDF anteriores, según la opción; cambia §6.8 y requiere decisión del usuario.
+- En regiones, la obsolescencia por un cambio de contexto hecho fuera de un comando o una ejecución no aparece en el resumen hasta la siguiente ejecución.
+- Las pruebas no se han ejecutado en exFAT, Linux ni macOS.
+
+## Cierre del sprint
+
+S1.1 a S1.6 están completas. Pruebas exigidas por el plan:
+
+| Aspecto | Dónde |
+|---------|-------|
+| Persistencia y reapertura | `musubi-store/tests/` y `musubi-pipeline/tests/editorial.rs` |
+| Reconciliación | Pruebas y propiedades de `musubi-domain` (S1.3) |
+| Edición concurrente | `musubi-pipeline/tests/editorial.rs`: ediciones durante una ejecución y revisiones antiguas |
+| Cancelación | `musubi-cli/tests/run.rs`: en una etapa, en la importación y en el borrador |
+
+Procedimiento exacto que reproduce una ejecución interrumpida. Termina un proceso a mitad del OCR y lo reanuda con la misma orden:
 
 ```powershell
 cargo test --locked -p musubi-cli --test run -- --exact a_killed_process_is_resumed_with_the_same_command
 ```
-
-**Revisiones.** La revisión final todavía no aprueba el cierre:
-- `spec-conformance` señaló documentación inconsistente y requiere una única fuente de estado y el registro completo.
-- `rust-quality` no señaló un bloqueante técnico confirmado en la lectura estática, pero remitió dudas estructurales y exigió conservar evidencia de ejecución.
-- `test-qa` señaló como crítico comprobar específicamente el orden de clasificación de rutas de red y quedó pendiente ampliar o acreditar pruebas/mutaciones.
-- `security-privacy` no confirmó hallazgos bloqueantes en los controles revisados.
-
-Estas conclusiones no se presentan como aprobaciones independientes hasta que se repita la revisión sobre el estado corregido y se conserven sus resultados.
-
-**Pendientes de alcance.**
-- E-6 (S6.5), la opción de relanzamiento remoto en la CLI (S5.1 y S5.4), Ctrl+C con etapas reales (S3), confirmar por página e `ingest` en `--from`/`--until` (S2.1), y exFAT, Linux y macOS sin probar.

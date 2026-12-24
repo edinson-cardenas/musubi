@@ -174,7 +174,7 @@ Los estados de las tareas son **Pendiente**, **En curso**, **Bloqueada** y **Ver
 
 **Depende de** S1.2 y S1.6.
 
-1. Aceptar PNG, JPG, JPEG y WEBP. Ordenar mediante `natord` y aplicar un desempate estable. Persistir el número de página y la asociación al recurso de origen para que la reanudación conserve IDs y orden.
+1. Aceptar PNG, JPG, JPEG y WEBP. Rechazar la carpeta también si contiene otros formatos de imagen conocidos, como TIFF, GIF, BMP o AVIF, que hasta ahora se ignoran. Ordenar mediante `natord` y aplicar un desempate estable. Persistir el número de página y la asociación al recurso de origen para que la reanudación conserve IDs y orden.
 2. Normalizar orientación, dimensiones, DPI efectivo y color. Aplicar el DPI de ingesta a los archivos sin resolución utilizable y registrar que fue asumido. Respetar perfiles ICC y mantener las páginas grises en gris.
 3. Leer y persistir por página con el límite de concurrencia de S1.4. Si una imagen admitida está dañada, identificar el archivo y mantener disponibles las páginas ya confirmadas para reanudar.
 
@@ -389,7 +389,8 @@ Los estados de las tareas son **Pendiente**, **En curso**, **Bloqueada** y **Ver
 2. Proveer `max_chars` provisional a partir del área del globo hasta S6.2. Usar `null` cuando el presupuesto no aplique. Guardar qué versión produjo la propuesta y recomputar la validez al incorporar el presupuesto definitivo.
 3. Validar exactamente los IDs de B, sin duplicados ni omisiones. Aceptar un hablante de la biblia o `null`. Un ID bien formado pero desconocido devuelve `null` con `ambiguo`. Comprobar ocurrencias, rango UTF-8, prefijo y longitud de notas y flags admitidos. Confirmar el lote solo después de validarlo y comprobar vigencia y procedencia.
 4. Reintentar salidas vacías, inválidas o errores recuperables hasta dos veces por petición, con espera y concurrencia configurables. Ante truncado, subdividir solo B si hay más de una región y el límite total lo permite. Ante A truncada o B indivisible, registrar el fallo. Si una petición pudo enviarse y su resultado quedó sin confirmar, marcar intento incierto y esperar relanzamiento explícito de esa unidad.
-5. Registrar latencia, tokens separados por tarifa y caché, coste estimado, prompt, modelo y resultado de cada intento. Probar corte tras un lote confirmado, respuesta tardía y fallo de un lote sin perder resultados previos ni ediciones humanas.
+5. Añadir a `musubi run` la opción para pedir el relanzamiento de unidades remotas obsoletas (§5.1, §6.8), separada de la autorización de envío.
+6. Registrar latencia, tokens separados por tarifa y caché, coste estimado, prompt, modelo y resultado de cada intento. Probar corte tras un lote confirmado, respuesta tardía y fallo de un lote sin perder resultados previos ni ediciones humanas.
 
 **Se cierra cuando** los casos válidos conservan todos los IDs, los inválidos nunca se aplican parcialmente, los lotes confirmados se reutilizan y el caso incierto no se reenvía solo.
 
@@ -448,7 +449,7 @@ Los estados de las tareas son **Pendiente**, **En curso**, **Bloqueada** y **Ver
 
 1. Añadir `LetteringStyle` al dominio y al almacén con su migración, y los comandos para fijar, despejar y reactivar cada rasgo con historial. Una región existente queda sin estilo propio y sigue usando la guía.
 2. Implementar la etapa `text_style`: medir color, contorno, altura, rotación, alineación y grosor dentro de la máscara de texto. Comparar reglas sobre el trazo con un clasificador local de licencia verificada para la clase de letra, y registrar la elección en §11.2.
-3. Convertir los rasgos en una propuesta con las reglas de §6.6: fuentes del manifiesto, tamaño ajustado al globo, aspecto uniforme por página y contraste suficiente. Pasar el estilo efectivo a `budget` y a la composición.
+3. Convertir los rasgos en una propuesta con las reglas de §6.6: fuentes del manifiesto, aspecto uniforme por página y contraste suficiente. Calcularla por página antes de `budget`, pasarle solo la fuente y el énfasis, y ajustar el tamaño al componer sin cambiar `max_chars`.
 4. Anotar una muestra de recortes y medir la exactitud de la clase de letra y la diferencia de color. Probar texto claro sobre fondo oscuro, texto con contorno, vertical, rotado y de baja confianza.
 5. Probar que una propuesta no cambia un rasgo humano, que cambiar el estilo solo invalida lo previsto en §5.1 y que no provoca ninguna llamada remota.
 
@@ -471,7 +472,7 @@ Los estados de las tareas son **Pendiente**, **En curso**, **Bloqueada** y **Ver
 
 1. Mostrar la escena producida en Rust en el editor mínimo con la representación elegida en S0.5. Que el frontend dibuje los contornos de los glifos puede evaluarse como alternativa; si se adopta, se compara con la vista previa del backend con el método de S0.5. Mantener selección y edición en las mismas coordenadas. Presentar la cola con bloqueos primero y propuestas pendientes después, con navegación a región, nota o página.
 2. Conectar el comando de aprobación a la revisión que el editor ve. Guardar aprobaciones independientes de región y nota. La página sin regiones publicables requiere confirmación «sin rotulación» para su propia revisión. El descarte de una región es efectivo cuando el editor lo confirma.
-3. Implementar en el pipeline la comprobación compartida de exportación, con listado de elementos afectados. Exigir escenas vigentes, recursos requeridos y aprobaciones correspondientes. Bloquear por obsolescencia, conflictos, máscaras faltantes que impidan la limpieza, dudas que afecten el resultado, glifos faltantes, colisión y desborde.
+3. Implementar en el pipeline la comprobación compartida de exportación, con listado de elementos afectados. Exigir escenas vigentes, recursos requeridos y aprobaciones correspondientes. Bloquear por obsolescencia, conflictos, máscaras faltantes que impidan la limpieza, dudas que afecten el resultado, glifos faltantes, colisión y desborde. Bloquear también una región publicable sin texto que no haya despejado el editor, aunque no tenga ninguna incidencia, y definir cómo se aplica a las SFX (§4.4, §6.6).
 4. Fijar la instantánea verificada con sus recursos inmutables antes de renderizar. Probar ambos casos de concurrencia, una edición antes de la verificación debe bloquear una revisión antigua y una edición posterior no debe modificar la instantánea que ya pasó el control.
 
 **Se cierra cuando** aprobar la escena habilita la salida solo para esa revisión, modificar una entrada devuelve a revisión lo afectado y tanto CLI como Desktop consumen el mismo control.

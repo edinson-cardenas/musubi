@@ -77,11 +77,13 @@ cargo run --locked -p musubi-cli -- run --project cap01.musubi --local-only --dr
 cargo run --locked -p musubi-cli -- inspect cap01.musubi --page 1
 ```
 
-- `--series <archivo>` indica la serie del capítulo, que pueden compartir varios. Sin esa opción se usa `cap01.series.sqlite`, junto al proyecto.
+- La carpeta del proyecto debe terminar en `.musubi`: `.gitignore` excluye esas carpetas, las bases `.sqlite` y los PDF de borrador para que el contenido de un capítulo no llegue al repositorio.
+- `--series <archivo>` indica la serie del capítulo, que pueden compartir varios. Solo se usa junto con `--input`. Sin esa opción se usa `cap01.series.sqlite`, junto al proyecto. Si ese archivo ya existe, se reutiliza y la CLI avisa.
 - `--from` y `--until` limitan las etapas que se pueden ejecutar. No repiten lo que está vigente.
 - `--report <archivo>` guarda un informe JSON con estados y contadores, sin rutas ni contenido del capítulo.
+- `--report` y `--out` sustituyen un archivo existente, salvo que sea una entrada, la serie, un archivo interno del proyecto fuera de `exports`, una base de SQLite o un archivo que no se pueda leer.
 - Ctrl+C guarda lo confirmado y termina con el código 130. Un error de uso termina con 2 y un fallo de la ejecución, con 1.
-- El proyecto debe estar en un disco local. Una ruta de red se rechaza y una carpeta de OneDrive produce un aviso.
+- El proyecto y la serie deben estar en un disco local. Una ruta de red (`\\servidor\...`) se rechaza sin consultar el servidor y una carpeta de OneDrive produce un aviso. Una unidad de red con letra también se rechaza, pero para reconocerla hay que resolverla y eso puede consultar el servidor. `--input`, `--out` y `--report` sí admiten rutas de red.
 
 El binario aún no incluye ejecutores de detección, OCR ni las demás etapas, que llegan a partir del Sprint 3. Hasta entonces importa las páginas y exporta el arte original. El PDF lleva `BORRADOR` en el nombre, los metadatos y cada página.
 

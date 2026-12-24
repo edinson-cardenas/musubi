@@ -526,7 +526,10 @@ pub(crate) fn open(
     if mode == OpenMode::Create {
         flags |= OpenFlags::SQLITE_OPEN_CREATE;
     }
-    let mut connection = Connection::open_with_flags(path, flags)
+    // SQLite se compila con `SQLITE_USE_URI`: una ruta relativa que empezara
+    // por `file:` se leería como URI y abriría otro archivo. `check_file` no lo
+    // necesita, porque codifica la ruta.
+    let mut connection = Connection::open_with_flags(std::path::absolute(path)?, flags)
         .map_err(|error| opening_error(path, error.into()))?;
     harden(&connection)?;
     connection.busy_timeout(BUSY_TIMEOUT)?;

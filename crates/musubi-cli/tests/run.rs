@@ -228,6 +228,7 @@ fn starting_at_a_stage_without_its_inputs_explains_what_is_missing() {
 fn impossible_options_exit_with_2_and_write_nothing() {
     let mut workspace = Workspace::new();
     fs::write(workspace.path("archivo.txt"), "texto").unwrap();
+    fs::create_dir(workspace.path("otra")).unwrap();
     let create = workspace.create();
     let path = |name: &str| workspace.path(name);
     let project = workspace.project();
@@ -279,12 +280,26 @@ fn impossible_options_exit_with_2_and_write_nothing() {
         ),
         (with(create.clone(), &["--until", "export"]), "--draft"),
         (draft(path("a.txt")), ".pdf"),
-        (draft(path("nueva/a.pdf")), "--out"),
-        (draft(project.join("a.pdf")), "--out"),
-        (report(path("nueva/informe.json")), "--report"),
-        (report(workspace.input()), "--report"),
-        (report(project.join("project.sqlite")), "--report"),
-        (report(path(&format!("{FOLDER}.series.sqlite"))), "--report"),
+        (draft(path("nueva/a.pdf")), "indica otra en --out"),
+        (
+            draft(project.join("a.pdf")),
+            "--out sustituiría un archivo interno",
+        ),
+        (
+            report(path("nueva/informe.json")),
+            "la carpeta del informe no existe",
+        ),
+        // Una carpeta que no es del proyecto ni de la entrada.
+        (report(path("otra")), "la ruta del informe no es válida"),
+        (report(workspace.input()), "la carpeta de --input"),
+        (
+            report(project.join("project.sqlite")),
+            "--report sustituiría un archivo interno",
+        ),
+        (
+            report(path(&format!("{FOLDER}.series.sqlite"))),
+            "--report sustituiría un archivo interno",
+        ),
         // La entrada solo se lee.
         (
             report(workspace.input().join("4.png")),
@@ -540,6 +555,9 @@ fn a_network_path_is_rejected_before_writing_or_asking_the_server() {
         r"//servidor.invalid/manga/cap01.musubi",
         r"\\?\UNC\servidor.invalid\manga\cap01.musubi",
         r"\\?\unc\servidor.invalid\manga\cap01.musubi",
+        r"\??\UNC\servidor.invalid\manga\cap01.musubi",
+        r"\\?\GLOBALROOT\Device\Mup\servidor.invalid\manga\cap01.musubi",
+        r"\\.\GLOBALROOT\Device\Mup\servidor.invalid\manga\cap01.musubi",
     ] {
         let mut project = workspace.create();
         project[2] = network.into();
@@ -581,6 +599,48 @@ fn network_inputs_and_destinations_are_compared_without_asking_the_server() {
                 network("informe.json"),
             ),
             "indica otra en --out",
+        ),
+    ] {
+        let output = workspace.musubi(&arguments);
+        assert_eq!(output.code, 2, "{output:?}");
+        assert!(output.err.contains(expected), "{output:?}");
+        assert_eq!(workspace.tree(), before);
+    }
+}
+
+/// Sin consultarla no se sabe si lleva a un archivo que hay que proteger.
+#[cfg(windows)]
+#[test]
+fn a_device_path_is_rejected_in_every_option() {
+    let workspace = Workspace::new();
+    let device = |path: std::path::PathBuf| {
+        let mut device = OsString::from(r"\\.\");
+        device.push(path);
+        std::path::PathBuf::from(device)
+    };
+    let mut input = workspace.create();
+    input[4] = device(workspace.input()).into();
+    let report = |path| with_path(workspace.create(), "--report", path);
+    let draft = with(workspace.create(), &["--draft"]);
+    let before = workspace.tree();
+    for (arguments, expected) in [
+        (input, "--input es una ruta de dispositivo"),
+        (
+            report(device(workspace.input().join("1.png"))),
+            "--report es una ruta de dispositivo",
+        ),
+        // Con estas barras no se reconoce como `\\?\C:\`.
+        (
+            report(format!("//?/{}", workspace.input().join("1.png").display()).into()),
+            "--report es una ruta de dispositivo",
+        ),
+        (
+            report(r"\??\UNC\servidor.invalid\manga\informe.json".into()),
+            "--report es una ruta de dispositivo",
+        ),
+        (
+            with_path(draft, "--out", device(workspace.path("a.pdf"))),
+            "--out es una ruta de dispositivo",
         ),
     ] {
         let output = workspace.musubi(&arguments);
@@ -656,6 +716,113 @@ fn saved_files_never_replace_the_ones_of_an_existing_project() {
     assert!(exports.join("informe.json").is_file());
     assert!(exports.join("a-BORRADOR.pdf").is_file());
     assert_eq!(content(), before);
+}
+
+/// `exports` solo exime de estar dentro del proyecto.
+#[test]
+fn exports_does_not_exempt_the_input_nor_a_link() {
+    let workspace = Workspace::new();
+    let input = with(workspace.create(), &["--until", "detect"]);
+    assert_eq!(workspace.musubi(&input).code, 0);
+    let exports = workspace.project().join("exports");
+    let database = workspace.project().join("project.sqlite");
+    let before = fs::read(&database).unwrap();
+    let rejected = |arguments: &[OsString], expected: &str| {
+        let tree = workspace.tree();
+        let output = workspace.musubi(arguments);
+        assert_eq!(output.code, 2, "{output:?}");
+        assert!(output.err.contains(expected), "{output:?}");
+        assert_eq!(workspace.tree(), tree);
+        assert_eq!(fs::read(&database).unwrap(), before);
+    };
+
+    // Las páginas de entrada están en `exports`.
+    let pages = exports.join("paginas");
+    fs::create_dir(&pages).unwrap();
+    let page = pages.join("1.png");
+    write_png(&page, 100, 80);
+    let mut arguments = with_path(workspace.create(), "--report", page);
+    arguments[4] = pages.clone().into();
+    rejected(&arguments, "--report está dentro de la carpeta de --input");
+    fs::remove_dir_all(&pages).unwrap();
+
+    // `exports` lleva a la raíz del proyecto.
+    fs::remove_dir(&exports).unwrap();
+    link_folder(&exports, &workspace.project());
+    let internal = "--report sustituiría un archivo interno";
+    for name in ["project.sqlite", "informe.json"] {
+        let arguments = with_path(workspace.resume(), "--report", exports.join(name));
+        rejected(&arguments, internal);
+    }
+    remove_link(&exports);
+    // Tampoco exime un archivo con ese nombre.
+    fs::write(&exports, "texto").unwrap();
+    let arguments = with_path(workspace.resume(), "--report", exports.clone());
+    rejected(&arguments, internal);
+}
+
+/// Al reanudar no se sabe cuál es la serie: se reconoce por su contenido.
+#[test]
+fn an_existing_database_is_never_replaced() {
+    let workspace = Workspace::new();
+    let series = workspace.path("serie.sqlite");
+    let create = with_path(workspace.create(), "--series", series.clone());
+    assert_eq!(workspace.musubi(&create).code, 0);
+    workspace.take_log();
+    let draft = workspace.path("a-BORRADOR.pdf");
+    fs::copy(&series, &draft).unwrap();
+    // Una carpeta ocupa el nombre de otro borrador: no se sabe qué es.
+    fs::create_dir(workspace.path("b-BORRADOR.pdf")).unwrap();
+    let report = |path| with_path(workspace.resume(), "--report", path);
+    let out = |name| {
+        let arguments = with(workspace.resume(), &["--draft"]);
+        with_path(arguments, "--out", workspace.path(name))
+    };
+    let rejected = |arguments: &[OsString], expected: &str| {
+        let before = (
+            workspace.tree(),
+            [&series, &draft].map(|file| fs::read(file).unwrap()),
+        );
+        let output = workspace.musubi(arguments);
+        assert_eq!(output.code, 2, "{output:?}");
+        assert!(output.err.contains(expected), "{output:?}");
+        let after = (
+            workspace.tree(),
+            [&series, &draft].map(|file| fs::read(file).unwrap()),
+        );
+        assert!(before == after, "{arguments:?}");
+    };
+    rejected(&report(series.clone()), "--report sustituiría una base");
+    rejected(&out("a.pdf"), "--out sustituiría una base");
+    rejected(
+        &out("b.pdf"),
+        "no se puede leer lo que ya existe en la ruta de --out",
+    );
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Otro programa tiene el archivo abierto en exclusiva.
+        let path = workspace.path("ocupado.json");
+        fs::write(&path, "{}").unwrap();
+        let arguments = report(path.clone());
+        let mut options = fs::OpenOptions::new();
+        let busy = options.read(true).share_mode(0).open(&path).unwrap();
+        let output = workspace.musubi(&arguments);
+        assert_eq!(output.code, 2, "{output:?}");
+        assert!(output.err.contains("no se puede leer"), "{output:?}");
+        drop(busy);
+        assert_eq!(fs::read(&path).unwrap(), b"{}");
+    }
+    assert!(workspace.take_log().is_empty());
+
+    // Cualquier otro archivo sí, aunque sea más corto que la firma.
+    for content in ["", "SQLite format 3", "SQLite format 3.\n y algo más"] {
+        fs::write(workspace.path("informe.json"), content).unwrap();
+        let output = workspace.musubi(&report(workspace.path("informe.json")));
+        assert_eq!(output.code, 0, "{output:?}");
+        assert_eq!(workspace.report()["result"], "completed");
+    }
 }
 
 #[test]
@@ -812,5 +979,130 @@ fn the_binary_warns_with_each_onedrive_variable() {
     for variable in variables {
         let err = inspect(Some(variable));
         assert!(err.contains("carpeta de OneDrive"), "{variable}: {err}");
+    }
+}
+
+/// Con la salida de error rota, un evento del registro no puede detener el
+/// trabajo.
+#[test]
+fn the_binary_works_when_nobody_reads_its_log() {
+    let workspace = Workspace::new();
+    let arguments = with_path(
+        workspace.create(),
+        "--report",
+        workspace.path("informe.json"),
+    );
+    let run = |stderr: std::process::Stdio| {
+        Command::new(env!("CARGO_BIN_EXE_musubi"))
+            .args(&arguments)
+            .env("RUST_LOG", "debug")
+            .stderr(stderr)
+            .output()
+            .unwrap()
+    };
+    // Nadie la lee desde antes de empezar.
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let output = run(writer.into());
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let report = workspace.report();
+    assert_eq!(report["result"], "completed");
+    assert_eq!(report["pages"], PAGES);
+
+    // El registro sí tenía algo que escribir.
+    let output = run(std::process::Stdio::piped());
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let log = String::from_utf8_lossy(&output.stderr);
+    assert!(log.contains("CLI iniciada"), "{log}");
+}
+
+#[test]
+fn cancelling_the_import_creates_nothing() {
+    let workspace = Workspace::new();
+    workspace.cancel.cancel();
+    let arguments = with_path(
+        workspace.create(),
+        "--report",
+        workspace.path("informe.json"),
+    );
+    let mut before = workspace.tree();
+    let output = workspace.musubi(&arguments);
+    assert_eq!(output.code, 130, "{output:?}");
+    let report = workspace.report();
+    assert_eq!(report["result"], "cancelled");
+    // No se llegó a abrir ningún proyecto, que no es lo mismo que cero.
+    for empty in ["pages", "units", "stages"] {
+        assert!(report[empty].is_null(), "{report}");
+    }
+    let path = workspace.path("informe.json");
+    let length = fs::metadata(&path).unwrap().len();
+    before.push((path, length));
+    before.sort();
+    assert_eq!(workspace.tree(), before, "ni proyecto ni serie");
+}
+
+#[test]
+fn cancelling_the_draft_keeps_the_counters_and_saves_no_pdf() {
+    let workspace = Workspace::new();
+    let arguments = with_path(
+        workspace.create(),
+        "--report",
+        workspace.path("informe.json"),
+    );
+    let arguments = with_path(
+        with(arguments, &["--draft"]),
+        "--out",
+        workspace.path("a.pdf"),
+    );
+    let pages = AtomicUsize::new(0);
+    let cancel = |_: &musubi_pipeline::PageContent| {
+        pages.fetch_add(1, Ordering::SeqCst);
+        workspace.cancel.cancel();
+        Vec::new()
+    };
+    let output = workspace.musubi_with(&arguments, &cancel);
+    assert_eq!(output.code, 130, "{output:?}");
+    assert_eq!(pages.into_inner(), 1, "se detiene en la primera página");
+    assert!(!workspace.path("a-BORRADOR.pdf").exists());
+    let report = workspace.report();
+    assert_eq!(report["result"], "cancelled");
+    assert_eq!(report["draft"], false);
+    let executed = workspace.take_log().len();
+    assert!(executed > 0);
+    assert_eq!(report["units"]["executed"], executed);
+}
+
+#[test]
+fn a_report_that_cannot_be_saved_does_not_lose_the_work() {
+    for cancelled in [false, true] {
+        let mut workspace = Workspace::new();
+        let folder = workspace.path("informes");
+        fs::create_dir(&folder).unwrap();
+        let arguments = with_path(workspace.create(), "--report", folder.join("a.json"));
+        let cancel = workspace.cancel.clone();
+        workspace.before = on_second_ocr(move || {
+            fs::remove_dir(&folder).unwrap();
+            if cancelled {
+                cancel.cancel();
+                return Err(StageError::Interrupted);
+            }
+            Ok(())
+        });
+        let output = workspace.musubi(&arguments);
+        let message = "no se pudo guardar el informe";
+        assert!(output.err.contains(message), "{output:?}");
+        // El primer error es el que decide el código.
+        assert_eq!(output.code, if cancelled { 130 } else { 1 }, "{output:?}");
+        assert_eq!(output.err.contains("Cancelado"), cancelled, "{output:?}");
+        let done = workspace.take_log();
+        assert!(!done.is_empty());
+
+        workspace.cancel = musubi_pipeline::CancellationToken::new();
+        workspace.before = Arc::new(|_| Ok(()));
+        let resumed = workspace.musubi(&workspace.resume());
+        assert_eq!(resumed.code, 0, "{resumed:?}");
+        let rest = workspace.take_log();
+        assert_eq!(rest.is_empty(), !cancelled, "{rest:?}");
+        assert!(rest.iter().all(|unit| !done.contains(unit)), "{rest:?}");
     }
 }

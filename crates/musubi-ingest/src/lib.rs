@@ -1,5 +1,6 @@
 mod png_page;
 
+use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -47,7 +48,7 @@ pub enum IngestError {
 
 /// Contenido de una carpeta de entrada: páginas utilizables y recuento de lo
 /// que parecía una página y se omitió.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct PngFolder {
     /// Rutas de las páginas, en orden de lectura. Vacío si solo hay
     /// imágenes omitidas.
@@ -56,6 +57,17 @@ pub struct PngFolder {
     pub skipped_formats: usize,
     /// Enlaces con nombre de imagen omitidos, sin comprobar su destino.
     pub skipped_links: usize,
+}
+
+/// Solo muestra recuentos: las rutas y los nombres de archivo son privados.
+impl fmt::Debug for PngFolder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PngFolder")
+            .field("pages", &self.pages.len())
+            .field("skipped_formats", &self.skipped_formats)
+            .field("skipped_links", &self.skipped_links)
+            .finish()
+    }
 }
 
 /// Enumera archivos PNG regulares del nivel superior en orden natural por nombre
@@ -230,6 +242,24 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn debug_shows_counts_without_paths_or_file_names() {
+        let folder = PngFolder {
+            pages: ["pagina-centinela-1.png", "pagina-centinela-2.png"]
+                .map(|name| Path::new("carpeta-centinela").join(name))
+                .to_vec(),
+            skipped_formats: 3,
+            skipped_links: 4,
+        };
+        for shown in [format!("{folder:?}"), format!("{folder:#?}")] {
+            assert!(!shown.contains("centinela"), "{shown}");
+        }
+        assert_eq!(
+            format!("{folder:?}"),
+            "PngFolder { pages: 2, skipped_formats: 3, skipped_links: 4 }"
+        );
     }
 
     #[test]

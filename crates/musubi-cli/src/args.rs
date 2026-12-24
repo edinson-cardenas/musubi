@@ -95,7 +95,8 @@ fn run() -> Command {
         )
         .arg(path("report", "ARCHIVO").help(
             "Guarda un informe JSON con los contadores de la ejecución. Un contador sin \
-                     datos es null",
+             datos es null. Sustituye el archivo si ya existe, salvo que sea una base SQLite, \
+             como la de una serie",
         ))
         .arg(
             Arg::new("draft")
@@ -104,11 +105,10 @@ fn run() -> Command {
                 .requires("out")
                 .help("Al terminar, exporta un PDF con una marca visible de borrador"),
         )
-        .arg(
-            path("out", "ARCHIVO")
-                .requires("draft")
-                .help("Ruta solicitada para el PDF"),
-        )
+        .arg(path("out", "ARCHIVO").requires("draft").help(
+            "Ruta solicitada para el PDF, que se guarda con -BORRADOR en su nombre. \
+                     Sustituye ese archivo si ya existe, salvo que sea una base SQLite",
+        ))
 }
 
 fn path(name: &'static str, value: &'static str) -> Arg {

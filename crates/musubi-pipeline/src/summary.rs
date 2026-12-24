@@ -4,11 +4,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use musubi_domain::{
-    ChapterContent, CulturalNote, ElementRef, Issue, NoteDisposition, PageContent, PageId,
-    SourceLanguage, StageKind, TargetLanguage, TextRegion, UnitScope,
+    ChapterContent, CulturalNote, ElementRef, Issue, NoteDisposition, PageContent, PageId, Panel,
+    PanelId, SourceLanguage, StageKind, TargetLanguage, TextRegion, Tracked, UnitScope,
 };
 use musubi_store::{AssetKey, AssetProblemKind, AssetReport, CheckDepth, PageConflicts, Project};
 
+use crate::editorial::inputs::{Settings, note_site, stale_note_fields, stale_panel_fields};
 use crate::editorial::review::{Reviewer, has_publishable_regions, is_publishable};
 use crate::editorial::{EffectiveReview, ReviewState, ReviewTarget};
 use crate::error::PipelineError;
@@ -30,7 +31,8 @@ pub struct Overview {
     /// que puede no ser el guardado. Las que abarcan todo el capítulo solo
     /// cuentan en él.
     pub stages: BTreeMap<StageKind, BTreeMap<PlanState, usize>>,
-    /// Incidencias de regiones y notas.
+    /// Incidencias de regiones y notas, y viñetas con una decisión del editor
+    /// por confirmar.
     pub issues: BTreeMap<Issue, usize>,
     /// Conflictos de reconciliación por resolver.
     pub conflicts: usize,
@@ -64,6 +66,9 @@ pub enum QueueTarget {
     /// aprueba: el conflicto se resuelve con su comando. Si afecta a varias,
     /// es la primera en orden de lectura.
     Conflict(ElementRef),
+    /// Viñeta cuya geometría fijó el editor y quedó obsoleta (§4.4). No se
+    /// aprueba: se confirma o se cambia con su comando.
+    Decision(PanelId),
 }
 
 /// Elemento sin aprobar, o aprobado con algo que todavía impide publicar.
@@ -74,7 +79,8 @@ pub struct QueueItem {
     /// Posición de lectura, desde 1, de la región, de la que lleva la nota o
     /// de la viñeta. `None` si se revisa la página.
     pub position: Option<u32>,
-    /// `None` si no se aprueba ([`QueueTarget::Conflict`]).
+    /// `None` si no se aprueba ([`QueueTarget::Conflict`] y
+    /// [`QueueTarget::Decision`]).
     pub status: Option<EffectiveReview>,
     pub issues: Vec<Issue>,
     /// Es un conflicto o alguna de sus incidencias impide publicar (§6.6).
@@ -91,8 +97,9 @@ pub struct ProjectSummary {
     pub pages: Vec<PageSummary>,
     /// Lo que falta para publicar: regiones, notas incluidas y páginas sin
     /// rotulación por aprobar, las aprobadas con una incidencia que lo sigue
-    /// impidiendo y los conflictos de viñeta. Primero lo que tiene incidencias
-    /// que impiden publicar y, dentro de cada grupo, en orden de lectura.
+    /// impidiendo, y los conflictos y las decisiones obsoletas de viñeta.
+    /// Primero lo que tiene incidencias que impiden publicar y, dentro de cada
+    /// grupo, en orden de lectura.
     pub queue: Vec<QueueItem>,
 }
 
@@ -150,7 +157,13 @@ impl Orchestrator {
             .into_iter()
             .map(|target| reviewer.state(target))
             .collect();
-        Ok(summarize(&snapshot, &plan, &reviews, &assets))
+        Ok(summarize(
+            &snapshot,
+            planner.settings(),
+            &plan,
+            &reviews,
+            &assets,
+        ))
     }
 }
 
@@ -211,10 +224,29 @@ fn site<'a>(content: &'a ChapterContent, target: ReviewTarget) -> Option<Site<'a
     }
 }
 
-fn note_issues(note: &CulturalNote) -> impl Iterator<Item = Issue> {
-    let overflow = note.overflow().then_some(Issue::Overflow);
-    let collision = note.collision().then_some(Issue::LayoutCollision);
-    overflow.into_iter().chain(collision)
+/// Incidencias de una nota. No las guarda: su obsolescencia se calcula.
+fn note_issues(content: &ChapterContent, settings: Settings, note: &CulturalNote) -> Vec<Issue> {
+    let stale = stale_note_fields(settings, note_site(content, note));
+    let has_stale = |human| stale.iter().any(|field| field.human == human);
+    [
+        (note.overflow(), Issue::Overflow),
+        (note.collision(), Issue::LayoutCollision),
+        // Un texto automático de la nota sigue la regla de la traducción.
+        (has_stale(false), Issue::StaleTranslation),
+        (has_stale(true), Issue::StaleHumanField),
+    ]
+    .into_iter()
+    .filter_map(|(present, issue)| present.then_some(issue))
+    .collect()
+}
+
+/// Viñetas de una página con una decisión del editor obsoleta.
+fn stale_panels(page: &PageContent) -> impl Iterator<Item = &Panel> {
+    page.panels.iter().filter(|panel| {
+        stale_panel_fields(&page.page, panel)
+            .iter()
+            .any(|field| field.human)
+    })
 }
 
 /// Contadores del capítulo y de cada página, que se rellenan a la vez.
@@ -237,6 +269,7 @@ impl Counters {
 
 fn summarize(
     snapshot: &ChapterSnapshot,
+    settings: Settings,
     plan: &[UnitPlan],
     reviews: &[ReviewState],
     assets: &AssetReport,
@@ -262,8 +295,10 @@ fn summarize(
             overview.regions += page.regions.len();
             overview.panels += page.panels.len();
             overview.conflicts += conflicts;
-            for issue in page.regions.iter().flat_map(TextRegion::issues) {
-                *overview.issues.entry(*issue).or_default() += 1;
+            let regions = page.regions.iter().flat_map(TextRegion::issues).copied();
+            let panels = stale_panels(page).map(|_| Issue::StaleHumanField);
+            for issue in regions.chain(panels) {
+                *overview.issues.entry(issue).or_default() += 1;
             }
         });
     }
@@ -272,10 +307,11 @@ fn summarize(
             .map(|site| site.page.page.id())
             .into_iter()
             .collect();
+        let issues = note_issues(content, settings, note);
         counters.add(&page, |overview| {
             overview.notes += 1;
-            for issue in note_issues(note) {
-                *overview.issues.entry(issue).or_default() += 1;
+            for issue in &issues {
+                *overview.issues.entry(*issue).or_default() += 1;
             }
         });
     }
@@ -298,12 +334,25 @@ fn summarize(
         counters.add(&[site.page.page.id()], |overview| {
             *overview.review.entry(review.status).or_default() += 1;
         });
-        let item = queue_item(review, &site);
+        let issues = match (site.note, site.region) {
+            (Some(note), _) => note_issues(content, settings, note),
+            (None, Some(region)) => region.issues().iter().copied().collect(),
+            (None, None) => Vec::new(),
+        };
+        let item = queue_item(review, &site, issues);
         if review.status != EffectiveReview::Approved || item.blocks_publication {
             queue.push(item);
         }
     }
     for page in &content.pages {
+        queue.extend(stale_panels(page).map(|panel| QueueItem {
+            target: QueueTarget::Decision(panel.id()),
+            page: page.page.number().get(),
+            position: Some(panel.reading_order() + 1),
+            status: None,
+            issues: vec![Issue::StaleHumanField],
+            blocks_publication: true,
+        }));
         if let Some(conflicts) = snapshot.conflicts.get(&page.page.id()) {
             queue.extend(conflict_items(page, conflicts));
         }
@@ -351,18 +400,40 @@ fn count_conflicts(conflicts: &PageConflicts) -> usize {
     conflicts.regions.len() + conflicts.panels.len()
 }
 
+fn has_translation(region: &TextRegion) -> bool {
+    let translation = region.translation().value();
+    translation.is_some_and(|text| !text.as_str().trim().is_empty())
+}
+
 /// La incidencia impide publicar (§4.4, §6.6). `approved` indica que el
-/// elemento está aprobado para su revisión vigente.
+/// elemento está aprobado para su revisión vigente. `region` es la que se
+/// revisa, o la que lleva la nota.
+///
+/// Lo que ya resolvió el editor se deduce de los campos: la incidencia guardada
+/// solo la retira la etapa que la puso.
 fn blocks_publication(issue: Issue, approved: bool, region: Option<&TextRegion>) -> bool {
     match issue {
         // Orientativas: se evalúan al revisar.
         Issue::Flag(_) => false,
-        // Aprobar acepta la traducción obsoleta y confirma una lectura o un
-        // tipo dudosos.
-        Issue::StaleTranslation | Issue::LowOcrConfidence | Issue::LowKindConfidence => !approved,
-        // Sin texto no hay nada que se pueda aceptar.
+        // Aprobar la acepta.
+        Issue::StaleTranslation => !approved,
+        // Aprobar confirma la lectura si el editor pudo juzgarla por su
+        // traducción o decidió dejarla vacía. Si no la hay, tiene que confirmar
+        // o corregir el texto fuente.
+        Issue::LowOcrConfidence => region.is_none_or(|region| {
+            let read = region.source_text().tracked();
+            let judged = has_translation(region) || region.translation().is_cleared_by_human();
+            !(read.is_some_and(Tracked::is_protected) || approved && judged)
+        }),
+        // La duda conserva los píxeles (§5): aprobar no la resuelve.
+        Issue::LowKindConfidence => region.is_none_or(|region| !region.kind().is_protected()),
+        // Sin texto no hay nada que se pueda aceptar, salvo que el editor
+        // quiera el globo vacío.
         Issue::TranslationFailed => {
-            !approved || region.is_none_or(|region| region.translation().value().is_none())
+            !approved
+                || region.is_none_or(|region| {
+                    !has_translation(region) && !region.translation().is_cleared_by_human()
+                })
         }
         Issue::MissingBubbleMask
         | Issue::MissingTextMask
@@ -412,12 +483,7 @@ fn conflict_items(page: &PageContent, conflicts: &PageConflicts) -> Vec<QueueIte
         .collect()
 }
 
-fn queue_item(review: &ReviewState, site: &Site<'_>) -> QueueItem {
-    let issues: Vec<Issue> = match (site.note, site.region) {
-        (Some(note), _) => note_issues(note).collect(),
-        (None, Some(region)) => region.issues().iter().copied().collect(),
-        (None, None) => Vec::new(),
-    };
+fn queue_item(review: &ReviewState, site: &Site<'_>, issues: Vec<Issue>) -> QueueItem {
     let approved = review.status == EffectiveReview::Approved;
     QueueItem {
         target: QueueTarget::Review(review.target),

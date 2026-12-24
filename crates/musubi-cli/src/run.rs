@@ -1,6 +1,8 @@
 //! `musubi run`: crea o reanuda un proyecto, lo procesa y, si se pide, exporta
 //! un borrador y un informe (§6.8).
 
+use std::fs::{self, File};
+use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
 use clap::ArgMatches;
@@ -14,8 +16,11 @@ use musubi_pipeline::{
 use crate::Session;
 use crate::error::{CommandError, Exit};
 use crate::labels::{OUTCOMES, count};
-use crate::location::Location;
+use crate::location::{Location, is_device};
 use crate::report::{self, Progress};
+
+/// Primeros bytes de cualquier base de SQLite 3.
+const SQLITE_SIGNATURE: &[u8; 16] = b"SQLite format 3\0";
 
 struct Request {
     project: PathBuf,
@@ -28,7 +33,7 @@ struct Request {
 }
 
 pub(crate) fn run(matches: &ArgMatches, session: &mut Session<'_>) -> Result<Exit, CommandError> {
-    let request = Request::read(matches, session);
+    let mut request = Request::read(matches, session);
     request.check(session)?;
 
     let unavailable = session.orchestrator.unavailable_stages();
@@ -91,28 +96,35 @@ impl Request {
     }
 
     /// Comprueba todo lo que se puede saber antes de escribir nada y avisa de
-    /// las carpetas sincronizadas.
-    fn check(&self, session: &mut Session<'_>) -> Result<(), CommandError> {
-        let project = session.check_location("El proyecto", &self.project)?;
-        // Al reanudar, el proyecto no dice en qué archivo está su serie: solo
-        // se puede proteger el que le corresponde por su nombre.
-        let series = match self
+    /// las carpetas sincronizadas. Las rutas del proyecto y de la serie quedan
+    /// absolutas: son las que se comprobaron.
+    fn check(&mut self, session: &mut Session<'_>) -> Result<(), CommandError> {
+        let (project, location) = session.check_location("El proyecto", &self.project)?;
+        self.project = project;
+        // Al reanudar, el proyecto no dice en qué archivo está su serie: por
+        // la ruta solo se puede proteger la que le corresponde por su nombre.
+        let requested = self
             .import
             .as_ref()
-            .and_then(|import| import.series.clone())
-        {
+            .and_then(|import| import.series.clone());
+        let mut series = match requested {
             Some(series) => series,
             None => default_series_path(&self.project)?,
         };
-        if self.import.is_some() {
+        if let Some(import) = &mut self.import {
+            import.project.clone_from(&self.project);
             // Se clasifica antes de compararla con nada.
-            let location = session.classify("La serie", &series)?;
+            let (path, series_location) = session.classify("La serie", &series)?;
+            series = path;
+            if let Some(requested) = &mut import.series {
+                requested.clone_from(&series);
+            }
             // El pipeline compara las rutas como texto; aquí se resuelven.
             if session.locations.contains(&self.project, &series) {
                 return Err(PipelineError::from(OptionsError::SeriesInsideProject).into());
             }
             // Sin `--series` está junto al proyecto: el aviso sería el mismo.
-            if location == Location::Synced && project != Location::Synced {
+            if series_location == Location::Synced && location != Location::Synced {
                 session.warn_synced("La serie");
             }
         }
@@ -125,6 +137,16 @@ impl Request {
     fn check_destinations(&self, series: &Path, session: &Session<'_>) -> Result<(), CommandError> {
         // El borrador se guarda con otro nombre que el pedido.
         let draft = self.draft.as_deref().map(draft_output_path).transpose()?;
+        let input = self.import.as_ref().map(|import| import.input.as_path());
+        for (option, path) in [
+            ("input", input),
+            ("out", draft.as_deref()),
+            ("report", self.report.as_deref()),
+        ] {
+            if path.is_some_and(is_device) {
+                return Err(CommandError::DevicePath { option });
+            }
+        }
         if let Some(draft) = &draft {
             self.check_destination("out", draft, series, session)?;
         }
@@ -142,6 +164,9 @@ impl Request {
         if let Some(out) = &self.draft {
             check_draft_output(out)?;
         }
+        if let Some(draft) = &draft {
+            check_replaced("out", draft)?;
+        }
         if let Some(report) = &self.report {
             if report.is_dir() {
                 return Err(CommandError::ReportPath);
@@ -152,13 +177,14 @@ impl Request {
             {
                 return Err(CommandError::ReportFolder);
             }
+            check_replaced("report", report)?;
         }
         Ok(())
     }
 
     /// Un archivo que se va a guardar no puede sustituir la base ni los
     /// recursos del proyecto, salvo en `exports`, ni la serie, ni una página de
-    /// la entrada.
+    /// la entrada. `exports` solo exime de estar dentro del proyecto.
     fn check_destination(
         &self,
         option: &'static str,
@@ -167,16 +193,15 @@ impl Request {
         session: &Session<'_>,
     ) -> Result<(), CommandError> {
         let locations = &session.locations;
-        if locations.contains(&self.project.join("exports"), path) {
-            return Ok(());
-        }
+        let exports = self.project.join("exports");
+        let exported = is_real_folder(&exports) && locations.contains(&exports, path);
         // SQLite guarda parte de la serie en estos archivos mientras se usa.
         let mut series_files = ["", "-wal", "-shm", "-journal"].into_iter().map(|suffix| {
             let mut file = series.as_os_str().to_owned();
             file.push(suffix);
             PathBuf::from(file)
         });
-        if locations.contains(&self.project, path)
+        if (!exported && locations.contains(&self.project, path))
             || series_files.any(|file| locations.contains(&file, path))
         {
             return Err(CommandError::InternalFile { option });
@@ -273,6 +298,42 @@ impl Request {
     }
 }
 
+/// La carpeta no es un enlace, que podría llevar a la base o a los recursos, o
+/// todavía no existe.
+fn is_real_folder(path: &Path) -> bool {
+    match fs::symlink_metadata(path) {
+        Ok(found) => found.is_dir(),
+        Err(error) => error.kind() == ErrorKind::NotFound,
+    }
+}
+
+/// Un archivo que ya existe no se sustituye si es una base de SQLite: podría
+/// ser la serie, que al reanudar no se conoce. Si no se puede leer, tampoco:
+/// es mejor avisar ahora que perderla o fallar al guardar, con todo ya
+/// procesado.
+fn check_replaced(option: &'static str, path: &Path) -> Result<(), CommandError> {
+    match first_bytes(path) {
+        Ok(start) if start == SQLITE_SIGNATURE => Err(CommandError::DatabaseFile { option }),
+        Err(error) if error.kind() != ErrorKind::NotFound => {
+            Err(CommandError::UnreadableFile { option })
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Lee como mucho lo que ocupa la firma.
+fn first_bytes(path: &Path) -> io::Result<Vec<u8>> {
+    // Abrir otra cosa que un archivo podría esperar sin fin.
+    if !fs::metadata(path)?.is_file() {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let mut start = Vec::with_capacity(SQLITE_SIGNATURE.len());
+    File::open(path)?
+        .take(SQLITE_SIGNATURE.len() as u64)
+        .read_to_end(&mut start)?;
+    Ok(start)
+}
+
 /// Una línea por etapa con sus contadores distintos de cero.
 fn show_report(session: &mut Session<'_>, report: &RunReport) {
     for (stage, units) in report::by_stage(report) {
@@ -288,5 +349,44 @@ fn show_report(session: &mut Session<'_>, report: &RunReport) {
             stage_name(stage),
             counters.join(", ")
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path;
+
+    use musubi_pipeline::{CancellationToken, Orchestrator, PipelineConfig};
+
+    use super::*;
+    use crate::{Locations, command};
+
+    /// La ruta que se abre es la que se clasificó, aunque la carpeta actual
+    /// cambie después.
+    #[test]
+    fn the_checked_paths_are_the_ones_the_pipeline_receives() {
+        let mut session = Session {
+            orchestrator: Orchestrator::new(PipelineConfig::default()),
+            labels: &|_| Vec::new(),
+            cancel: CancellationToken::new(),
+            locations: Locations::new(Vec::new(), |_| Err(ErrorKind::NotFound.into())),
+            out: &mut Vec::new(),
+            err: &mut Vec::new(),
+        };
+        let mut checked = |series: &[&str]| {
+            let create = "musubi run --project p.musubi --input paginas --lang ja --target es-419";
+            let arguments = create.split(' ').chain(series.iter().copied());
+            let matches = command().try_get_matches_from(arguments).unwrap();
+            let mut request = Request::read(matches.subcommand().unwrap().1, &session);
+            request.check(&mut session).unwrap();
+            let import = request.import.unwrap();
+            assert_eq!(import.project, request.project);
+            (request.project, import.series)
+        };
+        let project = path::absolute("p.musubi").unwrap();
+        // Sin `--series` sigue siendo la que corresponde al proyecto.
+        assert_eq!(checked(&[]), (project.clone(), None));
+        let series = path::absolute("s.sqlite").unwrap();
+        assert_eq!(checked(&["--series", "s.sqlite"]), (project, Some(series)));
     }
 }
