@@ -400,6 +400,9 @@ impl Project {
 
     /// Abre un proyecto existente, aplica las migraciones pendientes y hace
     /// una comprobación rápida de sus recursos.
+    ///
+    /// Si `project.sqlite` no es de Musubi, es de una versión posterior o no se
+    /// puede leer, no crea ni modifica ningún archivo.
     pub fn open(directory: impl AsRef<Path>) -> Result<(Self, AssetReport), StoreError> {
         let not_found = StoreError::NotFound {
             entity: "el proyecto",
@@ -414,18 +417,17 @@ impl Project {
         if paths::directory_state(&root)? != DirectoryState::Real {
             return Err(not_found);
         }
-        if !paths::regular_file_or_missing(&root.join(PROJECT_DATABASE))? {
+        let database = root.join(PROJECT_DATABASE);
+        if !paths::regular_file_or_missing(&database)? {
             return Err(not_found);
         }
+        // Los directorios y el bloqueo solo se crean en un proyecto de Musubi.
+        schema::check_file(&database, DatabaseKind::Project)?;
         for subdirectory in [PAGES_DIRECTORY, CACHE_DIRECTORY, EXPORTS_DIRECTORY] {
             paths::ensure_directory(&root.join(subdirectory))?;
         }
         let lock = ProjectLock::acquire_shared(&root.join(LOCK_FILE))?;
-        let connection = schema::open(
-            &root.join(PROJECT_DATABASE),
-            DatabaseKind::Project,
-            OpenMode::Existing,
-        )?;
+        let connection = schema::open(&database, DatabaseKind::Project, OpenMode::Existing)?;
         let project = Self {
             connection,
             assets: AssetStore::new(&root),

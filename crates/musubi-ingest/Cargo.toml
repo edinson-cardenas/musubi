@@ -7,7 +7,9 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+musubi-domain.workspace = true
 natord.workspace = true
+png.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

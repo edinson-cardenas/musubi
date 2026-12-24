@@ -1,7 +1,7 @@
 //! Temporary PDF exporter for the S0.3 draft pipeline.
 
-use std::fs::File;
-use std::io::{BufReader, BufWriter, Write};
+use std::fmt;
+use std::io::{self, BufWriter, Cursor, Write};
 use std::path::{Path, PathBuf};
 
 use lopdf::content::{Content, Operation};
@@ -10,19 +10,31 @@ use tempfile::NamedTempFile;
 use thiserror::Error;
 
 const DRAFT_MARK: &str = "BORRADOR";
+/// Identifies temporary files that an interrupted export may leave behind.
+const TEMPORARY_PREFIX: &str = ".musubi-draft-";
 const POINTS_PER_PIXEL: f32 = 72.0 / 150.0;
 const MAX_PAGE_BYTES: usize = 128 * 1024 * 1024;
 const MAX_DOCUMENT_IMAGE_BYTES: usize = 256 * 1024 * 1024;
 const MAX_PAGE_SIDE_PT: f32 = 14_400.0;
 const LABEL_FONT_SIZE: f32 = 10.0;
 
-#[derive(Debug)]
+/// `Debug` omits the image and the label text so that they never reach a log.
 pub struct DraftPage {
-    pub image_path: PathBuf,
+    /// Encoded PNG file.
+    pub image: Vec<u8>,
     pub labels: Vec<DraftLabel>,
 }
 
-#[derive(Debug)]
+impl fmt::Debug for DraftPage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DraftPage")
+            .field("image_bytes", &self.image.len())
+            .field("label_count", &self.labels.len())
+            .finish()
+    }
+}
+
+/// `Debug` omits the text so that it never reaches a log.
 pub struct DraftLabel {
     pub text: String,
     /// Horizontal offset in source pixels from the left of the page.
@@ -31,26 +43,30 @@ pub struct DraftLabel {
     pub y: f32,
 }
 
+impl fmt::Debug for DraftLabel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DraftLabel")
+            .field("x", &self.x)
+            .field("y", &self.y)
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum DraftError {
     #[error("el borrador requiere al menos una página")]
     EmptyDraft,
     #[error("se esperaba una ruta de salida para un PDF: {0}")]
     InvalidOutput(PathBuf),
-    #[error("no se pudo leer el PNG {path}: {source}")]
-    ReadImage {
-        path: PathBuf,
-        source: std::io::Error,
-    },
-    #[error("no se pudo decodificar el PNG {path}: {source}")]
+    #[error("no se pudo decodificar el PNG de la página {page}: {source}")]
     DecodeImage {
-        path: PathBuf,
+        page: usize,
         source: png::DecodingError,
     },
-    #[error("el PNG supera el tamaño admitido para una página del borrador: {0}")]
-    PageTooLarge(PathBuf),
-    #[error("el tipo de color del PNG convertido no es compatible: {0}")]
-    UnsupportedImage(PathBuf),
+    #[error("el PNG de la página {page} supera el tamaño admitido para una página del borrador")]
+    PageTooLarge { page: usize },
+    #[error("el tipo de color del PNG convertido de la página {page} no es compatible")]
+    UnsupportedImage { page: usize },
     #[error("las imágenes del borrador superan el tamaño admitido para el documento")]
     DocumentTooLarge,
     #[error("la etiqueta {label} de la página {page} tiene coordenadas fuera de la imagen")]
@@ -70,74 +86,131 @@ pub enum DraftError {
 
 /// Writes the pages in the supplied order and returns the marked PDF path.
 ///
+/// Each page is requested only after the source image of the previous one has
+/// been released. An error in any page, including one returned by the iterator,
+/// stops the export before anything is written. Page numbers in errors start at 1.
+///
 /// The provisional exporter uses the standard PDF Helvetica fonts with
 /// WinAnsi encoding. Every page is marked visibly as a draft.
-pub fn write_draft(pages: &[DraftPage], output: &Path) -> Result<PathBuf, DraftError> {
-    if pages.is_empty() {
-        return Err(DraftError::EmptyDraft);
-    }
+pub fn write_draft<E: From<DraftError>>(
+    pages: impl IntoIterator<Item = Result<DraftPage, E>>,
+    output: &Path,
+) -> Result<PathBuf, E> {
     let output = draft_output_path(output)?;
-    let mut doc = Document::with_version("1.5");
-    let parent_id = doc.new_object_id();
-    let label_font_id = add_font(&mut doc, "Helvetica");
-    let badge_font_id = add_font(&mut doc, "Helvetica-Bold");
-    let mut page_ids = Vec::new();
-    let mut remaining_image_bytes = MAX_DOCUMENT_IMAGE_BYTES;
+    let mut draft = DraftDocument::new();
+    for page in pages {
+        draft.add_page(page?)?;
+    }
+    draft.save(&output)?;
+    Ok(output)
+}
 
-    for (page_number, page) in pages.iter().enumerate() {
-        let image = read_image(&page.image_path, remaining_image_bytes)?;
-        remaining_image_bytes -= image.decoded_bytes;
-        let width = image.width as f32 * POINTS_PER_PIXEL;
-        let height = image.height as f32 * POINTS_PER_PIXEL;
-        let content = page_content(page, page_number + 1, width, height)?;
+struct DraftDocument {
+    doc: Document,
+    parent_id: ObjectId,
+    label_font_id: ObjectId,
+    badge_font_id: ObjectId,
+    page_ids: Vec<ObjectId>,
+    remaining_image_bytes: usize,
+}
+
+impl DraftDocument {
+    fn new() -> Self {
+        let mut doc = Document::with_version("1.5");
+        let parent_id = doc.new_object_id();
+        let label_font_id = add_font(&mut doc, "Helvetica");
+        let badge_font_id = add_font(&mut doc, "Helvetica-Bold");
+        Self {
+            doc,
+            parent_id,
+            label_font_id,
+            badge_font_id,
+            page_ids: Vec::new(),
+            remaining_image_bytes: MAX_DOCUMENT_IMAGE_BYTES,
+        }
+    }
+
+    fn add_page(&mut self, page: DraftPage) -> Result<(), DraftError> {
+        let page_number = self.page_ids.len() + 1;
+        let DraftPage { image, labels } = page;
+        let decoded = read_image(&image, page_number, self.remaining_image_bytes)?;
+        drop(image);
+        self.remaining_image_bytes -= decoded.decoded_bytes;
+        let width = decoded.width as f32 * POINTS_PER_PIXEL;
+        let height = decoded.height as f32 * POINTS_PER_PIXEL;
+        let content = page_content(&labels, page_number, width, height)?;
         let mut image_stream = Stream::new(
             dictionary! {
                 "Type" => "XObject",
                 "Subtype" => "Image",
-                "Width" => i64::from(image.width),
-                "Height" => i64::from(image.height),
-                "ColorSpace" => image.color_space,
+                "Width" => i64::from(decoded.width),
+                "Height" => i64::from(decoded.height),
+                "ColorSpace" => decoded.color_space,
                 "BitsPerComponent" => 8,
             },
-            image.pixels,
+            decoded.pixels,
         );
         image_stream.compress()?;
-        let image_id = doc.add_object(image_stream);
-        let contents_id = doc.add_object(Stream::new(dictionary! {}, content));
-        page_ids.push(doc.add_object(dictionary! {
+        let image_id = self.doc.add_object(image_stream);
+        let contents_id = self.doc.add_object(Stream::new(dictionary! {}, content));
+        self.page_ids.push(self.doc.add_object(dictionary! {
             "Type" => "Page",
-            "Parent" => parent_id,
+            "Parent" => self.parent_id,
             "MediaBox" => vec![0.into(), 0.into(), width.into(), height.into()],
             "Resources" => dictionary! {
                 "XObject" => dictionary! { "PageImage" => image_id },
-                "Font" => dictionary! { "Label" => label_font_id, "Badge" => badge_font_id },
+                "Font" => dictionary! {
+                    "Label" => self.label_font_id,
+                    "Badge" => self.badge_font_id,
+                },
             },
             "Contents" => contents_id,
         }));
+        Ok(())
     }
 
-    doc.objects.insert(
-        parent_id,
-        dictionary! {
-            "Type" => "Pages",
-            "Count" => page_ids.len() as i64,
-            "Kids" => page_ids.into_iter().map(Object::from).collect::<Vec<_>>(),
+    fn save(self, output: &Path) -> Result<(), DraftError> {
+        let Self {
+            mut doc,
+            parent_id,
+            page_ids,
+            ..
+        } = self;
+        if page_ids.is_empty() {
+            return Err(DraftError::EmptyDraft);
         }
-        .into(),
-    );
-    let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => parent_id });
-    let info_id = doc.add_object(dictionary! {
-        "Title" => Object::string_literal(format!("Musubi - {DRAFT_MARK}")),
-        "Subject" => Object::string_literal(DRAFT_MARK),
-        "Producer" => Object::string_literal("Musubi"),
-    });
-    doc.trailer.set("Root", catalog_id);
-    doc.trailer.set("Info", info_id);
-    save_pdf(&mut doc, &output)?;
-    Ok(output)
+        doc.objects.insert(
+            parent_id,
+            dictionary! {
+                "Type" => "Pages",
+                "Count" => page_ids.len() as i64,
+                "Kids" => page_ids.into_iter().map(Object::from).collect::<Vec<_>>(),
+            }
+            .into(),
+        );
+        let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => parent_id });
+        let info_id = doc.add_object(dictionary! {
+            "Title" => Object::string_literal(format!("Musubi - {DRAFT_MARK}")),
+            "Subject" => Object::string_literal(DRAFT_MARK),
+            "Producer" => Object::string_literal("Musubi"),
+        });
+        doc.trailer.set("Root", catalog_id);
+        doc.trailer.set("Info", info_id);
+        save_pdf(&mut doc, output)
+    }
 }
 
-fn draft_output_path(output: &Path) -> Result<PathBuf, DraftError> {
+/// Returns the path where [`write_draft`] saves the draft requested as `output`,
+/// without accessing the file system.
+///
+/// ```
+/// use std::path::Path;
+///
+/// let marked = musubi_typeset::draft_output_path(Path::new("cap01.pdf"))?;
+/// assert_eq!(marked, Path::new("cap01-BORRADOR.pdf"));
+/// # Ok::<(), musubi_typeset::DraftError>(())
+/// ```
+pub fn draft_output_path(output: &Path) -> Result<PathBuf, DraftError> {
     let stem = output
         .file_stem()
         .filter(|stem| !stem.is_empty())
@@ -164,17 +237,25 @@ fn save_pdf(doc: &mut Document, output: &Path) -> Result<(), DraftError> {
         path: output.to_owned(),
         source,
     };
-    let mut temporary = NamedTempFile::new_in(parent).map_err(save_error)?;
-    {
-        let mut writer = BufWriter::new(temporary.as_file_mut());
-        doc.save_to(&mut writer).map_err(save_error)?;
-        writer.flush().map_err(save_error)?;
-    }
-    temporary.as_file().sync_all().map_err(save_error)?;
-    temporary
+    write_temporary(doc, parent)
+        .map_err(save_error)?
         .persist(output)
         .map_err(|error| save_error(error.error))?;
     Ok(())
+}
+
+/// Writes the complete PDF next to its destination, ready to be renamed.
+fn write_temporary(doc: &mut Document, folder: &Path) -> io::Result<NamedTempFile> {
+    let mut temporary = tempfile::Builder::new()
+        .prefix(TEMPORARY_PREFIX)
+        .tempfile_in(folder)?;
+    {
+        let mut writer = BufWriter::new(temporary.as_file_mut());
+        doc.save_to(&mut writer)?;
+        writer.flush()?;
+    }
+    temporary.as_file().sync_all()?;
+    Ok(temporary)
 }
 
 struct PageImage {
@@ -185,25 +266,22 @@ struct PageImage {
     pixels: Vec<u8>,
 }
 
-fn read_image(path: &Path, remaining_image_bytes: usize) -> Result<PageImage, DraftError> {
-    let file = File::open(path).map_err(|source| DraftError::ReadImage {
-        path: path.to_owned(),
-        source,
-    })?;
-    let decode_error = |source| DraftError::DecodeImage {
-        path: path.to_owned(),
-        source,
-    };
-    let mut decoder = png::Decoder::new(BufReader::new(file));
+fn read_image(
+    image: &[u8],
+    page: usize,
+    remaining_image_bytes: usize,
+) -> Result<PageImage, DraftError> {
+    let decode_error = |source| DraftError::DecodeImage { page, source };
+    let mut decoder = png::Decoder::new(Cursor::new(image));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info().map_err(decode_error)?;
     let byte_count = reader
         .output_buffer_size()
         .filter(|&size| size <= MAX_PAGE_BYTES)
-        .ok_or_else(|| DraftError::PageTooLarge(path.to_owned()))?;
+        .ok_or(DraftError::PageTooLarge { page })?;
     let max_side_pixels = (MAX_PAGE_SIDE_PT / POINTS_PER_PIXEL) as u32;
     if reader.info().width > max_side_pixels || reader.info().height > max_side_pixels {
-        return Err(DraftError::PageTooLarge(path.to_owned()));
+        return Err(DraftError::PageTooLarge { page });
     }
     if byte_count > remaining_image_bytes {
         return Err(DraftError::DocumentTooLarge);
@@ -216,7 +294,7 @@ fn read_image(path: &Path, remaining_image_bytes: usize) -> Result<PageImage, Dr
         png::ColorType::Rgba => ("DeviceRGB", flatten_alpha(&pixels, 4)),
         png::ColorType::Grayscale => ("DeviceGray", pixels),
         png::ColorType::GrayscaleAlpha => ("DeviceGray", flatten_alpha(&pixels, 2)),
-        png::ColorType::Indexed => return Err(DraftError::UnsupportedImage(path.to_owned())),
+        png::ColorType::Indexed => return Err(DraftError::UnsupportedImage { page }),
     };
     Ok(PageImage {
         width: frame.width,
@@ -249,7 +327,7 @@ fn add_font(doc: &mut Document, name: &str) -> ObjectId {
 }
 
 fn page_content(
-    page: &DraftPage,
+    labels: &[DraftLabel],
     page_number: usize,
     width: f32,
     height: f32,
@@ -270,7 +348,7 @@ fn page_content(
         Operation::new("Do", vec![Object::Name(b"PageImage".to_vec())]),
         Operation::new("Q", vec![]),
     ];
-    for (index, label) in page.labels.iter().enumerate() {
+    for (index, label) in labels.iter().enumerate() {
         let x = label.x * POINTS_PER_PIXEL;
         let y = label.y * POINTS_PER_PIXEL;
         if !(0.0..width).contains(&x) || !(0.0..height).contains(&y) {
@@ -343,50 +421,243 @@ fn text_operations(font: &[u8], size: f32, x: f32, y: f32, text: Vec<u8>) -> [Op
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::error::Error;
+
     use super::*;
 
-    #[test]
-    fn extracts_spanish_labels_and_preserves_draft_on_export_failure()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let directory = tempfile::tempdir()?;
-        let image_path = directory.path().join("art.png");
-        let mut encoder = png::Encoder::new(File::create(&image_path)?, 300, 150);
+    type TestResult = Result<(), Box<dyn Error>>;
+
+    #[derive(Debug, Error)]
+    enum CallerError {
+        #[error("lectura interrumpida")]
+        Source,
+        #[error(transparent)]
+        Draft(#[from] DraftError),
+    }
+
+    fn png_image(width: u32, height: u32) -> Vec<u8> {
+        let mut image = Vec::new();
+        let mut encoder = png::Encoder::new(&mut image, width, height);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
         encoder
-            .write_header()?
-            .write_image_data(&vec![128; 300 * 150 * 4])?;
+            .write_header()
+            .unwrap()
+            .write_image_data(&vec![128; (width * height * 4) as usize])
+            .unwrap();
+        image
+    }
+
+    fn page(width: u32, text: &str) -> DraftPage {
+        DraftPage {
+            image: png_image(width, 150),
+            labels: vec![DraftLabel {
+                text: text.into(),
+                x: 20.0,
+                y: 70.0,
+            }],
+        }
+    }
+
+    fn write(pages: Vec<DraftPage>, output: &Path) -> Result<PathBuf, DraftError> {
+        write_draft(pages.into_iter().map(Ok::<_, DraftError>), output)
+    }
+
+    #[test]
+    fn preserves_order_mark_name_and_metadata() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let labels = ["¡Qué alegría, señor!", "Segunda página", "Tercera página"];
+        let widths = [300, 200, 250];
+        let pages = widths.into_iter().zip(labels).map(|(w, l)| page(w, l));
+        let output = write(pages.collect(), &directory.path().join("capítulo.pdf"))?;
+        assert_eq!(output, directory.path().join("capítulo-BORRADOR.pdf"));
+        assert_eq!(std::fs::read_dir(directory.path())?.count(), 1);
+
+        let pdf = Document::load(&output)?;
+        let pages = pdf.get_pages();
+        assert_eq!(pages.len(), 3);
+        for (index, (&number, &page_id)) in pages.iter().enumerate() {
+            let text = pdf.extract_text(&[number])?;
+            for (label_index, label) in labels.iter().enumerate() {
+                assert_eq!(text.contains(label), label_index == index);
+            }
+            assert!(text.contains(DRAFT_MARK));
+            let media_box = pdf.get_dictionary(page_id)?.get(b"MediaBox")?.as_array()?;
+            let expected = widths[index] as f32 * POINTS_PER_PIXEL;
+            assert!((media_box[2].as_float()? - expected).abs() < 0.01);
+        }
+
+        let info = pdf.get_dictionary(pdf.trailer.get(b"Info")?.as_reference()?)?;
+        for (key, value) in [
+            ("Title", "Musubi - BORRADOR"),
+            ("Subject", "BORRADOR"),
+            ("Producer", "Musubi"),
+        ] {
+            assert_eq!(info.get(key.as_bytes())?.as_str()?, value.as_bytes());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn requests_each_page_after_releasing_the_previous_one() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let requested = Cell::new(0);
+        // The invalid second page must stop the export before the third is requested.
+        let pages = std::iter::from_fn(|| {
+            requested.set(requested.get() + 1);
+            Some(Ok::<_, DraftError>(match requested.get() {
+                2 => DraftPage {
+                    image: b"invalid PNG".to_vec(),
+                    labels: vec![],
+                },
+                _ => page(300, "Texto"),
+            }))
+        });
         assert!(matches!(
-            read_image(&image_path, 100),
+            write_draft(pages, &directory.path().join("salida.pdf")),
+            Err(DraftError::DecodeImage { page: 2, .. })
+        ));
+        assert_eq!(requested.get(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn iterator_error_leaves_no_output_or_temporary_file() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let pages = [Ok(page(300, "Texto")), Err(CallerError::Source)];
+        assert!(matches!(
+            write_draft(pages, &directory.path().join("salida.pdf")),
+            Err(CallerError::Source)
+        ));
+        assert_eq!(std::fs::read_dir(directory.path())?.count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn page_failure_preserves_the_previous_draft() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let requested = directory.path().join("capítulo.pdf");
+        let marked = write(vec![page(300, "Texto")], &requested)?;
+        let original = std::fs::read(&marked)?;
+
+        let mut truncated = page(300, "Texto");
+        truncated.image.truncate(truncated.image.len() / 2);
+        assert!(write(vec![page(300, "Texto"), truncated], &requested).is_err());
+        assert_eq!(std::fs::read(marked)?, original);
+        assert_eq!(std::fs::read_dir(directory.path())?.count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn page_errors_report_the_page_number() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let output = directory.path().join("salida.pdf");
+        let invalid = DraftPage {
+            image: b"invalid PNG".to_vec(),
+            labels: vec![],
+        };
+        let too_wide = DraftPage {
+            image: png_image(30_001, 1),
+            labels: vec![],
+        };
+        let mut misplaced = page(300, "Texto");
+        misplaced.labels[0].x = 300.0;
+        let unsupported = page(300, "結び");
+
+        for failing in [invalid, too_wide, misplaced, unsupported] {
+            let error = write(vec![page(300, "Texto"), failing], &output).unwrap_err();
+            assert!(error.to_string().contains("página 2"), "{error}");
+        }
+        assert_eq!(std::fs::read_dir(directory.path())?.count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_empty_drafts_and_images_over_the_document_limit() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        assert!(matches!(
+            write(vec![], &directory.path().join("salida.pdf")),
+            Err(DraftError::EmptyDraft)
+        ));
+        assert!(matches!(
+            read_image(&png_image(300, 150), 1, 100),
             Err(DraftError::DocumentTooLarge)
         ));
+        Ok(())
+    }
 
-        let label = "¡Qué alegría, señor!";
+    #[test]
+    fn document_limit_counts_the_images_of_previous_pages() -> TestResult {
+        let image_bytes = 300 * 150 * 4;
+        let mut draft = DraftDocument::new();
+        // Each page fits on its own, but not both.
+        draft.remaining_image_bytes = 2 * image_bytes - 1;
+        draft.add_page(page(300, "Primera"))?;
+        assert!(matches!(
+            draft.add_page(page(300, "Segunda")),
+            Err(DraftError::DocumentTooLarge)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn debug_shows_neither_text_nor_image_bytes() {
         let page = DraftPage {
-            image_path,
+            image: vec![211, 223, 227],
             labels: vec![DraftLabel {
-                text: label.into(),
+                text: "CENTINELA".into(),
                 x: 20.0,
                 y: 70.0,
             }],
         };
-        let requested = directory.path().join("capítulo.pdf");
-        let marked = write_draft(std::slice::from_ref(&page), &requested)?;
-        let original = std::fs::read(&marked)?;
-        let pdf = Document::load_mem(&original)?;
-        assert!(pdf.extract_text(&[1])?.contains(label));
+        assert_eq!(
+            format!("{page:?}"),
+            "DraftPage { image_bytes: 3, label_count: 1 }"
+        );
+        assert_eq!(
+            format!("{:?}", page.labels),
+            "[DraftLabel { x: 20.0, y: 70.0, .. }]"
+        );
+    }
 
-        let invalid_path = directory.path().join("invalid.png");
-        std::fs::write(&invalid_path, b"invalid PNG")?;
-        let invalid_page = DraftPage {
-            image_path: invalid_path,
-            labels: vec![],
-        };
-        assert!(matches!(
-            write_draft(&[page, invalid_page], &requested),
-            Err(DraftError::DecodeImage { .. })
-        ));
-        assert_eq!(std::fs::read(marked)?, original);
+    #[test]
+    fn temporary_file_is_recognizable_and_next_to_the_output() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let temporary = write_temporary(&mut DraftDocument::new().doc, directory.path())?;
+        assert_eq!(temporary.path().parent(), Some(directory.path()));
+        let name = temporary.path().file_name().unwrap().to_string_lossy();
+        assert!(name.starts_with(".musubi-draft-"), "{name}");
         Ok(())
+    }
+
+    #[test]
+    fn output_path_is_known_without_writing() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        for (requested, saved) in [
+            ("cap01.pdf", "cap01-BORRADOR.pdf"),
+            ("cap02", "cap02-BORRADOR.pdf"),
+            ("cap03-BORRADOR.PDF", "cap03-BORRADOR.pdf"),
+        ] {
+            let requested = directory.path().join(requested);
+            let marked = draft_output_path(&requested)?;
+            assert_eq!(marked, directory.path().join(saved));
+            assert_eq!(std::fs::read_dir(directory.path())?.count(), 0);
+
+            assert_eq!(write(vec![page(300, "Texto")], &requested)?, marked);
+            std::fs::remove_file(marked)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn checks_the_output_before_requesting_pages() {
+        let pages = std::iter::from_fn(|| -> Option<Result<DraftPage, DraftError>> {
+            panic!("no page should be requested")
+        });
+        assert!(matches!(
+            write_draft(pages, Path::new("salida.png")),
+            Err(DraftError::InvalidOutput(_))
+        ));
     }
 }

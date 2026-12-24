@@ -30,10 +30,11 @@ pub use musubi_domain::{
 };
 pub use musubi_pipeline::{
     AuthorizationHandle, CallbackProgress, CancellationToken, ConcurrencyLimits, ConfigError,
-    FontSpec, NoopOutcome, Orchestrator, PipelineConfig, PipelineError, PlanState, ProducedAsset,
-    ProgressEvent, ProgressSink, RunOptions, RunReport, StageDriver, StageError, StageInput,
-    StageOutcome, StageSettings, StageVersion, TypographyConfig, UnitKey, UnitOutcome, UnitPlan,
-    UnitProgress, decision_inputs, plan_project,
+    ExportFailure, FontSpec, ImportOutcome, ImportRequest, IngestFailure, MissingInputs,
+    MissingStage, NoopOutcome, OptionsError, Orchestrator, PipelineConfig, PipelineError,
+    PlanState, ProducedAsset, ProgressEvent, ProgressSink, RunOptions, RunReport, StageDriver,
+    StageError, StageInput, StageOutcome, StageSettings, StageVersion, TypographyConfig, UnitKey,
+    UnitOutcome, UnitPlan, UnitProgress, decision_inputs, import_project, plan_project,
 };
 pub use musubi_store::{
     AssetKey, AssetReport, ChapterWriter, CommandKind, Precondition, Project, ProjectRevision,
@@ -336,7 +337,6 @@ pub fn normalized_outcomes(report: &RunReport) -> Vec<String> {
 }
 
 pub struct Fixture {
-    pub directory: tempfile::TempDir,
     pub root: PathBuf,
     pub series_path: PathBuf,
     pub project: Option<Project>,
@@ -345,6 +345,8 @@ pub struct Fixture {
     pub panel_ids: [PanelId; 2],
     pub region_ids: [RegionId; 2],
     pub patch_id: PatchId,
+    /// Al final: el proyecto debe cerrarse antes de borrar la carpeta.
+    pub directory: tempfile::TempDir,
 }
 
 impl Fixture {
@@ -1046,4 +1048,50 @@ pub fn clean_art_driver() -> Arc<TestDriver> {
             }))
         },
     )
+}
+
+// ---------------------------------------------------------------------------
+// Imágenes
+
+fn chunk(png: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+    let crc = kind.iter().chain(data).fold(!0_u32, |crc, byte| {
+        (0..8).fold(crc ^ u32::from(*byte), |crc, _| {
+            (crc >> 1) ^ (0xedb8_8320 * (crc & 1))
+        })
+    });
+    png.extend(u32::try_from(data.len()).unwrap().to_be_bytes());
+    png.extend(kind);
+    png.extend(data);
+    png.extend((!crc).to_be_bytes());
+}
+
+/// PNG mínimo: grises de 8 bits con bloques `deflate` sin comprimir.
+pub fn png(width: u32, height: u32, gray: u8) -> Vec<u8> {
+    let mut row = vec![gray; width as usize + 1];
+    row[0] = 0;
+    let pixels = row.repeat(height as usize);
+    let mut data = vec![0x78, 0x01];
+    let mut blocks = pixels.chunks(0xffff).peekable();
+    while let Some(block) = blocks.next() {
+        let len = u16::try_from(block.len()).unwrap();
+        data.push(u8::from(blocks.peek().is_none()));
+        data.extend(len.to_le_bytes());
+        data.extend((!len).to_le_bytes());
+        data.extend(block);
+    }
+    let (a, b) = pixels.iter().fold((1_u32, 0_u32), |(a, b), byte| {
+        let a = (a + u32::from(*byte)) % 65_521;
+        (a, (b + a) % 65_521)
+    });
+    data.extend(((b << 16) | a).to_be_bytes());
+
+    let mut header = Vec::new();
+    header.extend(width.to_be_bytes());
+    header.extend(height.to_be_bytes());
+    header.extend([8, 0, 0, 0, 0]);
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    chunk(&mut png, b"IHDR", &header);
+    chunk(&mut png, b"IDAT", &data);
+    chunk(&mut png, b"IEND", &[]);
+    png
 }

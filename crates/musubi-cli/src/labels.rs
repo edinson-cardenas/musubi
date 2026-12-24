@@ -1,0 +1,125 @@
+//! Textos con los que se muestran los estados y contadores.
+
+use musubi_pipeline::{AssetProblemKind, EffectiveReview, Issue, LlmFlag, PlanState, UnitOutcome};
+
+/// Texto de un estado de unidad para una y para varias.
+pub(crate) type Label = (&'static str, &'static str);
+
+const fn same(text: &'static str) -> Label {
+    (text, text)
+}
+
+/// Resultados de una unidad en el orden en que se muestran, con su clave en el
+/// informe JSON y su texto.
+pub(crate) const OUTCOMES: [(UnitOutcome, &str, Label); 13] = [
+    (
+        UnitOutcome::Executed,
+        "executed",
+        ("procesada", "procesadas"),
+    ),
+    (UnitOutcome::Reused, "reused", ("vigente", "vigentes")),
+    (UnitOutcome::Skipped, "skipped", ("omitida", "omitidas")),
+    (UnitOutcome::Failed, "failed", same("con error")),
+    (
+        UnitOutcome::Blocked,
+        "blocked",
+        same("a la espera de otra etapa"),
+    ),
+    (
+        UnitOutcome::Discarded,
+        "discarded",
+        ("descartada", "descartadas"),
+    ),
+    (
+        UnitOutcome::Uncertain,
+        "uncertain",
+        same("con un envío incierto"),
+    ),
+    (
+        UnitOutcome::PendingConsent,
+        "pending_consent",
+        same("sin autorización de envío"),
+    ),
+    (
+        UnitOutcome::PendingRelaunch,
+        "pending_relaunch",
+        same("por relanzar"),
+    ),
+    (
+        UnitOutcome::DeferredRemote,
+        "deferred_remote",
+        ("remota aplazada", "remotas aplazadas"),
+    ),
+    (
+        UnitOutcome::DeferredExport,
+        "deferred_export",
+        ("de exportación aplazada", "de exportación aplazadas"),
+    ),
+    (
+        UnitOutcome::Cancelled,
+        "cancelled",
+        ("cancelada", "canceladas"),
+    ),
+    (
+        UnitOutcome::Interrupted,
+        "interrupted",
+        ("interrumpida", "interrumpidas"),
+    ),
+];
+
+pub(crate) const fn plan_state(state: PlanState) -> Label {
+    match state {
+        PlanState::Pending => ("pendiente", "pendientes"),
+        PlanState::Current => ("vigente", "vigentes"),
+        PlanState::Skipped => ("omitida", "omitidas"),
+        PlanState::Stale => ("obsoleta", "obsoletas"),
+        PlanState::Failed => same("con error"),
+        PlanState::MissingOutputs => same("sin alguno de sus recursos"),
+        PlanState::Uncertain => same("con un envío incierto"),
+    }
+}
+
+pub(crate) const fn review(status: EffectiveReview) -> &'static str {
+    match status {
+        EffectiveReview::Pending => "pendiente",
+        EffectiveReview::Reviewed => "revisado",
+        EffectiveReview::AwaitingScene => "a la espera de una escena vigente",
+        EffectiveReview::Approved => "aprobado",
+    }
+}
+
+pub(crate) const fn issue(issue: Issue) -> &'static str {
+    match issue {
+        Issue::LowKindConfidence => "tipo dudoso",
+        Issue::LowOcrConfidence => "lectura dudosa",
+        Issue::MissingBubbleMask => "sin máscara de globo",
+        Issue::MissingTextMask => "sin máscara de texto",
+        Issue::ProtectedArtOverlap => "texto sobre arte protegido",
+        Issue::NoSfxAnchor => "onomatopeya sin ancla",
+        Issue::Overflow => "el texto no cabe",
+        Issue::MissingGlyph => "falta un glifo en la fuente",
+        Issue::LayoutCollision => "colisión en la composición",
+        Issue::TranslationFailed => "falló la traducción",
+        Issue::StaleTranslation => "traducción obsoleta",
+        Issue::StaleHumanField => "decisión del editor por confirmar",
+        Issue::RegionConflict => "conflicto de región",
+        Issue::NoteConflict => "conflicto de nota",
+        Issue::Flag(LlmFlag::DoubtfulOcr) => "aviso: lectura dudosa",
+        Issue::Flag(LlmFlag::DoesNotFit) => "aviso: puede no caber",
+        Issue::Flag(LlmFlag::Ambiguous) => "aviso: ambiguo",
+        Issue::Flag(LlmFlag::Wordplay) => "aviso: juego de palabras",
+    }
+}
+
+pub(crate) const fn asset_problem(kind: AssetProblemKind) -> &'static str {
+    match kind {
+        AssetProblemKind::Missing => "falta",
+        AssetProblemKind::Corrupt => "está dañado",
+        AssetProblemKind::NotRegularFile => "no es un archivo normal",
+    }
+}
+
+/// «1 región» o «3 regiones».
+pub(crate) fn count(amount: usize, one: &str, many: &str) -> String {
+    format!("{amount} {}", if amount == 1 { one } else { many })
+}

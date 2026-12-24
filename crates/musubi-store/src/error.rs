@@ -57,6 +57,23 @@ pub enum ErrorOrigin {
     Store,
 }
 
+/// Por qué no se puede usar una base de datos. Quien abre un proyecto o una
+/// serie lo usa para explicar el fallo sin conocer los códigos de SQLite.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DatabaseFailure {
+    /// Otra conexión u otro proceso la está usando. Puede funcionar más tarde.
+    InUse,
+    /// Es una base de Musubi, pero su estructura o su contenido no son
+    /// válidos.
+    Damaged,
+    /// El archivo no es una base de SQLite o no es la de Musubi que se
+    /// esperaba.
+    NotMusubi,
+    /// El archivo existe, pero el sistema no permite abrirlo o escribir en él.
+    /// No dice nada de su contenido.
+    NoAccess,
+}
+
 /// Error de persistencia.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum StoreError {
@@ -169,6 +186,37 @@ pub enum StoreError {
 }
 
 impl StoreError {
+    /// Clasifica un fallo al abrir o usar una base de datos. `None` si se debe
+    /// a otra causa, que tiene su propia variante: por ejemplo, un archivo que
+    /// falta ([`Self::NotFound`]), una versión posterior
+    /// ([`Self::SchemaTooNew`]) o un disco lleno.
+    pub const fn database_failure(&self) -> Option<DatabaseFailure> {
+        Some(match self {
+            // El byte bajo es el código primario de SQLite.
+            Self::Database { code } => match *code & 0xff {
+                ffi::SQLITE_BUSY | ffi::SQLITE_LOCKED => DatabaseFailure::InUse,
+                ffi::SQLITE_CORRUPT => DatabaseFailure::Damaged,
+                ffi::SQLITE_NOTADB => DatabaseFailure::NotMusubi,
+                ffi::SQLITE_CANTOPEN | ffi::SQLITE_PERM | ffi::SQLITE_READONLY => {
+                    DatabaseFailure::NoAccess
+                }
+                _ => return None,
+            },
+            Self::Io {
+                kind: std::io::ErrorKind::PermissionDenied,
+            } => DatabaseFailure::NoAccess,
+            Self::ProjectInUse => DatabaseFailure::InUse,
+            Self::WrongDatabase { .. } => DatabaseFailure::NotMusubi,
+            Self::Migration
+            | Self::SchemaMismatch { .. }
+            | Self::IntegrityCheckFailed
+            | Self::CorruptRecord { .. }
+            | Self::CorruptState(_)
+            | Self::CorruptReference(_) => DatabaseFailure::Damaged,
+            _ => return None,
+        })
+    }
+
     /// Origen del error (véase [`ErrorOrigin`]).
     ///
     /// Al confirmar se validan también los elementos de las páginas afectadas
@@ -281,6 +329,11 @@ impl From<rusqlite_migration::Error> for StoreError {
         match error {
             rusqlite_migration::Error::RusqliteError { err, .. } => match Self::from(err) {
                 constraint @ Self::Constraint { .. } => constraint,
+                // Un bloqueo, un disco lleno o la falta de permisos no son
+                // fallos de la migración ni de la base.
+                Self::Database { code } if code > 0 && code & 0xff != ffi::SQLITE_ERROR => {
+                    Self::Database { code }
+                }
                 _ => Self::Migration,
             },
             _ => Self::Migration,
@@ -369,6 +422,61 @@ mod tests {
         ] {
             assert_eq!(error.origin(), origin, "{error:?}");
         }
+    }
+
+    #[test]
+    fn database_failures_are_classified_by_their_primary_code() {
+        use DatabaseFailure::{Damaged, InUse, NoAccess, NotMusubi};
+        for (code, failure) in [
+            (ffi::SQLITE_BUSY, Some(InUse)),
+            (ffi::SQLITE_BUSY_SNAPSHOT, Some(InUse)),
+            (ffi::SQLITE_LOCKED, Some(InUse)),
+            (ffi::SQLITE_CORRUPT, Some(Damaged)),
+            (ffi::SQLITE_CORRUPT_INDEX, Some(Damaged)),
+            (ffi::SQLITE_NOTADB, Some(NotMusubi)),
+            (ffi::SQLITE_CANTOPEN, Some(NoAccess)),
+            (ffi::SQLITE_READONLY_DIRECTORY, Some(NoAccess)),
+            (ffi::SQLITE_PERM, Some(NoAccess)),
+            (ffi::SQLITE_FULL, None),
+            (ffi::SQLITE_ERROR, None),
+            (-1, None),
+        ] {
+            let error = StoreError::Database { code };
+            assert_eq!(error.database_failure(), failure, "{code}");
+        }
+        let io = |kind| StoreError::Io { kind }.database_failure();
+        assert_eq!(io(std::io::ErrorKind::PermissionDenied), Some(NoAccess));
+        assert_eq!(io(std::io::ErrorKind::StorageFull), None);
+        assert_eq!(StoreError::ProjectInUse.database_failure(), Some(InUse));
+        assert_eq!(
+            StoreError::IntegrityCheckFailed.database_failure(),
+            Some(Damaged)
+        );
+        let expected = DatabaseKind::Series;
+        assert_eq!(
+            StoreError::WrongDatabase { expected }.database_failure(),
+            Some(NotMusubi)
+        );
+        assert_eq!(
+            StoreError::NotFound { entity: "la base" }.database_failure(),
+            None
+        );
+    }
+
+    /// Una migración que falla por la propia base sigue siendo un fallo de
+    /// migración; la que no pudo escribir conserva su causa.
+    #[test]
+    fn a_migration_keeps_the_cause_of_an_access_failure() {
+        let migration = |code| {
+            StoreError::from(rusqlite_migration::Error::RusqliteError {
+                query: String::new(),
+                err: rusqlite::Error::SqliteFailure(ffi::Error::new(code), None),
+            })
+        };
+        for code in [ffi::SQLITE_READONLY, ffi::SQLITE_BUSY, ffi::SQLITE_FULL] {
+            assert_eq!(migration(code), StoreError::Database { code });
+        }
+        assert_eq!(migration(ffi::SQLITE_ERROR), StoreError::Migration);
     }
 
     #[test]

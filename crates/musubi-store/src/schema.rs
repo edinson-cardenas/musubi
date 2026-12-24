@@ -5,11 +5,13 @@
 //!
 //! 1. La ruta y sus `-wal`/`-shm` deben ser archivos regulares, y SQLite la
 //!    abre con `SQLITE_OPEN_NOFOLLOW`.
-//! 2. Antes de leer nada: `trusted_schema=OFF`, `SQLITE_DBCONFIG_DEFENSIVE`
-//!    y `cell_size_check=ON`.
-//! 3. Se comprueba el tipo de base (`application_id`) y que su versión
-//!    (`user_version`) no es posterior a la que conoce este binario.
-//! 4. `quick_check` y comparación de tablas, índices y disparadores con los
+//! 2. Si la base ya existe, se comprueba el tipo (`application_id`) y que su
+//!    versión (`user_version`) no es posterior a la que conoce este binario,
+//!    sin crear ni modificar ningún archivo (véase `header`).
+//! 3. En la conexión, antes de leer nada: `trusted_schema=OFF`,
+//!    `SQLITE_DBCONFIG_DEFENSIVE` y `cell_size_check=ON`.
+//! 4. De nuevo el tipo y la versión, ya en la instantánea de la conexión,
+//!    `quick_check` y comparación de tablas, índices y disparadores con los
 //!    que producen las migraciones hasta la versión declarada.
 //! 5. `foreign_keys=ON` y `journal_mode=WAL` comprobados, `synchronous=FULL`
 //!    y un tiempo de espera ante bloqueos.
@@ -25,14 +27,15 @@
 //! eso una migración repetida debe fallar siempre: lo comprueba la prueba
 //! `a_repeated_migration_always_fails`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rusqlite::config::DbConfig;
-use rusqlite::{Connection, OpenFlags, TransactionBehavior};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior, ffi};
 use rusqlite_migration::{M, Migrations};
 
 use crate::error::{DatabaseKind, StoreError};
+use crate::header::read_identity;
 use crate::paths::regular_file_or_missing;
 
 /// Espera ante una base bloqueada por otra conexión.
@@ -445,22 +448,77 @@ pub(crate) enum OpenMode {
     Existing,
 }
 
+/// Comprueba, sin crear ni modificar ningún archivo, que `path` es una base
+/// `kind` de una versión admitida. Tampoco toca sus `-wal` y `-shm`.
+///
+/// No sustituye las comprobaciones de [`open`]: solo permite rechazar un
+/// archivo ajeno antes de escribir junto a él.
+pub(crate) fn check_file(path: &Path, kind: DatabaseKind) -> Result<(), StoreError> {
+    if !regular_file_or_missing(path)? {
+        return Err(StoreError::NotFound { entity: "la base" });
+    }
+    check_companions(path)?;
+    let declared = read_identity(path, &companion(path, "-wal"))
+        .map_err(|error| not_a_database(kind, opening_error(path, error)))?;
+    // Musubi nunca deja en su destino una base sin inicializar.
+    if declared.user_version == 0 {
+        return Err(StoreError::WrongDatabase { expected: kind });
+    }
+    check_declared(
+        kind,
+        declared.application_id,
+        i64::from(declared.user_version),
+    )
+}
+
+fn companion(path: &Path, suffix: &str) -> PathBuf {
+    let mut companion = path.as_os_str().to_owned();
+    companion.push(suffix);
+    companion.into()
+}
+
+/// Exige que los archivos auxiliares de la base, si existen, sean regulares.
+/// Devuelve si hay alguno.
+pub(crate) fn check_companions(path: &Path) -> Result<bool, StoreError> {
+    let mut found = false;
+    for suffix in ["-wal", "-shm", "-journal"] {
+        found |= regular_file_or_missing(&companion(path, suffix))?;
+    }
+    Ok(found)
+}
+
+/// Precisa un fallo al abrir `path`: SQLite devuelve el mismo código si el
+/// archivo falta que si existe y no se puede abrir.
+fn opening_error(path: &Path, error: StoreError) -> StoreError {
+    match error {
+        StoreError::Database {
+            code: ffi::SQLITE_CANTOPEN_SYMLINK,
+        } => StoreError::UnsafePath,
+        StoreError::Database { code } if code & 0xff == ffi::SQLITE_CANTOPEN => {
+            match regular_file_or_missing(path) {
+                Ok(true) => error,
+                Ok(false) => StoreError::NotFound { entity: "la base" },
+                Err(other) => other,
+            }
+        }
+        other => other,
+    }
+}
+
 /// Abre y migra una base, con los ajustes de §6.2 en la conexión.
 pub(crate) fn open(
     path: &Path,
     kind: DatabaseKind,
     mode: OpenMode,
 ) -> Result<Connection, StoreError> {
-    let exists = regular_file_or_missing(path)?;
-    match (mode, exists) {
-        (OpenMode::Create, true) => return Err(StoreError::AlreadyExists),
-        (OpenMode::Existing, false) => return Err(StoreError::NotFound { entity: "la base" }),
-        _ => {}
-    }
-    for suffix in ["-wal", "-shm", "-journal"] {
-        let mut companion = path.as_os_str().to_owned();
-        companion.push(suffix);
-        regular_file_or_missing(Path::new(&companion))?;
+    match mode {
+        OpenMode::Existing => check_file(path, kind)?,
+        OpenMode::Create => {
+            if regular_file_or_missing(path)? {
+                return Err(StoreError::AlreadyExists);
+            }
+            check_companions(path)?;
+        }
     }
     let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE
         | OpenFlags::SQLITE_OPEN_NO_MUTEX
@@ -468,14 +526,8 @@ pub(crate) fn open(
     if mode == OpenMode::Create {
         flags |= OpenFlags::SQLITE_OPEN_CREATE;
     }
-    let mut connection = Connection::open_with_flags(path, flags).map_err(|error| {
-        match StoreError::from(error) {
-            StoreError::Database { code } if code & 0xff == rusqlite::ffi::SQLITE_CANTOPEN => {
-                StoreError::NotFound { entity: "la base" }
-            }
-            other => other,
-        }
-    })?;
+    let mut connection = Connection::open_with_flags(path, flags)
+        .map_err(|error| opening_error(path, error.into()))?;
     harden(&connection)?;
     connection.busy_timeout(BUSY_TIMEOUT)?;
     let mut version = verify(&connection, kind)?;
@@ -529,9 +581,10 @@ fn harden(connection: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-fn not_a_database(kind: DatabaseKind) -> impl Fn(rusqlite::Error) -> StoreError {
-    move |error| match StoreError::from(error) {
-        StoreError::Database { code } if code & 0xff == rusqlite::ffi::SQLITE_NOTADB => {
+/// Un archivo que no es de SQLite tampoco es una base de Musubi.
+fn not_a_database(kind: DatabaseKind, error: StoreError) -> StoreError {
+    match error {
+        StoreError::Database { code } if code & 0xff == ffi::SQLITE_NOTADB => {
             StoreError::WrongDatabase { expected: kind }
         }
         other => other,
@@ -541,22 +594,28 @@ fn not_a_database(kind: DatabaseKind) -> impl Fn(rusqlite::Error) -> StoreError 
 /// Comprueba la identidad y la versión antes de modificar el archivo y
 /// devuelve la versión declarada.
 fn check_identity(connection: &Connection, kind: DatabaseKind) -> Result<i64, StoreError> {
-    let version: i64 = connection
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .map_err(not_a_database(kind))?;
-    let application_id: i32 = connection
-        .pragma_query_value(None, "application_id", |row| row.get(0))
-        .map_err(not_a_database(kind))?;
+    let read = |sql: &str| -> Result<i64, StoreError> {
+        connection
+            .query_row(sql, [], |row| row.get(0))
+            .map_err(|error| not_a_database(kind, error.into()))
+    };
+    let version = read("PRAGMA user_version")?;
+    let application_id = i32::try_from(read("PRAGMA application_id")?)
+        .map_err(|_| StoreError::WrongDatabase { expected: kind })?;
     if version == 0 {
         // Una base sin versión solo se inicializa si está vacía.
-        let objects: i64 = connection
-            .query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))
-            .map_err(not_a_database(kind))?;
+        let objects = read("SELECT count(*) FROM sqlite_schema")?;
         if objects > 0 || (application_id != 0 && application_id != kind.application_id()) {
             return Err(StoreError::WrongDatabase { expected: kind });
         }
         return Ok(0);
     }
+    check_declared(kind, application_id, version)?;
+    Ok(version)
+}
+
+/// Comprueba el tipo y la versión que declara una base ya inicializada.
+fn check_declared(kind: DatabaseKind, application_id: i32, version: i64) -> Result<(), StoreError> {
     if application_id != kind.application_id() {
         return Err(StoreError::WrongDatabase { expected: kind });
     }
@@ -566,7 +625,7 @@ fn check_identity(connection: &Connection, kind: DatabaseKind) -> Result<i64, St
             supported: kind.schema_version(),
         });
     }
-    Ok(version)
+    Ok(())
 }
 
 /// `PRAGMA quick_check`: estructura de páginas, índices y restricciones.

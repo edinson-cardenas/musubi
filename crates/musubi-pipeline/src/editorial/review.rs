@@ -132,7 +132,7 @@ pub enum ReviewBlock {
 }
 
 /// Estado de revisión que vale ahora mismo.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum EffectiveReview {
     Pending,
     Reviewed,
@@ -552,7 +552,7 @@ pub(crate) fn has_publishable_regions(page: &PageContent) -> bool {
     page.regions.iter().any(is_publishable)
 }
 
-fn is_publishable(region: &TextRegion) -> bool {
+pub(crate) fn is_publishable(region: &TextRegion) -> bool {
     match region.kind().value() {
         RegionKind::Ignore => false,
         // Una propuesta de ignorarlo todavía la tiene que confirmar el editor.

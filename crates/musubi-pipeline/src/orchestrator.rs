@@ -27,6 +27,12 @@
 //! revisiones afectadas. Ninguna huella lee esas marcas, salvo la de `export`,
 //! así que no provocan trabajo.
 //!
+//! **Intervalo.** [`RunOptions::from`] y [`RunOptions::until`] limitan las
+//! etapas que se planifican, ejecutan o envían. Antes de empezar se comprueba
+//! que la primera etapa tenga vigentes las entradas que esta ejecución no va a
+//! producir; si falta alguna, no se cambia nada. Lo vigente se reutiliza
+//! también dentro del intervalo.
+//!
 //! **Cancelación.** El token impide admitir unidades nuevas y descarta los
 //! resultados que terminen después. Las unidades ya confirmadas se conservan.
 
@@ -44,6 +50,7 @@ use crate::cancel::CancellationToken;
 use crate::config::PipelineConfig;
 use crate::editorial::SceneReader;
 use crate::fingerprint::{STAGE_ORDER, compute_plan};
+use crate::interval::check_options;
 use crate::progress::ProgressSink;
 use crate::report::RunReport;
 use crate::run::Run;
@@ -67,6 +74,11 @@ pub struct RunOptions {
     pub relaunch_stale: bool,
     /// Relanza unidades remotas concretas, inciertas u obsoletas.
     pub relaunch: BTreeSet<UnitKey>,
+    /// Primera etapa que se puede ejecutar. Sus entradas anteriores deben
+    /// estar vigentes.
+    pub from: Option<StageKind>,
+    /// Última etapa que se puede ejecutar.
+    pub until: Option<StageKind>,
     /// Señal de cancelación cooperativa.
     pub cancel: CancellationToken,
 }
@@ -79,6 +91,8 @@ impl fmt::Debug for RunOptions {
             .field("relaunch_uncertain", &self.relaunch_uncertain)
             .field("relaunch_stale", &self.relaunch_stale)
             .field("relaunch", &self.relaunch.len())
+            .field("from", &self.from)
+            .field("until", &self.until)
             .field("cancel", &self.cancel)
             .finish()
     }
@@ -114,6 +128,18 @@ impl RunOptions {
     pub fn relaunch(mut self, key: UnitKey) -> Self {
         self.relaunch.insert(key);
         self
+    }
+
+    /// Limita la ejecución a las etapas de `from` a `until`, ambas incluidas.
+    pub fn between(mut self, from: Option<StageKind>, until: Option<StageKind>) -> Self {
+        self.from = from;
+        self.until = until;
+        self
+    }
+
+    /// La etapa está dentro del intervalo.
+    pub fn includes(&self, stage: StageKind) -> bool {
+        self.from.is_none_or(|from| from <= stage) && self.until.is_none_or(|until| stage <= until)
     }
 
     pub fn cancellation(&self) -> CancellationToken {
@@ -185,32 +211,51 @@ impl Orchestrator {
         plan_project(project, &self.config)
     }
 
+    /// Etapas que esta configuración no puede ejecutar, en su orden. La
+    /// importación hace el trabajo de `Ingest` y no cuenta.
+    pub fn unavailable_stages(&self) -> Vec<StageKind> {
+        STAGE_ORDER
+            .into_iter()
+            .filter(|stage| *stage == StageKind::Export || self.registry.driver(*stage).is_none())
+            .collect()
+    }
+
+    /// Comprueba las opciones que no dependen del proyecto, para poder
+    /// rechazarlas antes de crearlo. [`Self::run_blocking`] las comprueba
+    /// siempre.
+    pub fn check_options(&self, options: &RunOptions) -> Result<(), PipelineError> {
+        Ok(check_options(options, &self.registry)?)
+    }
+
     /// Entrada bloqueante compartida por la CLI y por la entrada asíncrona.
     ///
-    /// Con autorización y algún ejecutor remoto registrado reserva el proyecto
-    /// mientras dura: si ya hay otra ejecución remota, falla con
+    /// Con autorización y algún ejecutor remoto dentro del intervalo reserva el
+    /// proyecto mientras dura: si ya hay otra ejecución remota, falla con
     /// [`musubi_store::StoreError::RemoteRunInProgress`] sin ejecutar nada.
+    ///
+    /// Si a la primera etapa del intervalo le faltan entradas, falla con
+    /// [`PipelineError::MissingInputs`] sin cambiar nada.
     pub fn run_blocking(
         &self,
         project: &mut Project,
         options: &RunOptions,
         progress: Option<&dyn ProgressSink>,
     ) -> Result<RunReport, PipelineError> {
-        if options.local_only && options.authorization.is_some() {
-            return Err(PipelineError::InvalidOptions(
-                "--local-only no admite autorización remota",
-            ));
-        }
+        self.check_options(options)?;
         let has_remote_driver = [StageKind::Bible, StageKind::Translate]
             .into_iter()
-            .any(|stage| self.registry.driver(stage).is_some());
+            .any(|stage| options.includes(stage) && self.registry.driver(stage).is_some());
         let _remote_run = (options.authorization.is_some() && has_remote_driver)
             .then(|| project.begin_remote_run())
             .transpose()?;
         let mut run = Run::new(project, &self.config, &self.registry, options, progress)?;
+        run.check_interval()?;
         run.settle_reviews()?;
         let settled = run.revision();
-        for stage in STAGE_ORDER {
+        for stage in STAGE_ORDER
+            .into_iter()
+            .filter(|stage| options.includes(*stage))
+        {
             if let Some(driver) = self.registry.driver(stage) {
                 run.stage(stage, driver)?;
             }

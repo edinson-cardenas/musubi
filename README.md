@@ -4,7 +4,7 @@ Musubi traduce y rotula manga del japonés o del inglés al español. Ofrece una
 
 ## Estado
 
-El proyecto está en el Sprint 1. La CLI genera un borrador PDF desde una carpeta de imágenes e instala y verifica modelos. Un ensayo independiente ejecuta inferencia ONNX en CPU. El proyecto ya se guarda en SQLite, y el orquestador reanuda ejecuciones y admite ediciones con historial, deshacer y aprobación. Esa parte se prueba con etapas simuladas: aún no está conectada a la CLI ni a los modelos.
+El Sprint 1 está implementado hasta S1.5. S1.6 tiene el recorrido de CLI de creación, reanudación e inspección implementado, pero su cierre documental y de revisión sigue pendiente. También instala y verifica modelos. El proyecto se guarda en SQLite, y el orquestador reanuda ejecuciones y admite ediciones con historial, deshacer y aprobación. La detección, el OCR, la limpieza y la traducción aún no están implementados: el flujo completo se prueba con etapas simuladas.
 
 | Tarea | Estado |
 |-------|--------|
@@ -33,7 +33,7 @@ La evidencia de cada tarea está en los registros del [Sprint 0](docs/validacion
 
 | Ruta | Contenido |
 |------|-----------|
-| `crates/` | Workspace de Rust. Sus miembros incluyen `musubi-cli`, `musubi-domain`, `musubi-ingest`, `musubi-vision`, `musubi-typeset` y `musubi-pipeline`. `musubi-store` y `musubi-agents` están reservados para tareas siguientes |
+| `crates/` | Workspace de Rust. Sus miembros incluyen `musubi-cli`, `musubi-domain`, `musubi-store`, `musubi-ingest`, `musubi-vision`, `musubi-typeset` y `musubi-pipeline`. `musubi-agents` está reservado para el Sprint 5 |
 | `apps/musubi-desktop/` | Reservado para el editor Tauri con React y TypeScript |
 | `models/` | Manifiesto de modelos. Los pesos se descargan con `musubi init-models` y no se versionan |
 | `experiments/` | Ensayos y scripts de evidencia del Sprint 0 |

@@ -43,7 +43,7 @@ pub struct PlannedUnit {
 }
 
 /// Estado de una unidad al comparar el plan con lo persistido.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PlanState {
     /// No hay estado persistido para sus entradas.
     Pending,
