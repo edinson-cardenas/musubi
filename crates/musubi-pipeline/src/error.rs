@@ -50,6 +50,9 @@ impl IngestFailure {
             IngestError::NoPngPages { .. } => Self::NoPngPages,
             IngestError::ReadPage { .. } => Self::ReadPage { page },
             IngestError::DecodePage { .. } => Self::DecodePage { page },
+            IngestError::ImageDecode { .. } => Self::DecodePage { page },
+            IngestError::ImageEncode { .. } => Self::DecodePage { page },
+            IngestError::UnsupportedImage { .. } => Self::DecodePage { page },
             IngestError::PageTooLarge { .. } => Self::PageTooLarge { page },
         }
     }
@@ -62,8 +65,8 @@ fn unsupported_images(formats: usize, links: usize) -> String {
     [
         count(
             formats,
-            "archivo JPG, JPEG o WEBP",
-            "archivos JPG, JPEG o WEBP",
+            "archivo TIFF, GIF, BMP o AVIF",
+            "archivos TIFF, GIF, BMP o AVIF",
         ),
         count(links, "enlace", "enlaces"),
     ]

@@ -26,7 +26,7 @@ use musubi_domain::{
     IdGenerator, Page, PageContent, PageDimensions, PageId, ResolutionOrigin, Series, SeriesId,
     SourceLanguage, StageKind, StyleGuide, TargetLanguage,
 };
-use musubi_ingest::{IngestError, PngFolder, PngPage, read_png_page, scan_png_folder};
+use musubi_ingest::{IngestError, PngFolder, PngPage, read_page, scan_png_folder};
 use musubi_store::{
     CommandKind, DatabaseFailure, PROJECT_DATABASE, Project, PublishedAsset, Revisions,
     SeriesSnapshot, SeriesStore, StoreError, SystemIdGenerator, sha256, sha256_reader,
@@ -90,7 +90,10 @@ pub struct ImportedProject {
 
 /// Página comprobada. No retiene la imagen.
 struct CheckedPage {
+    #[allow(dead_code)]
     path: PathBuf,
+    bytes: Vec<u8>,
+    original_fingerprint: Fingerprint,
     fingerprint: Fingerprint,
     byte_len: u64,
     dimensions: PageDimensions,
@@ -354,13 +357,13 @@ fn check_pages(
     }
     let mut pages: Vec<&Page> = content.pages.iter().map(|page| &page.page).collect();
     pages.sort_by_key(|page| page.number());
-    for (page, (existing, path)) in (1..).zip(pages.into_iter().zip(paths)) {
+    for (number, (existing, path)) in (1..).zip(pages.into_iter().zip(paths)) {
         check_cancelled(cancel)?;
-        let (fingerprint, _) = File::open(path)
-            .and_then(sha256_reader)
-            .map_err(|_| IngestFailure::ReadPage { page })?;
+        let input_page =
+            read_page(&path).map_err(|error| IngestFailure::classify(&error, number))?;
+        let fingerprint = sha256(&input_page.bytes);
         if fingerprint != existing.source().fingerprint {
-            return Err(ProjectMismatch::Page { page }.into());
+            return Err(ProjectMismatch::Page { page: number }.into());
         }
     }
     Ok(())
@@ -387,7 +390,7 @@ fn checked_pages(
     input: &Path,
     cancel: &CancellationToken,
 ) -> Result<Vec<CheckedPage>, PipelineError> {
-    check_page_files(list_pages(input)?, cancel, read_png_page)
+    check_page_files(list_pages(input)?, cancel, read_page)
 }
 
 fn check_page_files(
@@ -401,8 +404,15 @@ fn check_page_files(
             check_cancelled(cancel)?;
             let _span = tracing::debug_span!("pipeline.import.check", page = number).entered();
             let page = read(&path).map_err(|error| IngestFailure::classify(&error, number))?;
+            check_cancelled(cancel)?;
             Ok(CheckedPage {
+                original_fingerprint: sha256_reader(
+                    File::open(&path).map_err(|_| IngestFailure::ReadPage { page: number })?,
+                )
+                .map(|(fingerprint, _)| fingerprint)
+                .map_err(|_| IngestFailure::ReadPage { page: number })?,
                 path,
+                bytes: page.bytes.clone(),
                 fingerprint: sha256(&page.bytes),
                 byte_len: page.bytes.len() as u64,
                 dimensions: page.dimensions,
@@ -440,8 +450,21 @@ fn publish_pages(
         check_cancelled(cancel)?;
         let id = PageId::generate(&mut ids);
         let _span = tracing::debug_span!("pipeline.import.publish", page = %id, number).entered();
-        let file = File::open(&page.path).map_err(|_| IngestFailure::ReadPage { page: number })?;
-        let source = publish(project, id, page, number, file)?;
+        let original = sha256_reader(
+            File::open(&page.path).map_err(|_| IngestFailure::ReadPage { page: number })?,
+        )
+        .map_err(|_| IngestFailure::ReadPage { page: number })?
+        .0;
+        if original != page.original_fingerprint {
+            return Err(IngestFailure::PageChanged { page: number }.into());
+        }
+        let source = publish(
+            project,
+            id,
+            page,
+            number,
+            std::io::Cursor::new(page.bytes.clone()),
+        )?;
         let number = u32::try_from(number)
             .ok()
             .and_then(NonZeroU32::new)
@@ -650,6 +673,8 @@ mod tests {
             project,
             page: CheckedPage {
                 path,
+                bytes: bytes.clone(),
+                original_fingerprint: sha256(&bytes),
                 fingerprint: sha256(&bytes),
                 byte_len: bytes.len() as u64,
                 dimensions,
@@ -728,9 +753,12 @@ mod tests {
     fn cancelling_during_the_last_page_creates_and_confirms_nothing() {
         // Al comprobarla, antes de crear el proyecto.
         let cancel = CancellationToken::new();
-        let paths = vec![PathBuf::from("1.png"), PathBuf::from("2.png")];
+        let folder = tempfile::tempdir().unwrap();
+        let paths = vec![folder.path().join("1.png"), folder.path().join("2.png")];
+        fs::write(&paths[0], b"1").unwrap();
+        fs::write(&paths[1], b"2").unwrap();
         let checked = check_page_files(paths, &cancel, |path| {
-            if path == Path::new("2.png") {
+            if path.ends_with("2.png") {
                 cancel.cancel();
             }
             Ok(png_page(b"imagen"))

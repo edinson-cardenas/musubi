@@ -849,7 +849,7 @@ fn a_reused_default_series_is_announced_only_when_the_pages_are_imported() {
 #[test]
 fn a_folder_with_unsupported_images_says_how_many_there_are() {
     let workspace = Workspace::new();
-    for name in ["a.jpg", "b.webp"] {
+    for name in ["a.tiff", "b.gif"] {
         fs::write(workspace.input().join(name), "").unwrap();
     }
     fs::write(workspace.input().join("notas.txt"), "").unwrap();
@@ -857,10 +857,9 @@ fn a_folder_with_unsupported_images_says_how_many_there_are() {
     let output = workspace.musubi(&workspace.create());
     assert_eq!(output.code, 1, "{output:?}");
     assert!(
-        output.err.contains("2 archivos JPG, JPEG o WEBP"),
+        output.err.contains("2 archivos TIFF, GIF, BMP o AVIF"),
         "{output:?}"
     );
-    assert!(output.err.contains("a PNG"), "{output:?}");
     assert_eq!(workspace.tree(), before);
 }
 

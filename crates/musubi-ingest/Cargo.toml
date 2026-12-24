@@ -9,6 +9,8 @@ license.workspace = true
 [dependencies]
 musubi-domain.workspace = true
 natord.workspace = true
+image.workspace = true
+moxcms.workspace = true
 png.workspace = true
 thiserror.workspace = true
 

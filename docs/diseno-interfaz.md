@@ -10,6 +10,15 @@ Notas previas al diseño. Las pantallas llegan en S2.3 y el editor completo en e
 - Koharu como referencia de diseño.
 - Cada apartado (manga, manhwa y novela ligera) muestra las herramientas que mejor le corresponden.
 
+## Decisiones del usuario (2026-12-23)
+
+- Tema inicial: el de Windows, con claro y oscuro configurables en Ajustes.
+- Revisión disponible en los dos sitios: panel rápido en el editor y pantalla completa.
+- Las opciones del texto seleccionado se muestran en el panel derecho.
+- Personalización: mover paneles, elegir herramientas de la barra y guardar espacios de trabajo con nombre.
+
+Los bocetos están aparcados porque les falta pulido (2026-12-24). No se diseñan pantallas en esta entrega.
+
 ## Qué se vio en Koharu
 
 Revisión del 2026-12-23 de la captura del README, la documentación y el componente `Editor.tsx`, en el commit `522efea8dd2d4ff726f4252262f2b358c0fb3965`. No se instaló ni se ejecutó el programa. Sirve de inspiración: reutilizar su código o sus recursos exige la revisión de licencias descrita en [S0.6](validacion/sprint-0.md#s06-revisión-de-koharu).
@@ -72,7 +81,6 @@ Reglas:
 
 ## Por decidir al diseñar
 
-- Qué se puede personalizar: tema, color de acento, atajos, posición y visibilidad de paneles o espacios de trabajo guardados.
-- Tema por defecto y color del lienzo.
+- Color de acento, atajos y color del lienzo.
 - Si el modo de novela ligera comparte ventana con el editor de páginas o tiene la suya.
 - Si clonar y lazo entran en el MVP. §6.9 solo pide repintar y restaurar la limpieza.
