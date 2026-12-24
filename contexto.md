@@ -1,6 +1,6 @@
 # MUSUBI — Especificación Técnica y Contexto de Desarrollo
 
-> **Versión:** 2.3 · **Fecha:** 2026-12-01, actualizada el 2026-12-03 con la decisión de S0.5 · **Estado:** borrador de especificación
+> **Versión:** 2.3 · **Fecha:** 2026-12-01, actualizada el 2026-12-03 con la decisión de S0.5 y el 2026-12-23 con D8 · **Estado:** borrador de especificación
 >
 > Esta es la especificación de Musubi para el equipo editorial y de desarrollo. Las reglas **DEBE / NUNCA** y las decisiones confirmadas (§11.1) rigen la implementación. Las decisiones y validaciones pendientes tienen la evidencia esperada en §11.2. El [plan de trabajo](plan-de-trabajo.md) mantiene la secuencia de implementación, sus dependencias y sus criterios de cierre.
 
@@ -76,7 +76,7 @@ Para las decisiones lingüísticas se aplica, en este orden, la guía efectiva d
 
 ### 2.3 Onomatopeyas (SFX)
 * **NUNCA** se borran ni se redibujan. El arte original queda intacto.
-* Se coloca una etiqueta con la traducción breve, en **MAYÚSCULAS**, en la zona libre adyacente (`sfx_anchor`), con fuente estilizada y contorno contrastante.
+* Se coloca una etiqueta con la traducción breve, en **MAYÚSCULAS**, en la zona libre adyacente (`sfx_anchor`), con fuente estilizada y contorno contrastante. Si hay un estilo sugerido (D8), se aplica a la etiqueta. El dibujo original no cambia.
 * Una SFX que se repite (`ドドドド`) se traduce una sola vez, con la repetición expresada en la etiqueta (`¡BUM BUM BUM!`).
 
 ### 2.4 Texto de fondo (`BackgroundText`)
@@ -238,8 +238,20 @@ pub struct TextRegion {
     pub speaker: OptionalField<CharacterId>,
     pub register: OptionalField<Register>,
     pub sfx_anchor: OptionalField<Point>,
+    pub lettering: LetteringStyle,                // estilo de rotulación (D8, desde S6.8)
     pub review: Review,                           // `Stage` se deriva de las salidas vigentes
     pub issues: BTreeSet<Issue>,
+}
+
+// Cada rasgo se propone y se protege por separado. `Unset` usa la guía.
+pub struct LetteringStyle {
+    pub font: OptionalField<FontFace>,
+    pub size: OptionalField<FontSizePt>,
+    pub fill: OptionalField<Color>,
+    pub outline: OptionalField<Outline>,          // color y grosor, o sin contorno
+    pub emphasis: OptionalField<TextStyle>,       // negrita y cursiva
+    pub align: OptionalField<Align>,
+    pub rotation: OptionalField<RotationDeg>,
 }
 
 pub struct CulturalNote {
@@ -330,7 +342,7 @@ MiSerie_cap01.musubi/
 ```
 En `project.sqlite` se guardan las referencias a recursos y sus roles. Los originales son inmutables. Al producir un derivado, se escribe y sincroniza un archivo temporal en el mismo volumen y se publica como recurso inmutable antes de confirmar la referencia en SQLite. La recuperación comprueba las referencias y puede retirar recursos huérfanos solo cuando ninguna revisión o historial los necesita. La compactación de derivados sustituidos sigue la misma regla: solo borra lo que no usan el estado actual, ningún evento ni ninguna revisión.
 
-El glosario y los personajes de la serie viven en `series.sqlite`, compartido por los capítulos. El proyecto registra qué versión de la serie usa y guarda los datos necesarios para reproducir sus entradas. Adoptar una nueva versión en el capítulo activa la invalidación de §5.1. Una operación del capítulo se confirma en su propia base. Aplicar sugerencias a la serie es un comando editorial separado, porque WAL garantiza atomicidad por base y las escrituras entre las dos bases pueden confirmarse por separado. Los proyectos activos se abren en almacenamiento local. [SQLite WAL](https://sqlite.org/wal.html#overview).
+El glosario y los personajes de la serie viven en `series.sqlite`, compartido por los capítulos. El proyecto registra qué versión de la serie usa y guarda los datos necesarios para reproducir sus entradas. Adoptar una nueva versión en el capítulo activa la invalidación de §5.1. Una operación del capítulo se confirma en su propia base. Aplicar sugerencias a la serie es un comando editorial separado, porque WAL garantiza atomicidad por base y las escrituras entre las dos bases pueden confirmarse por separado. Los proyectos activos se abren en almacenamiento local: la CLI rechaza un proyecto o una serie en una ruta de red y avisa, sin detenerse, si están en una carpeta de OneDrive (decisión del usuario del 2026-12-23). [SQLite WAL](https://sqlite.org/wal.html#overview).
 
 ---
 
@@ -344,10 +356,11 @@ El glosario y los personajes de la serie viven en `series.sqlite`, compartido po
 | `panels_order` | vision | Página | Origen, geometría y ajustes editoriales → viñetas y orden total de lectura |
 | `classify` | vision | Región | Cajas, máscaras y rasgos visuales → `RegionKind` heurístico |
 | `ocr` | vision | Región | Origen, caja efectiva e idioma → texto fuente y confianza. Usa el origen, sin depender del tipo sugerido después por el LLM |
+| `text_style` | vision | Región | Origen, caja efectiva y máscara de texto → rasgos visuales del texto original y confianza (D8) |
 | `bible` | agents | Capítulo | Guion ordenado, tipos heurísticos o humanos, contexto de serie y configuración → biblia y sugerencias de tipo |
 | Clasificación efectiva | pipeline | Región | Tipo humano o combinación de heurística y sugerencia vigente → `kind` utilizable y decisión de limpieza |
 | `clean` | vision | Página | Origen, clasificación efectiva, máscaras y parches → arte limpio |
-| `budget` | typeset | Región | Contorno útil y tipografía → `max_chars` para los tipos que lo requieren |
+| `budget` | typeset | Región | Contorno útil, guía tipográfica y estilo de la región → `max_chars` para los tipos que lo requieren |
 | `translate` | agents | Lote | Contexto fijo del capítulo y datos de las regiones elegibles → traducciones, propuestas de notas y glosario |
 | Resolver notas | pipeline | Capítulo | Texto traducido, propuestas, anclajes y orden → notas incluidas y conflictos |
 | `sfx_anchor` | vision | Página | Origen, zonas ocupadas y medidas de las etiquetas visibles → anclas |
@@ -382,6 +395,7 @@ Se invalidan las unidades que leen el valor cambiado. Si una salida derivada cam
 | Traducción, ancla manual o zona ocupada | Escena y, cuando cambian medidas u obstáculos, anclas automáticas de la página. Un cambio de término u orden vuelve a resolver las notas afectadas |
 | Contenido, inclusión, exclusión, anclaje o destino de una nota. Posición de banda o modo de notas | Banda y llamadas de las páginas afectadas. Con numeración por capítulo, también las llamadas y páginas de notas que cambien. Una aprobación sin cambio de presentación actualiza solo la elegibilidad de exportación |
 | Fuente, tamaño o guía tipográfica | Presupuestos, etiquetas y escenas que usen esa configuración. B queda obsoleta solo en las unidades cuyas entradas efectivas cambien |
+| Estilo de rotulación de una región, sugerido o humano | Presupuesto de la región si cambian la fuente, el énfasis o el tamaño. Etiqueta y escena de la página. B queda obsoleta solo si cambia `max_chars` |
 | Parche de limpieza | Arte limpio y revisión de la página, según la base de arte que se incluya en la escena |
 
 `bible` y `translate` se relanzan solo a petición del usuario. Autorizar el envío remoto no equivale a esa petición: la autorización permite enviar las unidades pendientes, y las obsoletas requieren además pedir su relanzamiento (decisión del 2026-12-22). Cuando una dependencia queda obsoleta se retiran las aprobaciones afectadas antes de permitir una exportación final. Qué aprobaciones de traducciones y notas automáticas se ven afectadas lo fija §4.4.
@@ -413,6 +427,7 @@ Sin dependencias de E/S. El dominio contiene las reglas puras de edición, recon
   * El renderizado usa 300 DPI por defecto. Las dimensiones físicas provienen del área visible y la rotación del PDF (§4.2).
   * El paquete instala una versión de PDFium fijada y validada por plataforma de distribución.
 * **Carpetas:** `PNG`/`JPG`/`JPEG`/`WEBP`, ordenadas con `natord` y un desempate estable por nombre. Si la imagen no trae resolución utilizable, se aplica el DPI de ingesta y se registra como asumido.
+  * Si la carpeta contiene imágenes que no se pueden importar (enlaces o formatos que aún no se admiten), no se crea ni se cambia nada y el error indica cuántas son. Hasta S2.1 solo se admite PNG. Los demás archivos se ignoran. Decisión del usuario del 2026-12-23.
 * **Color:**
   * Se convierte al espacio de trabajo (sRGB) respetando el perfil ICC si existe.
   * Una página en escala de grises se mantiene en escala de grises para no inflar la exportación.
@@ -464,6 +479,13 @@ Sin dependencias de E/S. El dominio contiene las reglas puras de edición, recon
 * `manga-ocr` no da una confianza directa: se deriva de las probabilidades de los tokens decodificados y se calibra con el *golden set*.
 * Japonés vertical con `manga-ocr`. Las reglas por idioma pueden retirar furigana cuando lo identifican con certeza. Se conserva la lectura original para cotejar casos dudosos.
 * Si el OCR de una SFX es dudoso, se añade `LowOcrConfidence` y esa región queda fuera del lote de traducción hasta que el editor confirme o corrija la lectura.
+
+**Estilo del texto original (`text_style`, D8).** Se mide en local sobre la imagen de origen y dentro de la máscara de texto, sin enviar nada a un proveedor:
+* color del texto, y color y grosor del contorno si lo hay;
+* altura de los caracteres, rotación, alineación y grosor del trazo;
+* clase de letra: normal, redondeada, de pincel, manuscrita o gruesa. La técnica de clasificación se decide en el Sprint 6 (§11.2).
+
+Cada rasgo lleva su confianza. Si falta la máscara o la confianza es baja, el rasgo queda sin propuesta.
 
 **Limpieza híbrida** (solo `DialogueBubble`, `ThoughtBubble` y `NarrationBox`):
 1. **Área autorizada** = máscara de texto dilatada (2–4 px en la resolución de referencia de 300 DPI), intersectada con la máscara apta del globo y recortada para excluir zonas protegidas. Son zonas protegidas las SFX, el texto de fondo, las regiones que podrían pertenecer a esos tipos y las regiones descartadas por el editor. Si su máscara de texto no es fiable, se protege su caja.
@@ -543,6 +565,13 @@ Sin dependencias de E/S. El dominio contiene las reglas puras de edición, recon
 * Se verifica la cobertura de glifos (§2.6) al importar y al componer con fuentes de sustitución autorizadas. Un glifo sin alternativa genera `MissingGlyph`.
 * Se incrustan como subconjunto en el PDF con un mapa Unicode que conserve el texto buscable.
 
+**Estilo sugerido (D8).** Al colocar una traducción, `typeset` convierte los rasgos de `text_style` en una propuesta de fuente, tamaño, color, contorno, énfasis, alineación y rotación. Decisión del usuario del 2026-12-23.
+* La fuente se elige por clase de letra y tipo de región entre las del manifiesto, con licencia válida y la cobertura de §2.6. No se intenta identificar la fuente original.
+* El tamaño original es una referencia. El ajuste a la forma del globo y los límites de la guía mandan, y nunca se baja de `min_pt`. Un tamaño fijado por el editor que no cabe produce `Overflow`.
+* Los diálogos de una página mantienen un aspecto uniforme: una diferencia pequeña o poco fiable entre globos no cambia la fuente ni el color.
+* Si el color no contrasta lo suficiente con el fondo, se propone también un contorno.
+* Una propuesta NUNCA sustituye un rasgo fijado por el editor (§4.4). Un rasgo sin propuesta usa la guía. El editor ve qué es sugerido y puede volver a la guía.
+
 **Etiquetas SFX:** contorno (*stroke*) de color contrastante calculado sobre el fondo, y rotación opcional.
 
 **Cintillo de N. del T.:**
@@ -577,6 +606,7 @@ Sin dependencias de E/S. El dominio contiene las reglas puras de edición, recon
 ```text
 musubi init-models [--verify]
 musubi run --project cap01.musubi [--input cap01.pdf --lang ja --target es-419]
+           [--series serie.sqlite]
            [--from <etapa>] [--until <etapa>] [--local-only]
            [--allow-remote-llm] [--allow-remote-images] [--report report.json]
            [--draft --out cap01_es.pdf]
@@ -587,7 +617,9 @@ musubi bench --dataset <dir_privado>               # métricas del §9
 ```
 
 * `init-models` instala los recursos del manifiesto y verifica su SHA-256 antes de activarlos. Con `--verify` solo comprueba los recursos locales.
-* `run` crea un proyecto con `--input` o reanuda el proyecto existente. Comprueba las salidas previas necesarias para respetar `--from`. `--local-only` limita la ejecución al trabajo local y es incompatible con las opciones de envío remoto. Para detenerse tras limpiar de forma local se usa `--local-only --until clean`. Con `--draft` publica un borrador posterior al procesamiento y exige `--out`.
+* `run` crea un proyecto con `--input` o reanuda el proyecto existente. Al crear, `--series` indica el archivo de la serie, que se crea si no existe y pueden compartir varios capítulos. Sin esa opción se crea una serie nueva junto al proyecto, con su mismo nombre. Si ya existe ese archivo, se reutiliza y la CLI avisa de ello. Decisiones del usuario del 2026-12-23.
+* `--from` fija la primera etapa que se puede ejecutar y comprueba que estén vigentes las salidas previas que necesitan todas las unidades de esa primera etapa. No repite lo que está vigente: solo se rehace lo pendiente u obsoleto. Decisión del usuario del 2026-12-23.
+* `--local-only` limita la ejecución al trabajo local y es incompatible con las opciones de envío remoto. Para detenerse tras limpiar de forma local se usa `--local-only --until clean`. Con `--draft` publica un borrador posterior al procesamiento y exige `--out`.
 * `--allow-remote-llm` da consentimiento de texto para esa ejecución del proyecto y el destino resuelto en su configuración. La CLI muestra el destino efectivo antes del primer envío. Habilitar imágenes en la configuración requiere también `--allow-remote-images` para enviarlas.
 * `export` lee un proyecto existente. Sin `--draft` exige aprobaciones vigentes. La CLI de procesamiento no aprueba automáticamente materiales.
 
@@ -596,7 +628,7 @@ musubi bench --dataset <dir_privado>               # métricas del §9
 * **Panel central:**
   * Canvas por capas: `Original`, `Limpio`, `Diálogos`, `SFX`, `Notas al pie`, `Viñetas/Orden`.
   * Permite editar cajas, anclas y orden de lectura, y repintar o restaurar la limpieza.
-* **Panel derecho:** guion sincronizado en ambos sentidos con el canvas, glosario de la serie, revisión de notas y vista de la biblia. La cola enlaza cada incidencia con el elemento y la revisión que el editor puede aprobar.
+* **Panel derecho:** guion sincronizado en ambos sentidos con el canvas, glosario de la serie, revisión de notas y vista de la biblia. Al seleccionar un texto se muestra su estilo, si es sugerido, manual o de la guía, y se puede cambiar (D8). La cola enlaza cada incidencia con el elemento y la revisión que el editor puede aprobar.
 * **Técnico:**
   * Las imágenes se sirven con un protocolo URI propio (*custom protocol*) o con el *asset protocol* de Tauri, **no** por IPC en base64.
   * Tipos Rust→TS generados automáticamente (`tauri-specta` o `ts-rs`) para que el contrato no se desincronice.
@@ -640,6 +672,7 @@ Los valores son objetivos iniciales. Cada informe registra la versión de la mue
 | Traducción | Proporción de líneas automáticas aprobadas sin edición y distancia de edición normalizada respecto a la propuesta registrada | Medir y fijar objetivo tras el Sprint 6 |
 | Honoríficos y glosario | Proporción de términos aplicables conservados según la guía, con sus excepciones. Revisar los casos que el validador no pueda decidir | 100 % en casos verificables |
 | Rotulación | Proporción de regiones que requieren rótulo y obtienen una escena sin `Overflow`. Los rótulos faltantes se informan como fallos | ≥ 90 % |
+| Estilo sugerido (D8) | Exactitud de la clase de letra y diferencia de color sobre recortes de referencia anotados. Proporción de estilos sugeridos que se aprueban sin cambios | Medir línea base y fijar objetivo en el Sprint 6 |
 | Tiempo y memoria | Capítulo de 25 páginas en CPU local sin LLM, con equipo documentado. Reportar duración y pico de memoria, con arranque en frío y reutilización de caché por separado | ≤ 10 min en frío. Documentar pico de memoria |
 | Coste LLM | Suma por capítulo de las llamadas observadas, incluidas repeticiones y modo visual | Medir y mostrar estimación en Desktop |
 
@@ -670,10 +703,11 @@ El [plan de trabajo](plan-de-trabajo.md) describe los sprints 0–7, las pruebas
 | D5 | Notas al pie | `*` con una nota en la página y números con dos o más; cintillo por página, con opción de agruparlas al final del capítulo | §2.5, §6.6 |
 | D6 | Licencia del proyecto | `MIT OR Apache-2.0` (dual, a elección de quien lo use) | §8, Sprint 0 |
 | D7 | `comic-text-detector` | No se usa; se descarta definitivamente si el umbral adaptativo alcanza las métricas | §6.4, Sprint 3 |
+| D8 | Estilo de rotulación a partir del texto original | Incluido en el MVP (2026-12-23). Se sugieren fuente, tamaño, color, contorno y demás rasgos al colocar la traducción. El editor decide | §4.3, §6.4, §6.6, Sprint 6 |
 
 ### 11.2 Decisiones abiertas y validaciones técnicas
 
-Las decisiones de producto D1–D7 están confirmadas. Una nueva decisión de producto se documenta con el siguiente ID, su motivo y la evidencia para confirmarla. Las siguientes elecciones técnicas se cierran con las pruebas del [plan de trabajo](plan-de-trabajo.md).
+Las decisiones de producto D1–D8 están confirmadas. Una nueva decisión de producto se documenta con el siguiente ID, su motivo y la evidencia para confirmarla. Las siguientes elecciones técnicas se cierran con las pruebas del [plan de trabajo](plan-de-trabajo.md).
 
 | Elección pendiente | Evidencia para decidir |
 |--------------------|------------------------|
@@ -681,6 +715,7 @@ Las decisiones de producto D1–D7 están confirmadas. Una nueva decisión de pr
 | Adaptador PDF y representación de vista previa | **Cerrada en S0.5 (2026-12-03):** `krilla`, vista previa rasterizada por el backend y extracción normativa con `pdftotext -raw`. Evidencia en [la validación del Sprint 0](docs/validacion/sprint-0.md#s05-escena-pdf-y-segmentación-preliminar) |
 | Umbral adaptativo para la máscara de texto | Sprint 3. Informar cobertura y precisión sobre máscaras anotadas y resolver D7 con evidencia. Sprint 4 verifica que la limpieza respeta el área autorizada |
 | Aporte de las imágenes al proveedor remoto | Sprint 5. Comparación pareada con y sin imágenes sobre material autorizado. D2 sigue vigente |
+| Clasificación de la letra original (D8) | Sprint 6. Comparar reglas sobre el trazo con un clasificador local de licencia verificada, sobre recortes anotados, y medir exactitud, confianza y tiempo en CPU |
 
 ---
 
