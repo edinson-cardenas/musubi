@@ -278,14 +278,23 @@ fn create(
     };
     match Project::create(directory, &chapter, &series) {
         Ok(project) => Ok((project, Some(!reused))),
-        // El error que recibe quien llega tarde depende del sistema.
-        Err(error) => match existing_project(directory) {
-            Ok(Some(project)) => {
-                check_identity(&project, request)?;
-                Ok((project, None))
+        // Otro proceso puede estar en la ventana entre quitar el directorio
+        // vacío y publicar el suyo. Esperar a que aparezca evita devolver
+        // `Store::AlreadyExists` al único creador que llegó tarde.
+        Err(error) => {
+            for _ in 0..200 {
+                match existing_project(directory) {
+                    Ok(Some(project)) => {
+                        check_identity(&project, request)?;
+                        return Ok((project, None));
+                    }
+                    Ok(None) => {}
+                    Err(_) => {}
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            _ => Err(error.into()),
-        },
+            Err(error.into())
+        }
     }
 }
 
