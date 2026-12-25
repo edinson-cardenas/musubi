@@ -7,18 +7,18 @@
 //! comparten configuración, planificación de unidades, huellas canónicas,
 //! cancelación, reanudación, progreso y confirmación.
 //!
-//! **Proyectos.** [`import_project`] crea un proyecto desde una carpeta PNG o
-//! reanuda el que ya existe, [`resume_project`] reabre uno con páginas y
-//! [`open_project`] abre cualquiera para consultarlo con
+//! **Proyectos.** [`Orchestrator::import_project`] crea un proyecto desde una
+//! carpeta de imágenes o reanuda el que ya existe, [`resume_project`] reabre uno
+//! con todas sus páginas y [`open_project`] abre cualquiera para consultarlo con
 //! [`Orchestrator::summary`]. [`export_draft`] compone un borrador con las
 //! páginas del proyecto. Todas estas funciones bloquean mientras leen SQLite y
 //! los archivos: Desktop debe llamarlas en `spawn_blocking`.
 //!
-//! **Etapas sin despacho.** `Ingest` no se planifica todavía: la ingesta por
-//! unidades llega en S2.1 y no hay unidades `Ingest` en [`compute_plan`].
-//! `Export` conserva huella y plan, pero la ejecución difiere su despacho
-//! (`UnitOutcome::DeferredExport`) hasta que S6.6 valide la instantánea
-//! aprobada y la confirmación de páginas sin rotulación.
+//! **Etapas sin despacho.** La importación escribe las unidades `Ingest`, una
+//! por página, y [`compute_plan`] no las incluye. `Export` conserva huella y
+//! plan, pero la ejecución difiere su despacho (`UnitOutcome::DeferredExport`)
+//! hasta que S6.6 valide la instantánea aprobada y la confirmación de páginas
+//! sin rotulación.
 //!
 //! **Edición y aprobación (S1.5).** [`editorial`] aplica los comandos del
 //! editor, el historial y las aprobaciones.
@@ -61,7 +61,7 @@ pub use error::{
 };
 pub use fingerprint::compute_plan;
 pub use import::{
-    ImportOutcome, ImportRequest, ImportedProject, default_series_path, import_project,
+    FailedPage, ImportOutcome, ImportRequest, ImportedProject, InputPage, default_series_path,
     open_project, resume_project,
 };
 pub use interval::{MissingInputs, MissingStage};
@@ -76,17 +76,23 @@ pub use stages::{
 pub use summary::{AssetIssue, Overview, PageSummary, ProjectSummary, QueueItem, QueueTarget};
 pub use unit::{PlanState, PlannedUnit, UnitKey, UnitPlan, UnitStates};
 
-/// Tipos del dominio y del almacén que forman parte de esta API: los que
-/// reciben y devuelven los ejecutores de etapa, los comandos y los resúmenes.
+/// Tipos del dominio, la ingesta y el almacén que forman parte de esta API: los
+/// que reciben y devuelven los ejecutores de etapa, la importación, los comandos
+/// y los resúmenes.
 /// Así la CLI y Desktop no dependen del dominio (§3.1).
 pub use musubi_domain::reconcile::{ConflictResolution, PanelDetection, RegionDetection};
+pub use musubi_domain::stages::ingest::{
+    IngestError, IngestRequest, IngestedPage, Ingestor, PageFailure, ProfileOutcome, SourcePage,
+    UnsupportedVariant,
+};
 pub use musubi_domain::{
     AssetRole, AutomaticProvenance, ChapterId, CulturalNote, EditorialText, ElementRef, Issue,
     LlmFlag, NoteAnchor, NoteDisposition, NoteId, PageContent, PageId, PanelId, Proposal, Rect,
     RegionGeometry, RegionId, RegionKind, SourceLanguage, StageKind, TargetLanguage, TextRegion,
     Tracked, UnitResult, UnitScope, UnitState, UnitStatus,
 };
+pub use musubi_ingest::FolderIngestor;
 pub use musubi_store::{
-    AssetProblemKind, ChapterWriter, CheckDepth, Project, PublishedAsset, StoreError,
-    SystemIdGenerator, sha256,
+    AssetProblemKind, ChapterWriter, CheckDepth, ImportSlot, ImportState, Project, PublishedAsset,
+    StoreError, SystemIdGenerator, sha256,
 };

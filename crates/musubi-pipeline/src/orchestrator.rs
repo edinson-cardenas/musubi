@@ -31,7 +31,10 @@
 //! etapas que se planifican, ejecutan o envían. Antes de empezar se comprueba
 //! que la primera etapa tenga vigentes las entradas que esta ejecución no va a
 //! producir; si falta alguna, no se cambia nada. Lo vigente se reutiliza
-//! también dentro del intervalo.
+//! también dentro del intervalo. `ingest` es un extremo válido, pero aquí no se
+//! ejecuta: sus unidades las escribe [`Orchestrator::import_project`].
+//!
+//! **Importación.** Un proyecto con páginas por importar no se ejecuta (§6.3).
 //!
 //! **Cancelación.** El token impide admitir unidades nuevas y descarta los
 //! resultados que terminen después. Las unidades ya confirmadas se conservan.
@@ -42,6 +45,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use musubi_domain::StageKind;
+use musubi_domain::stages::ingest::Ingestor;
 use musubi_store::Project;
 
 use crate::PipelineError;
@@ -50,6 +54,7 @@ use crate::cancel::CancellationToken;
 use crate::config::PipelineConfig;
 use crate::editorial::SceneReader;
 use crate::fingerprint::{STAGE_ORDER, compute_plan};
+use crate::import::check_no_missing_pages;
 use crate::interval::check_options;
 use crate::progress::ProgressSink;
 use crate::report::RunReport;
@@ -206,6 +211,11 @@ impl Orchestrator {
         self
     }
 
+    pub fn register_ingestor(&mut self, ingestor: Arc<dyn Ingestor>) -> &mut Self {
+        self.registry.register_ingestor(ingestor);
+        self
+    }
+
     /// Planifica el proyecto sin ejecutar ninguna unidad.
     pub fn plan(&self, project: &Project) -> Result<Vec<UnitPlan>, PipelineError> {
         plan_project(project, &self.config)
@@ -233,8 +243,10 @@ impl Orchestrator {
     /// proyecto mientras dura: si ya hay otra ejecución remota, falla con
     /// [`musubi_store::StoreError::RemoteRunInProgress`] sin ejecutar nada.
     ///
-    /// Si a la primera etapa del intervalo le faltan entradas, falla con
-    /// [`PipelineError::MissingInputs`] sin cambiar nada.
+    /// Si quedan páginas por importar falla con
+    /// [`PipelineError::IncompleteImport`], y si a la primera etapa del
+    /// intervalo le faltan entradas, con [`PipelineError::MissingInputs`]. En
+    /// los dos casos no cambia nada.
     pub fn run_blocking(
         &self,
         project: &mut Project,
@@ -242,6 +254,7 @@ impl Orchestrator {
         progress: Option<&dyn ProgressSink>,
     ) -> Result<RunReport, PipelineError> {
         self.check_options(options)?;
+        check_no_missing_pages(project)?;
         let has_remote_driver = [StageKind::Bible, StageKind::Translate]
             .into_iter()
             .any(|stage| options.includes(stage) && self.registry.driver(stage).is_some());

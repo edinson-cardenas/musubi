@@ -1321,7 +1321,8 @@ fn after_restoring_only_derived_effects_are_accepted() {
             assert_eq!(write, Err(StoreError::UnguardedWrite));
         }
         writer.put_unit_state(&unit, &[], UnitResult::None)?;
-        assert_eq!(writer.units()?.len(), 1);
+        // La unidad y las de importación de las dos páginas.
+        assert_eq!(writer.units()?.len(), 3);
         assert_eq!(writer.content()?.pages.len(), 2);
         writer.derive_region(id, |region| {
             region.withdraw_review();
@@ -1329,7 +1330,7 @@ fn after_restoring_only_derived_effects_are_accepted() {
         })
     })
     .unwrap();
-    assert_eq!(project.unit_states().unwrap()[0].state, unit);
+    assert_eq!(common::stage_units(project)[0].state, unit);
 }
 
 // ---------------------------------------------------------------------------
@@ -2241,7 +2242,7 @@ fn set_status(unit: &StoredUnit, status: UnitStatus) -> impl Fn(&mut ChapterWrit
 }
 
 fn units(project: &Project) -> Vec<StoredUnit> {
-    project.unit_states().unwrap()
+    common::stage_units(project)
 }
 
 #[test]
@@ -2285,7 +2286,8 @@ fn undo_restores_the_units_that_the_command_changed() {
         assert_eq!(units(&project), after_first);
         undo_with(&mut project, &mut |writer| {
             // Ya están repuestas cuando se calculan los efectos derivados.
-            assert_eq!(writer.units()?, std::slice::from_ref(&unit));
+            // Las dos primeras son las de importación de las páginas.
+            assert_eq!(writer.units()?[2..], *std::slice::from_ref(&unit));
             Ok(())
         })
         .unwrap();

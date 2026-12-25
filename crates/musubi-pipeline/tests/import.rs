@@ -5,7 +5,7 @@ mod support;
 use std::fs;
 
 use musubi_pipeline::{
-    DraftLabel, ImportedProject, OpenFailure, ProjectMismatch, check_draft_output,
+    DraftLabel, ImportedProject, InputPage, OpenFailure, ProjectMismatch, check_draft_output,
     default_series_path, draft_output_path, export_draft, open_project, resume_project,
 };
 use musubi_store::{PROJECT_DATABASE, SystemIdGenerator, sha256};
@@ -117,10 +117,9 @@ fn importing_creates_the_project_its_series_and_its_pages_in_natural_order() {
     let sources: Vec<Vec<u8>> = content
         .pages
         .iter()
-        .map(|page| project.read_asset(page.page.source()).unwrap())
+        .map(|page| pixels(&project, &page.page))
         .collect();
-    let expected = ["1.png", "2.png", "10.png"].map(|name| fs::read(desk.page(name)).unwrap());
-    assert_eq!(sources, expected);
+    assert_eq!(sources, [10, 20, 30].map(|gray| vec![gray; 40 * 60]));
     let numbers: Vec<u32> = content
         .pages
         .iter()
@@ -149,7 +148,7 @@ fn a_different_import_never_changes_an_existing_project() {
         change(&mut desk.request);
         let error = failure(desk.import());
         assert!(
-            matches!(error, PipelineError::Mismatch(found) if found == expected),
+            matches!(&error, PipelineError::Mismatch(found) if *found == expected),
             "{error}"
         );
         desk.request = original;
@@ -176,7 +175,13 @@ fn a_different_import_never_changes_an_existing_project() {
             r.input = shorter.clone();
         },
     );
-    mismatch(ProjectMismatch::Page { page: 2 }, &|r| {
+    let changed = ProjectMismatch::Page {
+        page: InputPage {
+            number: 2,
+            file: "2.png".into(),
+        },
+    };
+    mismatch(changed, &|r| {
         r.input = swapped.clone();
     });
     mismatch(ProjectMismatch::SourceLanguage, &|r| {
@@ -221,20 +226,15 @@ fn an_unusable_input_creates_nothing() {
     let expect = |expected: IngestFailure| {
         let error = failure(desk.import());
         assert!(
-            matches!(error, PipelineError::Ingest(found) if found == expected),
+            matches!(&error, PipelineError::Ingest(found) if *found == expected),
             "{error}"
         );
         assert_eq!(desk.files(), ["entrada"]);
     };
-    // La página dañada es la última: las anteriores tampoco se publican.
-    let last = desk.page("10.png");
-    let whole = fs::read(&last).unwrap();
-    fs::write(&last, &whole[..whole.len() / 2]).unwrap();
-    expect(IngestFailure::DecodePage { page: 3 });
-    fs::remove_file(&last).unwrap();
-    fs::remove_file(desk.page("2.png")).unwrap();
-    fs::remove_file(desk.page("1.png")).unwrap();
-    expect(IngestFailure::NoPngPages);
+    for name in ["1.png", "2.png", "10.png"] {
+        fs::remove_file(desk.page(name)).unwrap();
+    }
+    expect(IngestFailure::NoPages);
     fs::remove_dir(&desk.request.input).unwrap();
     let error = failure(desk.import());
     assert!(matches!(
@@ -267,12 +267,15 @@ fn unsupported_images_are_counted_and_nothing_is_imported_or_changed() {
     fs::write(&damaged, "roto").unwrap();
     fs::write(desk.page("4.tiff"), "").unwrap();
     let text = expect(1, 0, &["entrada"]);
-    assert!(text.contains("1 archivo TIFF, GIF, BMP o AVIF"), "{text}");
+    assert!(
+        text.contains("1 archivo de un formato no admitido"),
+        "{text}"
+    );
     fs::write(desk.page("5.gif"), "").unwrap();
     link_folder(&desk.page("6.png"), desk.directory.path());
     let text = expect(2, 1, &["entrada"]);
     assert!(
-        text.contains("2 archivos TIFF, GIF, BMP o AVIF y 1 enlace"),
+        text.contains("2 archivos de formatos no admitidos y 1 enlace"),
         "{text}"
     );
 

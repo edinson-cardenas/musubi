@@ -524,6 +524,7 @@ pub(crate) fn load_page_content(
 
 pub(crate) fn load_chapter_content(connection: &Connection) -> Result<ChapterContent, StoreError> {
     let chapter = read_chapter(connection)?.chapter;
+    super::import::check_slots(connection)?;
     let mut statement = connection.prepare("SELECT id FROM pages ORDER BY number")?;
     let page_ids = statement
         .query_map([], |row| row.get::<_, String>(0))?

@@ -13,10 +13,10 @@ use std::sync::{Arc, Mutex};
 use musubi_cli::{Locations, Session, command, execute};
 use musubi_pipeline::{
     AutomaticProvenance, CancellationToken, ChapterWriter, ConcurrencyLimits, CulturalNote,
-    DraftLabel, EditorialText, NoteAnchor, NoteDisposition, NoteId, Orchestrator, PageContent,
-    PageId, PipelineConfig, Proposal, PublishedAsset, Rect, RegionDetection, RegionGeometry,
-    RegionId, RegionKind, StageDriver, StageError, StageInput, StageKind, StageOutcome, StoreError,
-    SystemIdGenerator, Tracked, UnitScope,
+    DraftLabel, EditorialText, Ingestor, NoteAnchor, NoteDisposition, NoteId, Orchestrator,
+    PageContent, PageId, PipelineConfig, Proposal, PublishedAsset, Rect, RegionDetection,
+    RegionGeometry, RegionId, RegionKind, StageDriver, StageError, StageInput, StageKind,
+    StageOutcome, StoreError, SystemIdGenerator, Tracked, UnitScope,
 };
 
 /// Textos y nombres que ningún mensaje, informe ni resumen puede mostrar.
@@ -193,6 +193,8 @@ pub struct Workspace {
     pub cancel: CancellationToken,
     pub before: Before,
     pub stages: Vec<StageKind>,
+    /// Sustituye al adaptador de carpetas.
+    pub ingestor: Option<Arc<dyn Ingestor>>,
     pub synced: Vec<PathBuf>,
     /// Nadie lee la salida estándar ni la de error.
     pub closed: bool,
@@ -207,6 +209,7 @@ impl Workspace {
             cancel: CancellationToken::new(),
             before: Arc::new(|_| Ok(())),
             stages: STAGES.to_vec(),
+            ingestor: None,
             synced: Vec::new(),
             closed: false,
         };
@@ -296,6 +299,9 @@ impl Workspace {
         };
         let mut orchestrator =
             Orchestrator::new(PipelineConfig::new(ConcurrencyLimits::new(1, 1).unwrap()));
+        if let Some(ingestor) = &self.ingestor {
+            orchestrator.register_ingestor(Arc::clone(ingestor));
+        }
         for stage in &self.stages {
             orchestrator.register(SyntheticStage {
                 stage: *stage,

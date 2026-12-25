@@ -18,6 +18,11 @@
 //! [`ChapterWriter::apply_panel_plan`]. En ambos casos las viñetas, regiones y
 //! notas se archivan conservando su ID y su historial.
 //!
+//! La importación reserva una plaza por página de la entrada
+//! ([`ChapterWriter::reserve_import`]) y confirma o da por fallida cada una por
+//! separado ([`ChapterWriter::confirm_import`], [`ChapterWriter::fail_import`]).
+//! [`Project::import_slots`] dice cómo va cada una.
+//!
 //! Los comandos del editor se confirman con [`Project::edit`] y se deshacen y
 //! rehacen con [`Project::undo`] y [`Project::redo`], también tras reabrir. Se
 //! restauran los campos que cambió el comando, no la entidad entera.
@@ -57,11 +62,11 @@ pub use fingerprint::{FingerprintHasher, sha256, sha256_reader};
 pub use ids::SystemIdGenerator;
 pub use lock::RemoteRunGuard;
 pub use project::{
-    Archived, AssetProblem, AssetProblemKind, AssetReport, CACHE_DIRECTORY, ChapterWriter,
-    CleanupReport, ConflictChange, EXPORTS_DIRECTORY, EditorialAction, EditorialHistory,
-    EntityChange, EntityKind, EntitySnapshot, HistoryEntry, LostDetections, NextEdits,
-    PROJECT_DATABASE, PageConflicts, Project, RequiredScopes, ResolvedConflict, RevisionRecord,
-    StoredUnit, UnitChange,
+    Archived, AssetProblem, AssetProblemKind, AssetPublisher, AssetReport, CACHE_DIRECTORY,
+    ChapterWriter, CleanupReport, ConflictChange, EXPORTS_DIRECTORY, EditorialAction,
+    EditorialHistory, EntityChange, EntityKind, EntitySnapshot, HistoryEntry, ImportSlot,
+    ImportState, LostDetections, NextEdits, PROJECT_DATABASE, PageConflicts, Project,
+    RequiredScopes, ResolvedConflict, RevisionRecord, StoredUnit, UnitChange,
 };
 pub use revision::{
     CommandKind, Committed, Precondition, ProjectRevision, RevisionScope, Revisions, SeriesVersion,

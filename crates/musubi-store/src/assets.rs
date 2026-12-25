@@ -96,8 +96,9 @@ pub(crate) struct DiskScan {
 }
 
 /// Directorios de recursos de un proyecto. Solo se obtiene prestado de un
-/// [`crate::Project`] abierto y no se puede clonar: toda publicación ocurre
-/// mientras la apertura mantiene su bloqueo compartido.
+/// [`crate::Project`] abierto o de un [`crate::AssetPublisher`], y no se puede
+/// clonar: toda publicación ocurre mientras uno de los dos mantiene su bloqueo
+/// compartido.
 pub struct AssetStore {
     /// Ruta canónica del proyecto.
     root: PathBuf,
@@ -180,7 +181,7 @@ impl AssetStore {
     }
 
     /// Publica el contenido de un flujo, calculando su huella al copiarlo.
-    pub fn publish_reader(
+    fn publish_reader(
         &self,
         page_id: PageId,
         reader: impl Read,

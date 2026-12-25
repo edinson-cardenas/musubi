@@ -20,12 +20,12 @@ use musubi_domain::{
     NoteDestination, NoteDisposition, NoteId, Page, PageContent, PageDimensions, PageId, Panel,
     PanelId, PatchAction, PatchId, PhysicalSize, PixelPoint, PixelRect, PixelSize, Point, Polygon,
     Proposal, Rect, RegionGeometry, RegionId, RegionKind, Register, ResolutionOrigin,
-    SequentialIdGenerator, Series, SeriesId, SourceLanguage, StyleGuide, TargetLanguage,
+    SequentialIdGenerator, Series, SeriesId, SourceLanguage, StageKind, StyleGuide, TargetLanguage,
     TextRegion, Tracked,
 };
 use musubi_store::{
     CommandKind, PROJECT_DATABASE, Precondition, Project, ProjectRevision, PublishedAsset,
-    RevisionScope, SeriesSnapshot, SeriesStore, SeriesVersion,
+    RevisionScope, SeriesSnapshot, SeriesStore, SeriesVersion, StoredUnit,
 };
 
 pub fn proptest_config(file: &'static str) -> ProptestConfig {
@@ -530,21 +530,47 @@ pub fn fixture() -> Fixture {
     }
 }
 
-/// Devuelve la base a la versión 1 o 2 del esquema. Al abrirla, el almacén
+/// Unidades que no son de la importación, para comparar las del resto de
+/// etapas. Cada página tiene además la suya.
+pub fn stage_units(project: &Project) -> Vec<StoredUnit> {
+    let mut units = project.unit_states().unwrap();
+    units.retain(|unit| unit.state.stage != StageKind::Ingest);
+    units
+}
+
+/// Devuelve la base a la versión 1, 2 o 3 del esquema. Al abrirla, el almacén
 /// exige que sus tablas coincidan exactamente con las de esa versión, así que
 /// la prueba parte de una base auténtica.
 pub fn downgrade(root: &Path, version: i64) {
     let connection = rusqlite::Connection::open(root.join(PROJECT_DATABASE)).unwrap();
     connection
         .execute_batch(
-            "DROP TABLE unit_event_assets;
-             DROP TABLE unit_events;
-             DROP TABLE conflict_events;
-             DROP TABLE editorial_actions;
-             ALTER TABLE panels DROP COLUMN dismissed;
-             ALTER TABLE patches DROP COLUMN archived_revision;",
+            "DROP TRIGGER pages_need_slot;
+             DROP TRIGGER pages_keep_slot;
+             DROP TRIGGER ingest_units_insert;
+             DROP TRIGGER ingest_units_update;
+             DROP TRIGGER ingest_units_delete;
+             DROP TRIGGER ingest_outputs_insert;
+             DROP TRIGGER ingest_outputs_update;
+             DROP TRIGGER ingest_outputs_delete;
+             DROP TRIGGER import_slots_immutable_delete;
+             DROP TABLE import_slots;
+             DELETE FROM work_unit_outputs WHERE stage = 'ingest';
+             DELETE FROM work_units WHERE stage = 'ingest';",
         )
         .unwrap();
+    if version <= 2 {
+        connection
+            .execute_batch(
+                "DROP TABLE unit_event_assets;
+                 DROP TABLE unit_events;
+                 DROP TABLE conflict_events;
+                 DROP TABLE editorial_actions;
+                 ALTER TABLE panels DROP COLUMN dismissed;
+                 ALTER TABLE patches DROP COLUMN archived_revision;",
+            )
+            .unwrap();
+    }
     if version == 1 {
         connection
             .execute_batch(

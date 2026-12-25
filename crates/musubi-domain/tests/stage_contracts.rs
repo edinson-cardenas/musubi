@@ -16,8 +16,8 @@ use std::task::{Context, Poll, Waker};
 use common::{chapter_fixture, ids, rect};
 use musubi_domain::stages::AdapterFailure;
 use musubi_domain::stages::ingest::{
-    IngestError, IngestOptions, IngestRequest, IngestSource, IngestedPage, Ingestor, SourceLocator,
-    SourcePage,
+    IngestError, IngestOptions, IngestRequest, IngestSource, IngestedPage, Ingestor,
+    NormalizedImage, PageFailure, ProfileOutcome, SourceLocator, SourcePage, UnsupportedVariant,
 };
 use musubi_domain::stages::translation::{
     BatchRegion, BibleCharacter, BibleRegion, BibleRequest, BibleTerm, ChapterBible,
@@ -33,10 +33,10 @@ use musubi_domain::stages::vision::{
     MaskProposal, OcrEngine, TextMaskInput, VisionError,
 };
 use musubi_domain::{
-    AutomaticProvenance, ChapterId, Confidence, CulturalNote, EditorialText, ImageView, Issue,
-    LlmFlag, NoteAnchor, NoteDisposition, NoteId, OwnedImage, PhysicalSize, PixelFormat, PixelSize,
-    Proposal, Provenance, RegionGeometry, RegionId, RegionKind, ResolutionOrigin, StyleGuide,
-    TargetLanguage, TextRegion, Tracked,
+    AutomaticProvenance, ChapterId, Confidence, CulturalNote, EditorialText, Fingerprint,
+    ImageView, Issue, LlmFlag, NoteAnchor, NoteDisposition, NoteId, OwnedImage, PhysicalSize,
+    PixelFormat, PixelSize, Proposal, Provenance, RegionGeometry, RegionId, RegionKind,
+    ResolutionOrigin, StyleGuide, TargetLanguage, TextRegion, Tracked,
 };
 
 const SOURCE_TEXT: &str = "先輩、遅いですよ！";
@@ -67,17 +67,17 @@ impl Ingestor for OnePageIngestor {
 
     fn load(&self, _: &IngestRequest, page: &SourcePage) -> Result<IngestedPage, IngestError> {
         if page.index != 0 {
-            return Err(IngestError::UnsupportedPage { index: page.index });
+            return Err(IngestError::Page {
+                index: page.index,
+                failure: PageFailure::Unsupported(UnsupportedVariant::Animated),
+            });
         }
         Ok(IngestedPage {
-            image: OwnedImage::new(
-                PixelSize::new(2, 3).unwrap(),
-                PixelFormat::Gray8,
-                vec![255; 6],
-            )
-            .unwrap(),
+            image: NormalizedImage::gray8(PixelSize::new(2, 3).unwrap(), vec![255; 6]).unwrap(),
             physical: PhysicalSize::new(1.44, 2.16).unwrap(),
             resolution: ResolutionOrigin::Assumed,
+            source_fingerprint: Fingerprint::from_bytes([7; 32]),
+            profile: ProfileOutcome::None,
             pdf_extraction: None,
         })
     }
@@ -93,7 +93,7 @@ fn ingest_enumerates_then_loads_each_page_without_leaking_paths() {
     let ingestor = OnePageIngestor;
     let pages = ingestor.enumerate(&request).unwrap();
     let page = ingestor.load(&request, &pages[0]).unwrap();
-    assert_eq!(page.image.size(), PixelSize::new(2, 3).unwrap());
+    assert_eq!(page.image.as_image().size(), PixelSize::new(2, 3).unwrap());
 
     let missing = SourcePage {
         index: 9,
@@ -102,7 +102,7 @@ fn ingest_enumerates_then_loads_each_page_without_leaking_paths() {
     let error = ingestor.load(&request, &missing).unwrap_err();
     assert_eq!(
         error.to_string(),
-        "la página 9 usa un formato o transformación no admitidos"
+        "no se pudo importar la página de índice 9"
     );
     let debug = format!("{request:?} {pages:?}");
     assert!(!debug.contains("privado") && !debug.contains("página 1"));
@@ -110,13 +110,13 @@ fn ingest_enumerates_then_loads_each_page_without_leaking_paths() {
     let pdf = IngestSource::Pdf("privado/capítulo 3.pdf".into());
     assert_eq!(format!("{pdf:?}"), "Pdf(..)");
 
-    // La causa de E/S puede llevar la ruta: `Debug` del error la omite.
+    // La causa de E/S puede llevar la ruta: el error solo guarda su categoría.
     let leaky = std::io::Error::other("no existe privado/capítulo 3.pdf");
     let errors = [
         IngestError::UnreadableSource(std::io::Error::other(leaky.to_string()).into()),
-        IngestError::DamagedPage {
+        IngestError::Page {
             index: 2,
-            source: leaky.into(),
+            failure: PageFailure::Damaged(leaky.into()),
         },
     ];
     for error in &errors {
@@ -124,7 +124,10 @@ fn ingest_enumerates_then_loads_each_page_without_leaking_paths() {
         assert!(!debug.contains("privado"), "{debug}");
         assert!(!error.to_string().contains("privado"));
     }
-    assert_eq!(format!("{:?}", errors[1]), "DamagedPage { index: 2, .. }");
+    assert_eq!(
+        format!("{:?}", errors[1]),
+        "Page { index: 2, failure: Damaged(Io) }"
+    );
 }
 
 struct FixedDetector;
@@ -372,9 +375,9 @@ fn errors_and_their_sources_never_expose_external_content() {
 
     let errors: Vec<Box<dyn Error>> = vec![
         Box::new(IngestError::UnreadableSource(external().into())),
-        Box::new(IngestError::DamagedPage {
+        Box::new(IngestError::Page {
             index: 2,
-            source: external().into(),
+            failure: PageFailure::Damaged(external().into()),
         }),
         Box::new(VisionError::Inference(external().into())),
         Box::new(TypesetError::Adapter(external().into())),

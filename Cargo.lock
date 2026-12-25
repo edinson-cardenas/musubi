@@ -796,6 +796,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "image",
  "lopdf",
  "musubi-pipeline",
  "png",
@@ -828,20 +829,21 @@ dependencies = [
  "image",
  "moxcms",
  "musubi-domain",
- "natord",
  "png",
+ "sha2 0.10.9",
  "tempfile",
- "thiserror",
 ]
 
 [[package]]
 name = "musubi-pipeline"
 version = "0.1.0"
 dependencies = [
+ "image",
  "musubi-domain",
  "musubi-ingest",
  "musubi-store",
  "musubi-typeset",
+ "rusqlite",
  "tempfile",
  "thiserror",
  "tokio",
@@ -899,12 +901,6 @@ dependencies = [
  "security-framework-sys",
  "tempfile",
 ]
-
-[[package]]
-name = "natord"
-version = "1.0.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "308d96db8debc727c3fd9744aac51751243420e46edf401010908da7f8d5e57c"
 
 [[package]]
 name = "ndarray"

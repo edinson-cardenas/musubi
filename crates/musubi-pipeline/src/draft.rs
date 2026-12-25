@@ -9,6 +9,7 @@ use musubi_typeset::{DraftLabel, DraftPage, write_draft};
 
 use crate::cancel::CancellationToken;
 use crate::error::{ExportFailure, PipelineError};
+use crate::import::check_no_missing_pages;
 
 /// Ruta en la que se guarda el borrador que se pide como `output`. No consulta
 /// el sistema de archivos.
@@ -31,6 +32,9 @@ pub fn check_draft_output(output: &Path) -> Result<(), PipelineError> {
 /// su huella comprobada y leída cuando le toca, y las etiquetas que devuelva
 /// `labels`. No cambia el proyecto. Si se cancela no deja ningún archivo.
 ///
+/// Si quedan páginas por importar devuelve
+/// [`PipelineError::IncompleteImport`]: el borrador no saldría completo (§6.3).
+///
 /// Bloquea mientras lee y compone. Desde código asíncrono debe llamarse en
 /// `spawn_blocking`.
 pub fn export_draft(
@@ -39,6 +43,7 @@ pub fn export_draft(
     cancel: &CancellationToken,
     mut labels: impl FnMut(&PageContent) -> Vec<DraftLabel>,
 ) -> Result<PathBuf, PipelineError> {
+    check_no_missing_pages(project)?;
     let (mut content, _) = project.load()?;
     content.pages.sort_by_key(|page| page.page.number());
     let _span = tracing::debug_span!("pipeline.draft", chapter = %content.chapter.id).entered();

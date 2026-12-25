@@ -1,6 +1,7 @@
 //! Escrituras de una confirmación del capítulo.
 
 mod archive;
+mod import;
 mod restore;
 
 use std::collections::BTreeSet;
@@ -592,6 +593,11 @@ impl<'a> ChapterWriter<'a> {
     /// Crea una página con sus viñetas y regiones en el orden que exigen las
     /// claves foráneas. Se admite con cualquier condición: no sustituye nada.
     ///
+    /// La página recibe su propia plaza, ya confirmada, y su unidad `Ingest`.
+    /// En un proyecto con una importación reservada devuelve
+    /// [`StoreError::UnreservedPage`]: sus páginas solo se crean con
+    /// [`Self::confirm_import`]. Lo mismo vale para [`Self::put_page`].
+    ///
     /// En modo pipeline (`CheckedByCaller` o `Pipeline`) la página, sus
     /// viñetas y sus regiones deben ser propuestas puras; si alguna contiene
     /// decisiones humanas, descartes, revisión o campos de solo editor,
@@ -633,12 +639,15 @@ impl<'a> ChapterWriter<'a> {
         for region in &content.regions {
             self.put_region(region)?;
         }
-        self.write_sequences(&content.page)
+        self.write_sequences(&content.page)?;
+        self.put_imported_unit(&content.page)
     }
 
     /// Crea una página o, con revisión de partida, la sustituye, incluidas
     /// sus secuencias fijadas. En modo pipeline una página nueva debe ser una
-    /// propuesta pura; sustituir una existente exige revisión de partida.
+    /// propuesta pura; sustituir una existente exige revisión de partida. El
+    /// número es el de su plaza y no se puede cambiar
+    /// ([`StoreError::UnreservedPage`]).
     pub fn put_page(&mut self, page: &Page) -> Result<(), StoreError> {
         let before = load_page(self.connection, page.id())?;
         match &before {
@@ -688,8 +697,14 @@ impl<'a> ChapterWriter<'a> {
         {
             self.reject_in_edit()?;
         }
-        if before.is_none() {
-            self.created_pages.insert(page.id());
+        match &before {
+            None => {
+                self.created_pages.insert(page.id());
+            }
+            Some(before) if before.number() != page.number() => {
+                return Err(StoreError::UnreservedPage);
+            }
+            Some(_) => {}
         }
         self.touch(RevisionScope::Page(page.id()))?;
         self.write_page_row(page, &data, before.is_some())?;
@@ -698,7 +713,11 @@ impl<'a> ChapterWriter<'a> {
         if let Some(before) = &before {
             assets.extend(page_assets(before));
         }
-        self.record(Change::new(EntityKind::Page, &id, before_data, Some(data)).assets(assets))
+        self.record(Change::new(EntityKind::Page, &id, before_data, Some(data)).assets(assets))?;
+        if before.is_none() {
+            self.put_imported_unit(page)?;
+        }
+        Ok(())
     }
 
     fn write_page_row(&self, page: &Page, data: &str, exists: bool) -> Result<(), StoreError> {
@@ -723,6 +742,7 @@ impl<'a> ChapterWriter<'a> {
                 ],
             )?;
         } else {
+            self.claim_slot(page)?;
             self.connection.execute(
                 "INSERT INTO pages(id, chapter_id, number, source_page, source_fp, data, revision)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -1987,12 +2007,19 @@ impl<'a> ChapterWriter<'a> {
     /// confirmados. Sustituye todo lo anterior: para conservar las salidas y
     /// el resultado de una unidad que pasa a `Stale` o que vuelve a `Current`
     /// hay que pasar los que devuelve [`Self::unit`].
+    ///
+    /// Las unidades `Ingest` reflejan su plaza y solo las escriben
+    /// [`Self::confirm_import`], [`Self::fail_import`] y la creación de una
+    /// página; aquí devuelven [`StoreError::UnguardedWrite`].
     pub fn put_unit_state(
         &mut self,
         state: &UnitState,
         outputs: &[AssetRef],
         result: UnitResult,
     ) -> Result<(), StoreError> {
+        if state.stage == StageKind::Ingest {
+            return Err(StoreError::UnguardedWrite);
+        }
         let existing = self.unit(state.stage, &state.scope)?;
         if existing.as_ref().is_some_and(|existing| {
             existing.state == *state && existing.outputs == outputs && existing.result == result

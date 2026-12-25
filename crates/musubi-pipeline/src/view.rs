@@ -152,11 +152,14 @@ impl ChapterView {
     }
 }
 
+/// Estados que usan el plan y la ejecución. Sin los de `Ingest`, que no se
+/// planifican: comprobar su salida leería la imagen de origen de cada página.
 fn verified_states(
-    stored: Vec<StoredUnit>,
+    mut stored: Vec<StoredUnit>,
     checks: &mut OutputChecks,
     project: &Project,
 ) -> UnitStates {
+    stored.retain(|unit| unit.state.stage != StageKind::Ingest);
     UnitStates::new(stored, |output| checks.is_valid(project.assets(), output))
 }
 
@@ -186,4 +189,47 @@ pub(crate) fn read(project: &Project) -> Result<(ChapterSnapshot, Vec<StoredUnit
         }
     }
     Err(PipelineError::UnstableSnapshot)
+}
+
+#[cfg(test)]
+mod tests {
+    use musubi_domain::{SourceLanguage, TargetLanguage};
+
+    use super::*;
+    use crate::{CancellationToken, ImportRequest, Orchestrator};
+
+    /// El plan solo consulta las etapas de `STAGE_ORDER`, así que tener aquí las
+    /// unidades `Ingest` no cambiaría ningún resultado. Pero comprobar su salida
+    /// leería y resumiría todas las imágenes de origen al abrir el capítulo.
+    #[test]
+    fn loading_the_chapter_does_not_read_the_source_images() {
+        let folder = tempfile::tempdir().unwrap();
+        let input = folder.path().join("entrada");
+        std::fs::create_dir(&input).unwrap();
+        image::GrayImage::new(8, 8)
+            .save(input.join("1.png"))
+            .unwrap();
+        let request = ImportRequest {
+            project: folder.path().join("cap01.musubi"),
+            input,
+            series: None,
+            source_language: SourceLanguage::Japanese,
+            target_language: TargetLanguage::LatinAmericanSpanish,
+            from: None,
+        };
+        let project = Orchestrator::new(PipelineConfig::default())
+            .import_project(&request, &CancellationToken::new())
+            .unwrap()
+            .project;
+        let [stored] = &project.unit_states().unwrap()[..] else {
+            panic!("solo hay una página")
+        };
+        let source = stored.outputs[0];
+        let mut view = ChapterView::load(&project).unwrap();
+        view.refresh(&project).unwrap();
+        assert!(!view.checks.has_read(&source));
+        // Lo que se comprueba sí queda anotado.
+        assert!(view.checks.is_valid(project.assets(), &source));
+        assert!(view.checks.has_read(&source));
+    }
 }

@@ -1,6 +1,9 @@
 //! Textos con los que se muestran los estados y contadores.
 
-use musubi_pipeline::{AssetProblemKind, EffectiveReview, Issue, LlmFlag, PlanState, UnitOutcome};
+use musubi_pipeline::{
+    AssetProblemKind, EffectiveReview, InputPage, Issue, LlmFlag, PageFailure, PlanState,
+    UnitOutcome, UnsupportedVariant,
+};
 
 /// Texto de un estado de unidad para una y para varias.
 pub(crate) type Label = (&'static str, &'static str);
@@ -108,6 +111,36 @@ pub(crate) const fn issue(issue: Issue) -> &'static str {
         Issue::Flag(LlmFlag::DoesNotFit) => "aviso: puede no caber",
         Issue::Flag(LlmFlag::Ambiguous) => "aviso: ambiguo",
         Issue::Flag(LlmFlag::Wordplay) => "aviso: juego de palabras",
+    }
+}
+
+/// Página de la entrada y nombre de su archivo, para que el usuario lo
+/// encuentre. El nombre se escapa: podría contener secuencias de control de la
+/// terminal.
+pub(crate) fn input_page(page: &InputPage) -> String {
+    format!("página {}, {:?}", page.number, page.file.to_string_lossy())
+}
+
+/// Clave del informe JSON de un fallo al importar una página y qué hacer con
+/// su archivo.
+pub(crate) const fn page_failure(failure: PageFailure) -> (&'static str, &'static str) {
+    match failure {
+        PageFailure::Unreadable(_) => (
+            "unreadable",
+            "Comprueba que ningún programa lo tenga abierto y que puedas leerlo.",
+        ),
+        PageFailure::Damaged(_) => ("damaged", "Vuelve a exportarla o recupérala de una copia."),
+        PageFailure::TooLarge => (
+            "too_large",
+            "Vuelve a guardarla como PNG sin metadatos y, si no basta, con menos resolución.",
+        ),
+        PageFailure::Unsupported(UnsupportedVariant::Animated) => {
+            ("animated", "Guárdala como una imagen fija.")
+        }
+        PageFailure::Unsupported(UnsupportedVariant::Cmyk) => ("cmyk", "Conviértela a RGB."),
+        PageFailure::Unsupported(UnsupportedVariant::Format) => {
+            ("format", "Conviértela a PNG, JPG o WEBP.")
+        }
     }
 }
 

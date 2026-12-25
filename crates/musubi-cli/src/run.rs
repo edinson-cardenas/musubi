@@ -7,15 +7,15 @@ use std::path::{Path, PathBuf};
 
 use clap::ArgMatches;
 use musubi_pipeline::{
-    ImportOutcome, ImportRequest, ImportedProject, OptionsError, PipelineError, Project,
-    RunOptions, RunReport, SourceLanguage, StageKind, TargetLanguage, check_draft_output,
-    default_series_path, draft_output_path, export_draft, import_project, resume_project,
+    FailedPage, ImportOutcome, ImportRequest, ImportedProject, InputPage, OptionsError,
+    PipelineError, Project, RunOptions, RunReport, SourceLanguage, StageKind, TargetLanguage,
+    check_draft_output, default_series_path, draft_output_path, export_draft, resume_project,
     stage_name,
 };
 
 use crate::Session;
 use crate::error::{CommandError, Exit};
-use crate::labels::{OUTCOMES, count};
+use crate::labels::{OUTCOMES, count, input_page, page_failure};
 use crate::location::{Location, is_device};
 use crate::report::{self, Progress};
 
@@ -220,7 +220,9 @@ impl Request {
         unavailable: &[StageKind],
         progress: &mut Progress,
     ) -> Result<Exit, CommandError> {
-        let mut project = self.open(session, progress)?;
+        let Some(mut project) = self.open(session, progress)? else {
+            return Ok(Exit::Failure);
+        };
         if !unavailable.is_empty() {
             let names: Vec<_> = unavailable.iter().copied().map(stage_name).collect();
             session.inform(format_args!(
@@ -260,21 +262,30 @@ impl Request {
         Ok(Exit::Success)
     }
 
+    /// Importa las páginas o reabre el proyecto. Devuelve `None` si alguna
+    /// página no se pudo importar, tras explicarlo: el capítulo no se procesa
+    /// ni se exporta incompleto (§6.3).
     fn open(
         &self,
         session: &mut Session<'_>,
         progress: &mut Progress,
-    ) -> Result<Project, CommandError> {
+    ) -> Result<Option<Project>, CommandError> {
         let ImportedProject {
             project,
             outcome,
             reused_default_series,
+            failed,
+            damaged_profiles,
         } = match &self.import {
-            Some(import) => import_project(import, &session.cancel)?,
+            Some(import) => session
+                .orchestrator
+                .import_project(import, &session.cancel)?,
             None => ImportedProject {
                 project: resume_project(&self.project)?,
                 outcome: ImportOutcome::Resumed,
                 reused_default_series: false,
+                failed: Vec::new(),
+                damaged_profiles: Vec::new(),
             },
         };
         if reused_default_series {
@@ -283,19 +294,72 @@ impl Request {
                  nombre. Para usar otra, indícala con --series al crear el proyecto."
             ));
         }
-        let pages = project.load()?.0.pages.len();
-        progress.pages = Some(pages);
+        // Ya se avisó al importarlas; `inspect` lo sigue mostrando.
+        if outcome != ImportOutcome::Resumed {
+            warn_damaged_profiles(session, &damaged_profiles);
+        }
+        let pages = progress.pages.insert(project.import_slots()?).len();
+        let total = count(pages, "página", "páginas");
+        if failed.is_empty() {
+            session.inform(format_args!(
+                "{} {total}.",
+                match outcome {
+                    ImportOutcome::Created => "Proyecto creado con",
+                    ImportOutcome::Completed => "Importación completada con",
+                    ImportOutcome::Resumed => "Proyecto reanudado con",
+                }
+            ));
+            return Ok(Some(project));
+        }
         session.inform(format_args!(
-            "{} {}.",
+            "{} {} de {total}.",
             match outcome {
                 ImportOutcome::Created => "Proyecto creado con",
-                ImportOutcome::Completed => "Importación completada con",
-                ImportOutcome::Resumed => "Proyecto reanudado con",
+                _ => "El proyecto tiene",
             },
-            count(pages, "página", "páginas")
+            pages - failed.len()
         ));
-        Ok(project)
+        show_failed_pages(session, &failed);
+        Ok(None)
     }
+}
+
+fn warn_damaged_profiles(session: &mut Session<'_>, pages: &[InputPage]) {
+    if pages.is_empty() {
+        return;
+    }
+    session.warn(format_args!(
+        "Aviso: páginas con un perfil de color dañado, importadas como sRGB. Comprueba sus \
+         colores:"
+    ));
+    for page in pages {
+        session.warn(format_args!("  {}", input_page(page)));
+    }
+}
+
+fn show_failed_pages(session: &mut Session<'_>, failed: &[FailedPage]) {
+    session.warn(format_args!(
+        "Error: {} no se {} importar:",
+        count(failed.len(), "página", "páginas"),
+        if failed.len() == 1 {
+            "pudo"
+        } else {
+            "pudieron"
+        }
+    ));
+    for FailedPage { page, failure } in failed {
+        let (_, advice) = page_failure(*failure);
+        session.warn(format_args!("  {}: {failure}. {advice}", input_page(page)));
+    }
+    session.warn(format_args!(
+        "Lo demás quedó guardado y no se ejecutó ninguna etapa. Corrige o sustituye {} en la \
+         carpeta, sin cambiar los otros, y repite la orden.",
+        if failed.len() == 1 {
+            "ese archivo"
+        } else {
+            "esos archivos"
+        }
+    ));
 }
 
 /// La carpeta no es un enlace, que podría llevar a la base o a los recursos, o

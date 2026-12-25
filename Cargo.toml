@@ -27,7 +27,6 @@ musubi-domain = { path = "crates/musubi-domain" }
 musubi-pipeline = { path = "crates/musubi-pipeline" }
 musubi-store = { path = "crates/musubi-store" }
 musubi-typeset = { path = "crates/musubi-typeset" }
-natord = "1.0.9"
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["api-31", "alternative-backend", "std"] }
 png = "0.18"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }

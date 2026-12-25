@@ -6,7 +6,7 @@ Musubi traduce y rotula manga del japonés o del inglés al español. Ofrece una
 
 El Sprint 1 está completo. La CLI crea un proyecto desde una carpeta de imágenes PNG, JPG, JPEG o WEBP, lo reanuda tras una interrupción, lo inspecciona por página, guarda informes y exporta un borrador. También instala y verifica modelos. Los proyectos se guardan en SQLite. El orquestador reanuda ejecuciones y admite ediciones con historial, deshacer y aprobación.
 
-**S2.1: Pendiente de cierre.** La implementación y las revisiones independientes no han aprobado todavía el cierre; no se considera verificada la ingesta de carpetas.
+El Sprint 2 está en curso. La importación de carpetas está verificada: convierte las páginas a sRGB, aplica su orientación y su resolución, y una página dañada no detiene las demás.
 
 La detección, el OCR, la limpieza y la traducción todavía no están implementados. El recorrido completo se prueba con etapas sintéticas.
 
@@ -24,8 +24,9 @@ La detección, el OCR, la limpieza y la traducción todavía no están implement
 | S1.4 Orquestación, caché y reanudación | Verificada |
 | S1.5 Comandos editoriales e historial | Verificada |
 | S1.6 Creación, reanudación e inspección en CLI | Verificada |
+| S2.1 Ingesta de carpetas | Verificada |
 
-La evidencia de cada tarea está en los registros del [Sprint 0](docs/validacion/sprint-0.md) y del [Sprint 1](docs/validacion/sprint-1.md).
+La evidencia de cada tarea está en los registros del [Sprint 0](docs/validacion/sprint-0.md), del [Sprint 1](docs/validacion/sprint-1.md) y del [Sprint 2](docs/validacion/sprint-2.md).
 
 ## Documentación
 

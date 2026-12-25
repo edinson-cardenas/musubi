@@ -267,7 +267,6 @@ fn impossible_options_exit_with_2_and_write_nothing() {
             with(create.clone(), &["--until", "clean"]),
             "no está disponible",
         ),
-        (with(create.clone(), &["--from", "ingest"]), "con --input"),
         (with(create.clone(), &["--from", "ocr"]), "sin --from"),
         // Un informe válido tampoco se escribe.
         (
@@ -464,15 +463,23 @@ fn the_report_and_the_messages_contain_nothing_private() {
     fs::write(workspace.input().join(format!("{FILE}-2.png")), "roto").unwrap();
     let mismatch = workspace.musubi(&run);
     assert_eq!(mismatch.code, 1);
-    shown.push(mismatch.out + &mismatch.err);
+    // Quien importa necesita saber qué archivo arreglar, pero solo eso y solo
+    // en pantalla: ni el informe ni `inspect` lo conocen.
+    let name = format!("página 2, \"{FILE}-2.png\"");
+    assert!(mismatch.err.contains(&name), "{mismatch:?}");
+    shown.push(mismatch.out + &mismatch.err.replace(&name, ""));
     shown.push(fs::read_to_string(workspace.path("informe.json")).unwrap());
     let other = workspace.path("otro.musubi");
     let mut import = workspace.create();
     import[2] = other.into();
     let broken = workspace.musubi(&import);
     assert_eq!(broken.code, 1);
-    assert!(broken.err.contains("página 2"), "{broken:?}");
-    shown.push(broken.out + &broken.err);
+    assert!(broken.err.contains(&name), "{broken:?}");
+    shown.push(broken.out + &broken.err.replace(&name, ""));
+    shown.push(fs::read_to_string(workspace.path("informe.json")).unwrap());
+    let inspected = workspace.musubi(&["inspect".into(), import[2].clone()]);
+    assert!(inspected.out.contains("sin importar"), "{inspected:?}");
+    shown.push(inspected.out + &inspected.err);
 
     workspace.before = Arc::new(|_| Err(StageError::Rejected));
     drop_pages(&workspace.project());
@@ -857,7 +864,7 @@ fn a_folder_with_unsupported_images_says_how_many_there_are() {
     let output = workspace.musubi(&workspace.create());
     assert_eq!(output.code, 1, "{output:?}");
     assert!(
-        output.err.contains("2 archivos TIFF, GIF, BMP o AVIF"),
+        output.err.contains("2 archivos de formatos no admitidos"),
         "{output:?}"
     );
     assert_eq!(workspace.tree(), before);

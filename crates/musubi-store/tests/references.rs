@@ -452,7 +452,7 @@ fn a_unit_cannot_record_an_unconfirmed_output() {
             musubi_domain::UnitResult::None,
         )
     });
-    assert!(fixture.project.unit_states().unwrap().is_empty());
+    assert!(common::stage_units(&fixture.project).is_empty());
 }
 
 #[test]

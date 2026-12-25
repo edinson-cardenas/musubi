@@ -69,7 +69,7 @@ El ejemplo `onnx_smoke` también acepta `--runtime`, `--model` y `--provider cpu
 
 ## Proyectos desde la CLI
 
-`run` crea un proyecto desde una carpeta de PNG, JPG, JPEG o WEBP en orden natural o reanuda uno que ya existe. Repetir la misma orden continúa donde se quedó. La carpeta se rechaza si contiene enlaces a imágenes o formatos conocidos no admitidos (TIFF, GIF, BMP o AVIF).
+`run` crea un proyecto desde una carpeta de PNG, JPG, JPEG o WEBP en orden natural o reanuda uno que ya existe. Repetir la misma orden continúa donde se quedó. Los números de los nombres se comparan por su valor. Las extensiones `.jfif` y `.jpe` cuentan como JPG. La carpeta se rechaza si contiene enlaces a imágenes o formatos conocidos no admitidos (TIFF, GIF, BMP, APNG, AVIF, HEIC, HEIF, JXL o JPEG 2000).
 
 ```powershell
 cargo run --locked -p musubi-cli -- run --project cap01.musubi --input ruta/a/imagenes --lang ja --target es-419 --local-only
@@ -79,7 +79,9 @@ cargo run --locked -p musubi-cli -- inspect cap01.musubi --page 1
 
 - La carpeta del proyecto debe terminar en `.musubi`: `.gitignore` excluye esas carpetas, las bases `.sqlite` y los PDF de borrador para que el contenido de un capítulo no llegue al repositorio.
 - `--series <archivo>` indica la serie del capítulo, que pueden compartir varios. Solo se usa junto con `--input`. Sin esa opción se usa `cap01.series.sqlite`, junto al proyecto. Si ese archivo ya existe, se reutiliza y la CLI avisa.
-- `--from` y `--until` limitan las etapas que se pueden ejecutar. No repiten lo que está vigente.
+- Una página que no se puede importar no detiene las demás. La orden termina con el código 1 e indica el archivo y el motivo. Para reintentarla, sustituye solo ese archivo y repite la orden. Mientras falte alguna, el capítulo se puede inspeccionar, pero no procesar ni exportar.
+- La cantidad de páginas se fija al empezar a importar. Para prescindir de una o importar otra cantidad, crea otro proyecto.
+- `--from` y `--until` limitan las etapas que se pueden ejecutar, incluida `ingest`. No repiten lo que está vigente.
 - `--report <archivo>` guarda un informe JSON con estados y contadores, sin rutas ni contenido del capítulo.
 - `--report` y `--out` sustituyen un archivo existente, salvo que sea una entrada, la serie, un archivo interno del proyecto fuera de `exports`, una base de SQLite o un archivo que no se pueda leer.
 - Ctrl+C guarda lo confirmado y termina con el código 130. Un error de uso termina con 2 y un fallo de la ejecución, con 1.

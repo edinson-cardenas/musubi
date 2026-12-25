@@ -48,9 +48,11 @@
 //! * El guion no incluye las regiones que descartó el editor (`Ignore`). La
 //!   petición de S5 debe omitirlas también.
 //!
-//! **Alcance de S1.4.** `Ingest` no se planifica aquí: la ingesta real llega
-//! en S2.1. `Export` conserva su huella y su plan, pero la ejecución no lo
-//! despacha hasta que S6.6 valide la instantánea aprobada.
+//! **Etapas sin despacho.** `Ingest` no se planifica: sus unidades las escribe
+//! la importación, con la huella del archivo original como clave, y no cambian
+//! después. Las demás etapas leen el recurso de origen de la página. `Export`
+//! conserva su huella y su plan, pero la ejecución no lo despacha hasta que
+//! S6.6 valide la instantánea aprobada.
 
 use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
@@ -73,7 +75,7 @@ use crate::config::PipelineConfig;
 use crate::editorial::inputs::{Settings, unit_content};
 use crate::unit::{PlanState, PlannedUnit, UnitKey, UnitPlan, UnitStates};
 
-/// Etapas planificables en S1.4, en el orden de §5.
+/// Etapas planificables, en el orden de §5.
 pub(crate) const STAGE_ORDER: [StageKind; 14] = [
     StageKind::Detect,
     StageKind::BubbleSeg,
@@ -224,7 +226,7 @@ impl<'a> Planner<'a> {
                 .map(|region| UnitScope::Region(region.id()))
         };
         let scopes: Vec<UnitScope> = match stage {
-            // La ingesta se planifica en S2.1.
+            // Sus unidades las escribe la importación.
             StageKind::Ingest => Vec::new(),
             // Página (cajas) y región (máscara de texto). Las páginas van
             // primero: pueden crear regiones.

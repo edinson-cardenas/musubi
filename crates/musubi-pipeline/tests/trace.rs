@@ -64,11 +64,11 @@ fn a_failure_leaves_its_cause_in_the_trace_without_content() {
     let mut orchestrator = Orchestrator::new(config);
     orchestrator.register_shared(failing);
     orchestrator.register_shared(classify);
-    let report = tracing::subscriber::with_default(capture.clone(), || {
-        orchestrator
-            .run_blocking(fx.project_mut(), &RunOptions::default(), None)
-            .unwrap()
-    });
+    // Para todo el proceso: también cuentan los hilos que leen las páginas.
+    tracing::subscriber::set_global_default(capture.clone()).unwrap();
+    let report = orchestrator
+        .run_blocking(fx.project_mut(), &RunOptions::default(), None)
+        .unwrap();
     assert_eq!(report.failed, 3);
     // La importación, el resumen y el borrador identifican el capítulo y la
     // página.
@@ -76,7 +76,8 @@ fn a_failure_leaves_its_cause_in_the_trace_without_content() {
         .prefix("carpeta-secreta-")
         .tempdir()
         .unwrap();
-    std::fs::write(folder.path().join("Secreto-1.png"), png(40, 60, 10)).unwrap();
+    let damaged = folder.path().join("Secreto-1.png");
+    std::fs::write(&damaged, "roto secreto").unwrap();
     let request = ImportRequest {
         project: folder.path().join("Secreto.musubi"),
         input: folder.path().to_owned(),
@@ -86,21 +87,30 @@ fn a_failure_leaves_its_cause_in_the_trace_without_content() {
         from: None,
     };
     let before = capture.0.lock().unwrap().len();
-    let content = tracing::subscriber::with_default(capture.clone(), || {
-        let cancel = CancellationToken::new();
-        let project = import_project(&request, &cancel).unwrap().project;
-        orchestrator
-            .summary(&project, musubi_store::CheckDepth::Full)
-            .unwrap();
-        let output = folder.path().join("Secreto.pdf");
-        musubi_pipeline::export_draft(&project, &output, &cancel, |_| Vec::new()).unwrap();
-        project.load().unwrap().0
-    });
+    let cancel = CancellationToken::new();
+    // Primero falla una página y después se corrige.
+    let imported = import_project(&request, &cancel).unwrap();
+    assert_eq!(imported.failed.len(), 1);
+    let shown = format!("{imported:?} {imported:#?}");
+    assert!(!shown.contains("ecreto"), "{shown}");
+    drop(imported);
     let trace = capture.0.lock().unwrap()[before..].to_owned();
+    assert!(trace.contains("la imagen está dañada"), "{trace}");
+    std::fs::write(&damaged, png(40, 60, 10)).unwrap();
+    let before = capture.0.lock().unwrap().len();
+    let project = import_project(&request, &cancel).unwrap().project;
+    orchestrator
+        .summary(&project, musubi_store::CheckDepth::Full)
+        .unwrap();
+    let output = folder.path().join("Secreto.pdf");
+    musubi_pipeline::export_draft(&project, &output, &cancel, |_| Vec::new()).unwrap();
+    let content = project.load().unwrap().0;
+    let trace = capture.0.lock().unwrap()[before..].to_owned();
+    // La importación, también en su hilo de lectura, el resumen y el borrador.
     let chapter = format!("chapter={}", content.chapter.id);
-    assert_eq!(trace.matches(&chapter).count(), 3, "{trace}");
+    assert_eq!(trace.matches(&chapter).count(), 4, "{trace}");
     let page = format!("page={}", content.pages[0].page.id());
-    assert_eq!(trace.matches(&page).count(), 2, "{trace}");
+    assert_eq!(trace.matches(&page).count(), 3, "{trace}");
 
     let trace = capture.0.lock().unwrap().clone();
     assert!(trace.contains("Unavailable"), "{trace}");

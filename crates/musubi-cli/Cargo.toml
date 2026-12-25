@@ -26,5 +26,6 @@ tracing-subscriber.workspace = true
 ureq.workspace = true
 
 [dev-dependencies]
+image.workspace = true
 lopdf.workspace = true
 png.workspace = true

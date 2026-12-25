@@ -13,8 +13,9 @@
 //!
 //! Un comando comprueba solo las revisiones de los alcances que toca, de modo
 //! que una confirmación sobre la página B no invalida un comando sobre la
-//! página A. Las unidades de trabajo y la confirmación de recursos no cambian
-//! ningún alcance: no son contenido editorial.
+//! página A. Las unidades de trabajo, las plazas de importación y la
+//! confirmación de recursos no cambian ningún alcance: no son contenido
+//! editorial. Una página reservada que todavía no existe no tiene revisión.
 
 use std::collections::BTreeMap;
 use std::fmt;

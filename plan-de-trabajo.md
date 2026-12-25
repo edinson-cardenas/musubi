@@ -174,7 +174,7 @@ Los estados de las tareas son **Pendiente**, **En curso**, **Bloqueada** y **Ver
 
 **Depende de** S1.2 y S1.6.
 
-1. Aceptar PNG, JPG, JPEG y WEBP. Rechazar la carpeta también si contiene otros formatos de imagen conocidos, como TIFF, GIF, BMP o AVIF, que hasta ahora se ignoran. Ordenar mediante `natord` y aplicar un desempate estable. Persistir el número de página y la asociación al recurso de origen para que la reanudación conserve IDs y orden.
+1. Aceptar PNG, JPG, JPEG y WEBP. Rechazar la carpeta también si contiene las imágenes de otros formatos que enumera la especificación, que hasta ahora se ignoraban. Ordenar por nombre en orden natural, con los números por su valor, y aplicar un desempate estable. Persistir el número de página y la asociación al recurso de origen para que la reanudación conserve IDs y orden.
 2. Normalizar orientación, dimensiones, DPI efectivo y color. Aplicar el DPI de ingesta a los archivos sin resolución utilizable y registrar que fue asumido. Respetar perfiles ICC y mantener las páginas grises en gris.
 3. Leer y persistir por página con el límite de concurrencia de S1.4. Si una imagen admitida está dañada, identificar el archivo y mantener disponibles las páginas ya confirmadas para reanudar.
 
