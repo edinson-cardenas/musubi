@@ -1,13 +1,15 @@
-//! Creación de un proyecto desde una carpeta PNG y reapertura (§4.5, §6.3,
-//! §6.8).
+//! Creación de un proyecto desde una carpeta de imágenes y reapertura (§4.5,
+//! §6.3, §6.8).
 //!
-//! Todas las páginas se comprueban antes de crear nada y se leen de una en
-//! una. Después se crean la serie, si hace falta, y el proyecto; se publican
-//! las imágenes y se confirman las páginas en una sola transacción. Un corte
-//! o un error después de empezar a crear puede dejar solo la serie, o la serie
-//! y un proyecto sin páginas. También si [`SeriesStore::create`] publica la
-//! serie y falla al abrirla. En los dos casos se completa repitiendo la misma
-//! petición, que reutiliza esa serie.
+//! La entrada se enumera antes de crear nada. Después se crean la serie, si
+//! hace falta, y el proyecto, y se reserva una plaza por página, con su número
+//! y su ID. Cada página se importa y se confirma por separado: una que falla no
+//! impide las demás y conserva su plaza. Un corte, una cancelación o un error
+//! en cualquier punto se completa repitiendo la misma petición, que reutiliza
+//! la serie, el proyecto, las plazas y lo confirmado.
+//!
+//! Al repetirla, primero se compara todo lo confirmado con la entrada y solo
+//! después se escribe.
 //!
 //! Todo este módulo bloquea mientras lee y escribe. Desde código asíncrono
 //! debe llamarse en `spawn_blocking`.
@@ -15,25 +17,29 @@
 //! Los directorios `.musubi-create-*` y `.musubi-series-*` que pueda dejar un
 //! corte junto al destino no contienen datos confirmados y se pueden borrar.
 
+mod pages;
+
+use std::ffi::OsString;
 use std::fmt;
-use std::fs::{self, File};
-use std::io::{self, ErrorKind, Read};
-use std::num::NonZeroU32;
+use std::fs;
+use std::io::ErrorKind;
 use std::path::{self, Path, PathBuf};
 
-use musubi_domain::{
-    AssetRef, AssetRole, Chapter, ChapterContent, ChapterId, ChapterStyle, Fingerprint,
-    IdGenerator, Page, PageContent, PageDimensions, PageId, ResolutionOrigin, Series, SeriesId,
-    SourceLanguage, StageKind, StyleGuide, TargetLanguage,
+use musubi_domain::stages::ingest::{
+    IngestOptions, IngestRequest, IngestSource, PageFailure, SourceLocator, SourcePage,
 };
-use musubi_ingest::{IngestError, PngFolder, PngPage, read_page, scan_png_folder};
+use musubi_domain::{
+    Chapter, ChapterId, ChapterStyle, IdGenerator, PageId, Series, SeriesId, SourceLanguage,
+    StageKind, StyleGuide, TargetLanguage,
+};
 use musubi_store::{
-    CommandKind, DatabaseFailure, PROJECT_DATABASE, Project, PublishedAsset, Revisions,
-    SeriesSnapshot, SeriesStore, StoreError, SystemIdGenerator, sha256, sha256_reader,
+    CommandKind, DatabaseFailure, ImportSlot, ImportState, PROJECT_DATABASE, Project,
+    SeriesSnapshot, SeriesStore, StoreError, SystemIdGenerator,
 };
 
 use crate::cancel::CancellationToken;
 use crate::error::{IngestFailure, OpenFailure, OptionsError, PipelineError, ProjectMismatch};
+use crate::orchestrator::Orchestrator;
 
 const PROJECT_EXTENSION: &str = ".musubi";
 const SERIES_EXTENSION: &str = ".series.sqlite";
@@ -42,7 +48,7 @@ const SERIES_EXTENSION: &str = ".series.sqlite";
 #[derive(Clone)]
 pub struct ImportRequest {
     pub project: PathBuf,
-    /// Carpeta con las páginas PNG.
+    /// Carpeta con las páginas PNG, JPG o WEBP.
     pub input: PathBuf,
     /// Archivo de la serie. Si no existe, se crea. `None` usa
     /// [`default_series_path`].
@@ -50,8 +56,8 @@ pub struct ImportRequest {
     pub source_language: SourceLanguage,
     pub target_language: TargetLanguage,
     /// Etapa en la que se quiere empezar después. Si es posterior a `detect` y
-    /// el proyecto todavía no tiene páginas, la petición se rechaza sin
-    /// escribir nada: esa etapa nunca tendría sus entradas.
+    /// queda alguna página por importar, la petición se rechaza sin escribir
+    /// nada: esa etapa no tendría sus entradas.
     pub from: Option<StageKind>,
 }
 
@@ -66,93 +72,202 @@ impl fmt::Debug for ImportRequest {
     }
 }
 
-/// Qué hizo [`import_project`].
+/// Qué hizo [`Orchestrator::import_project`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImportOutcome {
-    /// Creó el proyecto con sus páginas.
+    /// Creó el proyecto.
     Created,
-    /// Importó las páginas de un proyecto que se quedó sin ellas.
+    /// El proyecto ya existía y procesó las páginas que le faltaban.
     Completed,
-    /// El proyecto ya tenía esas mismas páginas y no se cambió nada.
+    /// El proyecto ya tenía todas esas páginas y no se cambió nada.
     Resumed,
 }
 
-/// Proyecto que devuelve [`import_project`].
+/// Página de la entrada y el archivo del que sale. Los errores que la llevan
+/// solo escriben su número.
+#[derive(Clone, PartialEq, Eq)]
+pub struct InputPage {
+    /// Número de la página, desde 1.
+    pub number: u32,
+    /// Nombre del archivo, sin su carpeta. Solo se debe mostrar al usuario: no
+    /// se guarda en el proyecto ni en los registros.
+    pub file: OsString,
+}
+
+impl InputPage {
+    fn new(slot: &ImportSlot, source: &SourcePage, input: &Path) -> Self {
+        let path = match &source.locator {
+            SourceLocator::File(path) => path,
+            // El archivo que el usuario reconoce es el PDF que la contiene.
+            SourceLocator::PdfPage(_) => input,
+        };
+        Self {
+            number: slot.number.get(),
+            file: path.file_name().unwrap_or_default().to_owned(),
+        }
+    }
+}
+
+impl fmt::Debug for InputPage {
+    /// No muestra el nombre del archivo.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InputPage")
+            .field("number", &self.number)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Página que no se pudo importar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedPage {
+    pub page: InputPage,
+    pub failure: PageFailure,
+}
+
+/// Proyecto que devuelve [`Orchestrator::import_project`].
 #[derive(Debug)]
 pub struct ImportedProject {
     pub project: Project,
     pub outcome: ImportOutcome,
-    /// La petición no indicaba serie, se importaron páginas y su serie es la
-    /// que ya había en [`default_series_path`]. Quien importa debe avisarlo
-    /// (§6.8).
+    /// La petición no indicaba serie y la del proyecto es la que ya había en
+    /// [`default_series_path`]. Quien importa debe avisarlo (§6.8). No se
+    /// repite al reintentar solo páginas que fallaron.
     pub reused_default_series: bool,
+    /// Páginas que siguen sin importar, en su orden. Si hay alguna, el
+    /// proyecto no se puede procesar ni exportar.
+    pub failed: Vec<FailedPage>,
+    /// Páginas del proyecto cuyo perfil de color no se pudo usar y se trató
+    /// como sRGB, en su orden. Quien importa debe avisarlo (§6.3).
+    pub damaged_profiles: Vec<InputPage>,
 }
 
-/// Página comprobada. No retiene la imagen.
-struct CheckedPage {
-    #[allow(dead_code)]
-    path: PathBuf,
-    bytes: Vec<u8>,
-    original_fingerprint: Fingerprint,
-    fingerprint: Fingerprint,
-    byte_len: u64,
-    dimensions: PageDimensions,
-    resolution: ResolutionOrigin,
-}
-
-/// Crea el proyecto o, si ya existe, comprueba que sea el que se pide.
-///
-/// Un proyecto con páginas no se modifica nunca: si el número, el orden o el
-/// contenido de las páginas, los idiomas o la serie no coinciden, devuelve
-/// [`PipelineError::Mismatch`]. La serie solo se compara si la petición la
-/// indica. Reanudar no adopta una versión nueva de la serie.
-///
-/// Si la carpeta tiene imágenes que no se pueden importar devuelve
-/// [`IngestFailure::UnsupportedImages`], también al comparar.
-pub fn import_project(
-    request: &ImportRequest,
-    cancel: &CancellationToken,
-) -> Result<ImportedProject, PipelineError> {
-    let _span = tracing::debug_span!("pipeline.import").entered();
-    let directory = path::absolute(&request.project)?;
-    let series_path = path::absolute(match &request.series {
-        Some(series) => series.clone(),
-        None => default_series_path(&directory)?,
-    })?;
-    if series_path.starts_with(&directory) {
-        return Err(OptionsError::SeriesInsideProject.into());
-    }
-    if let Some(mut project) = existing_project(&directory)? {
-        let (content, _) = project.load()?;
-        check_identity(&project, &content, request)?;
-        if !content.pages.is_empty() {
-            check_pages(&content, &request.input, cancel)?;
-            return Ok(ImportedProject {
-                project,
-                outcome: ImportOutcome::Resumed,
-                reused_default_series: false,
-            });
+impl Orchestrator {
+    /// Crea el proyecto o, si ya existe, comprueba que sea el que se pide e
+    /// importa las páginas que le falten.
+    ///
+    /// Que algunas páginas fallen, también por un pánico al decodificarlas, no
+    /// es un error: están en [`ImportedProject::failed`], y repetir la petición
+    /// solo las reintenta a ellas.
+    ///
+    /// Una página confirmada no se modifica nunca. Si el número de páginas, el
+    /// archivo de alguna confirmada, los idiomas o la serie no coinciden,
+    /// devuelve [`PipelineError::Mismatch`] sin cambiar nada. La serie solo se
+    /// compara si la petición la indica. Reanudar no adopta una versión nueva
+    /// de la serie.
+    ///
+    /// Si la carpeta tiene imágenes que no se pueden importar devuelve
+    /// [`IngestFailure::UnsupportedImages`], también al comparar.
+    ///
+    /// Cancelar conserva las páginas confirmadas. Si se cancela antes de crear
+    /// el proyecto, no se crea nada.
+    ///
+    /// Tiene en memoria como máximo las páginas en vuelo de
+    /// [`crate::ConcurrencyLimits`].
+    pub fn import_project(
+        &self,
+        request: &ImportRequest,
+        cancel: &CancellationToken,
+    ) -> Result<ImportedProject, PipelineError> {
+        let _span = tracing::debug_span!("pipeline.import").entered();
+        let directory = path::absolute(&request.project)?;
+        let series_path = path::absolute(match &request.series {
+            Some(series) => series.clone(),
+            None => default_series_path(&directory)?,
+        })?;
+        if series_path.starts_with(&directory) {
+            return Err(OptionsError::SeriesInsideProject.into());
         }
-        check_first_stage(request)?;
-        let pages = checked_pages(&request.input, cancel)?;
-        remove_leftovers(&mut project)?;
-        import_pages(&mut project, &pages, cancel)?;
-        // El proyecto ya lleva los datos de su serie. Solo se abre para saber
-        // si es la de este archivo.
-        let reused_default_series = request.series.is_none()
-            && open_series(&series_path)
-                .is_ok_and(|series| series.series().id == content.chapter.series_id);
-        return Ok(ImportedProject {
-            project,
-            outcome: ImportOutcome::Completed,
-            reused_default_series,
-        });
-    }
+        let ingest = IngestRequest {
+            source: IngestSource::ImageFolder(request.input.clone()),
+            options: IngestOptions::default(),
+        };
 
-    check_first_stage(request)?;
-    let pages = checked_pages(&request.input, cancel)?;
+        let existing = existing_project(&directory)?;
+        let complete = match &existing {
+            Some(project) => {
+                check_identity(project, request)?;
+                is_complete(&project.import_slots()?)
+            }
+            None => false,
+        };
+        if !complete && let Some(from) = request.from.filter(|from| *from > StageKind::Detect) {
+            return Err(OptionsError::DetectionRequired { from }.into());
+        }
+        let ingestor = self.registry().ingestor();
+        let sources = ingestor.enumerate(&ingest).map_err(IngestFailure::from)?;
+        check_cancelled(cancel)?;
+
+        // `new_series` solo se sabe si esta petición creó el proyecto.
+        let (mut project, new_series) = match existing {
+            Some(project) => (project, None),
+            None => create(&directory, &series_path, request)?,
+        };
+        let _span = tracing::debug_span!("pipeline.import.pages", chapter = %project.chapter()?.id)
+            .entered();
+        let slots = slots_for(&mut project, sources.len())?;
+        // Una importación que terminó, con fallos o sin ellos, ya dio su aviso.
+        let cut_short = slots.iter().any(|slot| slot.state == ImportState::Pending);
+        let entries: Vec<pages::Entry> = slots.into_iter().zip(sources.iter().cloned()).collect();
+        pages::check_confirmed(&entries, &request.input, cancel)?;
+        let missing: Vec<pages::Entry> = entries
+            .into_iter()
+            .filter(|(slot, _)| !slot.state.is_confirmed())
+            .collect();
+        let outcome = match (new_series, missing.is_empty()) {
+            (Some(_), _) => ImportOutcome::Created,
+            (None, false) => ImportOutcome::Completed,
+            (None, true) => ImportOutcome::Resumed,
+        };
+        if !missing.is_empty() {
+            remove_leftovers(&mut project)?;
+            let limits = self.config().limits();
+            pages::import_pages(&mut project, ingestor, &ingest, missing, limits, cancel)?;
+            check_cancelled(cancel)?;
+        }
+
+        // Lo que quedó guardado es lo que se informa.
+        let mut failed = Vec::new();
+        let mut damaged_profiles = Vec::new();
+        for (slot, source) in project.import_slots()?.iter().zip(&sources) {
+            let page = || InputPage::new(slot, source, &request.input);
+            match slot.state {
+                ImportState::Failed(failure) => failed.push(FailedPage {
+                    page: page(),
+                    failure,
+                }),
+                ImportState::Confirmed {
+                    damaged_profile: true,
+                    ..
+                } => damaged_profiles.push(page()),
+                ImportState::Confirmed { .. } => {}
+                // Un hilo terminó sin devolver su página.
+                ImportState::Pending => return Err(PipelineError::BackgroundTask),
+            }
+        }
+        let reused_default_series = request.series.is_none()
+            && match new_series {
+                Some(new) => !new,
+                None => cut_short && is_series_of(&series_path, &project)?,
+            };
+        Ok(ImportedProject {
+            project,
+            outcome,
+            reused_default_series,
+            failed,
+            damaged_profiles,
+        })
+    }
+}
+
+/// Crea el proyecto y su serie, si no existe. Devuelve también si la serie es
+/// nueva, o `None` si otra importación se adelantó y creó el proyecto.
+fn create(
+    directory: &Path,
+    series_path: &Path,
+    request: &ImportRequest,
+) -> Result<(Project, Option<bool>), PipelineError> {
     let mut ids = SystemIdGenerator::new()?;
-    let (series, reused) = open_or_create_series(&series_path, &mut ids)?;
+    let (series, reused) = open_or_create_series(series_path, &mut ids)?;
     let chapter = Chapter {
         id: ChapterId::generate(&mut ids),
         series_id: series.series().id,
@@ -161,24 +276,74 @@ pub fn import_project(
             target: Some(request.target_language),
         },
     };
-    let mut project = Project::create(&directory, &chapter, &series)?;
-    import_pages(&mut project, &pages, cancel)?;
-    Ok(ImportedProject {
-        project,
-        outcome: ImportOutcome::Created,
-        reused_default_series: reused && request.series.is_none(),
-    })
-}
-
-/// Un proyecto sin páginas no tiene ninguna detección que reutilizar.
-fn check_first_stage(request: &ImportRequest) -> Result<(), OptionsError> {
-    match request.from {
-        Some(from) if from > StageKind::Detect => Err(OptionsError::DetectionRequired { from }),
-        _ => Ok(()),
+    match Project::create(directory, &chapter, &series) {
+        Ok(project) => Ok((project, Some(!reused))),
+        // El error que recibe quien llega tarde depende del sistema.
+        Err(error) => match existing_project(directory) {
+            Ok(Some(project)) => {
+                check_identity(&project, request)?;
+                Ok((project, None))
+            }
+            _ => Err(error.into()),
+        },
     }
 }
 
-/// Abre un proyecto para consultarlo, tenga páginas o no.
+/// Plazas del proyecto. Las reserva si todavía no tiene.
+fn slots_for(project: &mut Project, pages: usize) -> Result<Vec<ImportSlot>, PipelineError> {
+    let mut slots = project.import_slots()?;
+    if slots.is_empty() {
+        slots = reserve(project, pages)?;
+    }
+    if slots.len() == pages {
+        Ok(slots)
+    } else {
+        Err(ProjectMismatch::PageCount {
+            project: slots.len(),
+            input: pages,
+        }
+        .into())
+    }
+}
+
+/// Reserva `pages` plazas. Si se adelantó otra importación, devuelve las suyas.
+fn reserve(project: &mut Project, pages: usize) -> Result<Vec<ImportSlot>, PipelineError> {
+    let mut ids = SystemIdGenerator::new()?;
+    let ids: Vec<PageId> = (0..pages).map(|_| PageId::generate(&mut ids)).collect();
+    let reserved = project.commit(
+        pages::import_guard(),
+        &CommandKind::new("pipeline.import")?,
+        |writer| writer.reserve_import(&ids),
+    );
+    match reserved {
+        Ok(_) | Err(StoreError::ImportReserved) => Ok(project.import_slots()?),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// La importación reservó sus páginas y las confirmó todas.
+fn is_complete(slots: &[ImportSlot]) -> bool {
+    !slots.is_empty() && slots.iter().all(|slot| slot.state.is_confirmed())
+}
+
+/// Rechaza un proyecto con páginas reservadas y sin confirmar: el capítulo no
+/// se procesa ni se exporta incompleto (§6.3).
+pub(crate) fn check_no_missing_pages(project: &Project) -> Result<(), PipelineError> {
+    let slots = project.import_slots()?;
+    let imported = slots.iter().filter(|slot| slot.state.is_confirmed());
+    let missing = slots.len() - imported.count();
+    if missing == 0 {
+        Ok(())
+    } else {
+        Err(PipelineError::IncompleteImport {
+            missing,
+            pages: slots.len(),
+        })
+    }
+}
+
+/// Abre un proyecto para consultarlo, haya terminado o no su
+/// importación.
 pub fn open_project(directory: &Path) -> Result<Project, PipelineError> {
     match Project::open(directory) {
         Ok((project, _)) => Ok(project),
@@ -193,13 +358,14 @@ pub fn open_project(directory: &Path) -> Result<Project, PipelineError> {
 }
 
 /// Reabre un proyecto para seguir procesándolo. Si su importación no terminó
-/// devuelve [`PipelineError::NoPages`]: hay que repetirla con
-/// [`import_project`].
+/// devuelve [`PipelineError::NoPages`] o [`PipelineError::IncompleteImport`]:
+/// hay que repetirla con [`Orchestrator::import_project`].
 pub fn resume_project(directory: &Path) -> Result<Project, PipelineError> {
     let project = open_project(directory)?;
-    if project.load()?.0.pages.is_empty() {
+    if project.import_slots()?.is_empty() {
         return Err(PipelineError::NoPages);
     }
+    check_no_missing_pages(&project)?;
     Ok(project)
 }
 
@@ -317,14 +483,17 @@ fn series_name(path: &Path) -> String {
     without_suffix(&short, ".sqlite")
 }
 
+/// La serie de ese archivo es la del proyecto. El proyecto ya lleva los datos
+/// de su serie: que el archivo no se pueda abrir no es un error.
+fn is_series_of(path: &Path, project: &Project) -> Result<bool, PipelineError> {
+    let expected = project.chapter()?.series_id;
+    Ok(open_series(path).is_ok_and(|series| series.series().id == expected))
+}
+
 // -- Comparación -----------------------------------------------------------
 
-fn check_identity(
-    project: &Project,
-    content: &ChapterContent,
-    request: &ImportRequest,
-) -> Result<(), PipelineError> {
-    let chapter = &content.chapter;
+fn check_identity(project: &Project, request: &ImportRequest) -> Result<(), PipelineError> {
+    let chapter = project.chapter()?;
     if chapter.source_language != request.source_language {
         return Err(ProjectMismatch::SourceLanguage.into());
     }
@@ -338,224 +507,6 @@ fn check_identity(
         return Err(ProjectMismatch::Series.into());
     }
     Ok(())
-}
-
-/// Compara las páginas del proyecto con los archivos de la entrada. No hace
-/// falta decodificarlos: las del proyecto ya se comprobaron al importarlas.
-fn check_pages(
-    content: &ChapterContent,
-    input: &Path,
-    cancel: &CancellationToken,
-) -> Result<(), PipelineError> {
-    let paths = list_pages(input)?;
-    if paths.len() != content.pages.len() {
-        return Err(ProjectMismatch::PageCount {
-            project: content.pages.len(),
-            input: paths.len(),
-        }
-        .into());
-    }
-    let mut pages: Vec<&Page> = content.pages.iter().map(|page| &page.page).collect();
-    pages.sort_by_key(|page| page.number());
-    for (number, (existing, path)) in (1..).zip(pages.into_iter().zip(paths)) {
-        check_cancelled(cancel)?;
-        let input_page =
-            read_page(&path).map_err(|error| IngestFailure::classify(&error, number))?;
-        let fingerprint = sha256(&input_page.bytes);
-        if fingerprint != existing.source().fingerprint {
-            return Err(ProjectMismatch::Page { page: number }.into());
-        }
-    }
-    Ok(())
-}
-
-// -- Páginas ---------------------------------------------------------------
-
-/// Páginas de la carpeta, en orden. Rechaza la carpeta si alguna imagen no se
-/// puede importar: el capítulo quedaría incompleto (§6.3).
-fn list_pages(input: &Path) -> Result<Vec<PathBuf>, IngestFailure> {
-    let PngFolder {
-        pages,
-        skipped_formats: formats,
-        skipped_links: links,
-    } = scan_png_folder(input).map_err(|error| IngestFailure::classify(&error, 0))?;
-    if formats > 0 || links > 0 {
-        return Err(IngestFailure::UnsupportedImages { formats, links });
-    }
-    Ok(pages)
-}
-
-/// Lee y comprueba todas las páginas sin retener ninguna imagen.
-fn checked_pages(
-    input: &Path,
-    cancel: &CancellationToken,
-) -> Result<Vec<CheckedPage>, PipelineError> {
-    check_page_files(list_pages(input)?, cancel, read_page)
-}
-
-fn check_page_files(
-    paths: Vec<PathBuf>,
-    cancel: &CancellationToken,
-    read: impl Fn(&Path) -> Result<PngPage, IngestError>,
-) -> Result<Vec<CheckedPage>, PipelineError> {
-    let pages = (1..)
-        .zip(paths)
-        .map(|(number, path)| {
-            check_cancelled(cancel)?;
-            let _span = tracing::debug_span!("pipeline.import.check", page = number).entered();
-            let page = read(&path).map_err(|error| IngestFailure::classify(&error, number))?;
-            check_cancelled(cancel)?;
-            Ok(CheckedPage {
-                original_fingerprint: sha256_reader(
-                    File::open(&path).map_err(|_| IngestFailure::ReadPage { page: number })?,
-                )
-                .map(|(fingerprint, _)| fingerprint)
-                .map_err(|_| IngestFailure::ReadPage { page: number })?,
-                path,
-                bytes: page.bytes.clone(),
-                fingerprint: sha256(&page.bytes),
-                byte_len: page.bytes.len() as u64,
-                dimensions: page.dimensions,
-                resolution: page.resolution,
-            })
-        })
-        .collect::<Result<_, PipelineError>>()?;
-    // Cancelar en la última página tampoco crea nada.
-    check_cancelled(cancel)?;
-    Ok(pages)
-}
-
-fn import_pages(
-    project: &mut Project,
-    pages: &[CheckedPage],
-    cancel: &CancellationToken,
-) -> Result<(), PipelineError> {
-    let revisions = project.revisions()?;
-    let chapter = project.chapter()?.id;
-    let _span = tracing::debug_span!("pipeline.import.pages", chapter = %chapter).entered();
-    let imported = publish_pages(project, chapter, pages, cancel)?;
-    confirm_pages(project, &revisions, imported, cancel)
-}
-
-/// Publica las imágenes, todavía sin ninguna referencia en la base.
-fn publish_pages(
-    project: &Project,
-    chapter: ChapterId,
-    pages: &[CheckedPage],
-    cancel: &CancellationToken,
-) -> Result<Vec<(PublishedAsset, Page)>, PipelineError> {
-    let mut ids = SystemIdGenerator::new()?;
-    let mut imported = Vec::with_capacity(pages.len());
-    for (number, page) in (1..).zip(pages) {
-        check_cancelled(cancel)?;
-        let id = PageId::generate(&mut ids);
-        let _span = tracing::debug_span!("pipeline.import.publish", page = %id, number).entered();
-        let original = sha256_reader(
-            File::open(&page.path).map_err(|_| IngestFailure::ReadPage { page: number })?,
-        )
-        .map_err(|_| IngestFailure::ReadPage { page: number })?
-        .0;
-        if original != page.original_fingerprint {
-            return Err(IngestFailure::PageChanged { page: number }.into());
-        }
-        let source = publish(
-            project,
-            id,
-            page,
-            number,
-            std::io::Cursor::new(page.bytes.clone()),
-        )?;
-        let number = u32::try_from(number)
-            .ok()
-            .and_then(NonZeroU32::new)
-            .ok_or(StoreError::CounterOverflow)?;
-        let page = Page::new(
-            id,
-            chapter,
-            number,
-            page.dimensions,
-            page.resolution,
-            AssetRef {
-                page_id: id,
-                role: AssetRole::SourceImage,
-                fingerprint: source.fingerprint(),
-            },
-        );
-        imported.push((source, page));
-    }
-    Ok(imported)
-}
-
-/// Confirma todas las páginas en una transacción.
-fn confirm_pages(
-    project: &mut Project,
-    revisions: &Revisions,
-    imported: Vec<(PublishedAsset, Page)>,
-    cancel: &CancellationToken,
-) -> Result<(), PipelineError> {
-    check_cancelled(cancel)?;
-    project.commit(
-        revisions.expect_all_pipeline(),
-        &CommandKind::new("pipeline.import")?,
-        |writer| {
-            // Otra apertura pudo completar la misma importación.
-            if !writer.content()?.pages.is_empty() {
-                return Err(StoreError::ProjectInUse);
-            }
-            for (source, page) in imported {
-                writer.confirm_asset(&source)?;
-                writer.insert_page_content(&PageContent {
-                    page,
-                    panels: Vec::new(),
-                    regions: Vec::new(),
-                })?;
-            }
-            Ok(())
-        },
-    )?;
-    Ok(())
-}
-
-/// Copia una imagen al proyecto y comprueba que sigue siendo la que se
-/// comprobó.
-fn publish(
-    project: &Project,
-    id: PageId,
-    page: &CheckedPage,
-    number: usize,
-    reader: impl Read,
-) -> Result<PublishedAsset, PipelineError> {
-    let mut input = InputReader {
-        reader: reader.take(page.byte_len + 1),
-        failed: false,
-    };
-    let published = project.assets().publish_reader(id, &mut input);
-    // El almacén no distingue la lectura de la entrada de su propia escritura.
-    if input.failed {
-        return Err(IngestFailure::ReadPage { page: number }.into());
-    }
-    let source = published?;
-    if source.fingerprint() != page.fingerprint {
-        return Err(IngestFailure::PageChanged { page: number }.into());
-    }
-    Ok(source)
-}
-
-/// Lectura de un archivo de entrada que recuerda si falló.
-struct InputReader<R> {
-    reader: R,
-    failed: bool,
-}
-
-impl<R: Read> Read for InputReader<R> {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        let result = self.reader.read(buffer);
-        // Una lectura interrumpida se repite.
-        self.failed |= result
-            .as_ref()
-            .is_err_and(|error| error.kind() != ErrorKind::Interrupted);
-        result
-    }
 }
 
 /// Retira las imágenes que publicó una importación interrumpida. Si otra
@@ -641,58 +592,34 @@ mod tests {
         assert_eq!(Some(series.series().id), ids.created);
     }
 
-    /// Proyecto vacío y una página comprobada. El proyecto se cierra antes de
-    /// borrar la carpeta.
-    struct Desk {
-        project: Project,
-        page: CheckedPage,
-        _folder: tempfile::TempDir,
-    }
-
-    fn desk(content: &[u8]) -> Desk {
+    /// Otra importación reserva justo después de comprobar que no había plazas.
+    #[test]
+    fn the_slots_reserved_meanwhile_are_reused() {
         let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().join("1.png");
-        fs::write(&path, content).unwrap();
-        let mut ids = SystemIdGenerator::new().unwrap();
-        let (series, reused) =
-            open_or_create_series(&folder.path().join("s.sqlite"), &mut ids).unwrap();
-        assert!(!reused);
-        let chapter = Chapter {
-            id: ChapterId::generate(&mut ids),
-            series_id: series.series().id,
+        let request = ImportRequest {
+            project: folder.path().join("cap01.musubi"),
+            input: PathBuf::new(),
+            series: None,
             source_language: SourceLanguage::Japanese,
-            style: ChapterStyle::default(),
+            target_language: TargetLanguage::LatinAmericanSpanish,
+            from: None,
         };
-        let project = Project::create(folder.path().join("p"), &chapter, &series).unwrap();
-        let PngPage {
-            bytes,
-            dimensions,
-            resolution,
-        } = png_page(content);
-        Desk {
-            project,
-            page: CheckedPage {
-                path,
-                bytes: bytes.clone(),
-                original_fingerprint: sha256(&bytes),
-                fingerprint: sha256(&bytes),
-                byte_len: bytes.len() as u64,
-                dimensions,
-                resolution,
-            },
-            _folder: folder,
+        let series = folder.path().join("s.sqlite");
+        let (mut project, _) = create(&request.project, &series, &request).unwrap();
+        let mut other = open_project(&request.project).unwrap();
+        let reserved = reserve(&mut other, 2).unwrap();
+        assert_eq!(reserved.len(), 2);
+        // Con el mismo número de páginas o con otro, mandan las de la primera.
+        for pages in [2, 3] {
+            assert_eq!(reserve(&mut project, pages).unwrap(), reserved);
         }
-    }
-
-    fn png_page(bytes: &[u8]) -> PngPage {
-        PngPage {
-            bytes: bytes.to_vec(),
-            dimensions: PageDimensions::new(
-                musubi_domain::PixelSize::new(1, 1).unwrap(),
-                musubi_domain::PhysicalSize::new(1.0, 1.0).unwrap(),
-            ),
-            resolution: ResolutionOrigin::Assumed,
-        }
+        assert!(matches!(
+            slots_for(&mut project, 3),
+            Err(PipelineError::Mismatch(ProjectMismatch::PageCount {
+                project: 2,
+                input: 3
+            }))
+        ));
     }
 
     #[test]
@@ -711,70 +638,5 @@ mod tests {
         assert_eq!(failure(11), Some(OpenFailure::Damaged));
         // SQLITE_FULL no dice nada de la base.
         assert_eq!(failure(13), None);
-    }
-
-    #[test]
-    fn a_page_that_changes_after_being_checked_is_not_imported() {
-        let mut desk = desk(b"comprobada");
-        // Un cambio al final también cuenta.
-        fs::write(&desk.page.path, b"comprobada y ampliada").unwrap();
-        let cancel = CancellationToken::new();
-        let error = import_pages(&mut desk.project, &[desk.page], &cancel).unwrap_err();
-        assert!(matches!(
-            error,
-            PipelineError::Ingest(IngestFailure::PageChanged { page: 1 })
-        ));
-        assert!(desk.project.load().unwrap().0.pages.is_empty());
-    }
-
-    #[test]
-    fn a_read_error_while_copying_names_the_page_and_not_the_project() {
-        struct Failing;
-        impl Read for Failing {
-            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-                Err(ErrorKind::PermissionDenied.into())
-            }
-        }
-        let desk = desk(b"comprobada");
-        let id = PageId::generate(&mut SystemIdGenerator::new().unwrap());
-        // También a mitad del archivo.
-        for reader in [&b""[..], b"compro"] {
-            let reader = reader.chain(Failing);
-            let error = publish(&desk.project, id, &desk.page, 7, reader).unwrap_err();
-            assert!(matches!(
-                error,
-                PipelineError::Ingest(IngestFailure::ReadPage { page: 7 })
-            ));
-        }
-        publish(&desk.project, id, &desk.page, 7, &b"comprobada"[..]).unwrap();
-    }
-
-    #[test]
-    fn cancelling_during_the_last_page_creates_and_confirms_nothing() {
-        // Al comprobarla, antes de crear el proyecto.
-        let cancel = CancellationToken::new();
-        let folder = tempfile::tempdir().unwrap();
-        let paths = vec![folder.path().join("1.png"), folder.path().join("2.png")];
-        fs::write(&paths[0], b"1").unwrap();
-        fs::write(&paths[1], b"2").unwrap();
-        let checked = check_page_files(paths, &cancel, |path| {
-            if path.ends_with("2.png") {
-                cancel.cancel();
-            }
-            Ok(png_page(b"imagen"))
-        });
-        assert!(matches!(checked.err(), Some(PipelineError::Cancelled)));
-
-        // Al publicarla, antes de confirmar las páginas.
-        let mut desk = desk(b"comprobada");
-        let cancel = CancellationToken::new();
-        let revisions = desk.project.revisions().unwrap();
-        let chapter = desk.project.chapter().unwrap().id;
-        let imported = publish_pages(&desk.project, chapter, &[desk.page], &cancel).unwrap();
-        assert_eq!(imported.len(), 1);
-        cancel.cancel();
-        let error = confirm_pages(&mut desk.project, &revisions, imported, &cancel).unwrap_err();
-        assert!(matches!(error, PipelineError::Cancelled));
-        assert!(desk.project.load().unwrap().0.pages.is_empty());
     }
 }

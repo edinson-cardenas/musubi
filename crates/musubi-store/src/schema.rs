@@ -372,6 +372,120 @@ CREATE TRIGGER unit_event_assets_immutable_delete BEFORE DELETE ON unit_event_as
 BEGIN SELECT RAISE(ABORT, 'immutable'); END;
 "#;
 
+/// Plazas de importación (§6.3).
+///
+/// * `import_slots` tiene una fila por página de la entrada, con el ID y el
+///   número que se le reservaron. `original_fp` es la huella del archivo
+///   original y no es única. `failure` y `failure_cause` son la categoría del
+///   último fallo, sin texto libre.
+/// * `damaged_profile` indica que el archivo original traía un perfil de color
+///   que no se pudo usar. Solo es posible en una plaza confirmada: esa página
+///   no se vuelve a leer, así que el aviso se perdería si no se guardara.
+/// * `reserved_revision` es la confirmación que reservó la importación, la
+///   misma en todas sus plazas. Es nula en las de páginas creadas sin
+///   importación. No se pueden mezclar ni añadir plazas a una importación ya
+///   reservada.
+/// * Una página existe si y solo si su plaza está confirmada: `pages` lo
+///   comprueba al insertar y `confirmed_page` al terminar la transacción. Su
+///   ID y su número son los de la plaza y no cambian.
+/// * Una plaza no se borra, y confirmada no vuelve a cambiar. Un fallo solo se
+///   sustituye por otro o por la confirmación.
+/// * Las unidades `ingest` no pueden contradecir su plaza, y las confirmadas
+///   no cambian.
+///
+/// Una página de un proyecto anterior recibe una plaza confirmada como si se
+/// hubiera reservado una importación. Su huella original es la de su recurso de
+/// origen, que hasta entonces era una copia exacta del PNG. Ninguna versión
+/// anterior escribió unidades `ingest`; si las hubiera, se sustituyen.
+const PROJECT_V4: &str = r#"
+CREATE TABLE import_slots (
+    page_id TEXT PRIMARY KEY NOT NULL CHECK (length(page_id) = 26),
+    number INTEGER NOT NULL UNIQUE CHECK (number BETWEEN 1 AND 4294967295),
+    reserved_revision INTEGER REFERENCES revisions(revision),
+    original_fp BLOB CHECK (original_fp IS NULL OR length(original_fp) = 32),
+    confirmed_page TEXT REFERENCES pages(id) DEFERRABLE INITIALLY DEFERRED,
+    failure TEXT CHECK (failure IS NULL OR failure IN (
+        'unreadable', 'damaged', 'too_large', 'animated', 'cmyk', 'format')),
+    failure_cause TEXT CHECK (failure_cause IS NULL OR failure_cause IN (
+        'timeout', 'io', 'invalid_data', 'unavailable', 'protocol', 'runtime', 'other')),
+    damaged_profile INTEGER NOT NULL DEFAULT 0 CHECK (damaged_profile IN (0, 1)),
+    CHECK (damaged_profile = 0 OR confirmed_page IS NOT NULL),
+    CHECK ((failure IS NOT NULL AND failure IN ('unreadable', 'damaged'))
+           = (failure_cause IS NOT NULL)),
+    CHECK ((original_fp IS NULL) = (confirmed_page IS NULL)),
+    CHECK (confirmed_page IS NULL OR (confirmed_page = page_id AND failure IS NULL)),
+    CHECK (reserved_revision IS NOT NULL OR confirmed_page IS NOT NULL)
+) STRICT;
+
+INSERT INTO import_slots(page_id, number, reserved_revision, original_fp, confirmed_page)
+SELECT id, number, (SELECT min(revision) FROM assets), source_fp, id FROM pages;
+
+DELETE FROM work_unit_outputs WHERE stage = 'ingest';
+DELETE FROM work_units WHERE stage = 'ingest';
+INSERT INTO work_units(stage, scope, status, input_key, revision)
+SELECT 'ingest', 'page:' || pages.id, 'current', pages.source_fp, assets.revision
+FROM pages JOIN assets
+    ON assets.page_id = pages.source_page AND assets.fingerprint = pages.source_fp;
+INSERT INTO work_unit_outputs(stage, scope, position, page_id, fingerprint, role)
+SELECT 'ingest', 'page:' || id, 0, source_page, source_fp, 'source_image' FROM pages;
+
+CREATE TRIGGER import_slots_single_reservation BEFORE INSERT ON import_slots
+WHEN EXISTS (
+    SELECT 1 FROM import_slots WHERE reserved_revision IS NOT NEW.reserved_revision)
+BEGIN SELECT RAISE(ABORT, 'reserved'); END;
+CREATE TRIGGER import_slots_final BEFORE UPDATE ON import_slots
+WHEN OLD.confirmed_page IS NOT NULL
+    OR NEW.page_id IS NOT OLD.page_id
+    OR NEW.number IS NOT OLD.number
+    OR NEW.reserved_revision IS NOT OLD.reserved_revision
+    OR (OLD.failure IS NOT NULL AND NEW.failure IS NULL AND NEW.confirmed_page IS NULL)
+BEGIN SELECT RAISE(ABORT, 'immutable'); END;
+CREATE TRIGGER import_slots_immutable_delete BEFORE DELETE ON import_slots
+BEGIN SELECT RAISE(ABORT, 'immutable'); END;
+
+CREATE TRIGGER pages_need_slot BEFORE INSERT ON pages
+WHEN NOT EXISTS (
+    SELECT 1 FROM import_slots WHERE confirmed_page = NEW.id AND number = NEW.number)
+BEGIN SELECT RAISE(ABORT, 'no slot'); END;
+CREATE TRIGGER pages_keep_slot BEFORE UPDATE OF id, number ON pages
+WHEN NEW.id IS NOT OLD.id OR NEW.number IS NOT OLD.number
+BEGIN SELECT RAISE(ABORT, 'immutable'); END;
+
+CREATE TRIGGER ingest_units_insert BEFORE INSERT ON work_units
+WHEN NEW.stage = 'ingest' AND NOT EXISTS (
+    SELECT 1 FROM import_slots
+    WHERE page_id = substr(NEW.scope, 6) AND NEW.scope = 'page:' || page_id
+        AND ((NEW.status = 'current' AND original_fp = NEW.input_key)
+             OR (NEW.status = 'failed' AND failure IS NOT NULL)))
+BEGIN SELECT RAISE(ABORT, 'slot'); END;
+CREATE TRIGGER ingest_units_update BEFORE UPDATE ON work_units
+WHEN (OLD.stage = 'ingest' OR NEW.stage = 'ingest') AND (
+    OLD.status = 'current'
+    OR NEW.stage IS NOT OLD.stage
+    OR NEW.scope IS NOT OLD.scope
+    OR NOT EXISTS (
+        SELECT 1 FROM import_slots
+        WHERE page_id = substr(NEW.scope, 6)
+            AND ((NEW.status = 'current' AND original_fp = NEW.input_key)
+                 OR (NEW.status = 'failed' AND failure IS NOT NULL))))
+BEGIN SELECT RAISE(ABORT, 'slot'); END;
+CREATE TRIGGER ingest_units_delete BEFORE DELETE ON work_units
+WHEN OLD.stage = 'ingest'
+BEGIN SELECT RAISE(ABORT, 'slot'); END;
+CREATE TRIGGER ingest_outputs_insert BEFORE INSERT ON work_unit_outputs
+WHEN NEW.stage = 'ingest' AND NOT (
+    NEW.position = 0 AND NEW.role = 'source_image' AND EXISTS (
+        SELECT 1 FROM pages
+        WHERE id = NEW.page_id AND NEW.scope = 'page:' || id AND source_fp = NEW.fingerprint))
+BEGIN SELECT RAISE(ABORT, 'slot'); END;
+CREATE TRIGGER ingest_outputs_update BEFORE UPDATE ON work_unit_outputs
+WHEN OLD.stage = 'ingest' OR NEW.stage = 'ingest'
+BEGIN SELECT RAISE(ABORT, 'slot'); END;
+CREATE TRIGGER ingest_outputs_delete BEFORE DELETE ON work_unit_outputs
+WHEN OLD.stage = 'ingest'
+BEGIN SELECT RAISE(ABORT, 'slot'); END;
+"#;
+
 /// Esquema inicial de `series.sqlite`. Cada versión confirmada de la serie
 /// guarda su instantánea completa, que los capítulos copian al adoptarla.
 const SERIES_V1: &str = r#"
@@ -416,8 +530,12 @@ WHEN NEW.id IS NOT OLD.id
 BEGIN SELECT RAISE(ABORT, 'immutable'); END;
 "#;
 
-const PROJECT_MIGRATIONS: &[M<'static>] =
-    &[M::up(PROJECT_V1), M::up(PROJECT_V2), M::up(PROJECT_V3)];
+const PROJECT_MIGRATIONS: &[M<'static>] = &[
+    M::up(PROJECT_V1),
+    M::up(PROJECT_V2),
+    M::up(PROJECT_V3),
+    M::up(PROJECT_V4),
+];
 const SERIES_MIGRATIONS: &[M<'static>] = &[M::up(SERIES_V1)];
 
 impl DatabaseKind {

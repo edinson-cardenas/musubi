@@ -234,7 +234,7 @@ fn history_revisions_and_unit_states_are_reproduced_after_restart() {
     );
     assert_eq!(change.after, Some(EntitySnapshot::Region(Box::new(region))));
 
-    let units = project.unit_states().unwrap();
+    let units = common::stage_units(&project);
     assert_eq!(units.len(), 1);
     assert_eq!(units[0].state, unit);
     assert_eq!(units[0].revision.get(), 3);

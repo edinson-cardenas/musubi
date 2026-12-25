@@ -1,20 +1,20 @@
 //! Informe JSON de una ejecución (§6.8). No contiene rutas, nombres de
 //! archivo, identificadores ni contenido editorial.
 //!
-//! `null` significa que no hay datos: el proyecto no se abrió, no se ejecutó
-//! ninguna etapa o un error del almacén detuvo la ejecución sin sus contadores.
-//! Cero significa que se contó y no había.
+//! `null` significa que no hay datos: la importación no terminó o el proyecto
+//! no se abrió, no se ejecutó ninguna etapa o un error del almacén detuvo la
+//! ejecución sin sus contadores. Cero significa que se contó y no había.
 
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 
-use musubi_pipeline::{RunReport, StageKind, UnitReport, stage_name};
+use musubi_pipeline::{ImportSlot, ImportState, RunReport, StageKind, UnitReport, stage_name};
 use serde::Serialize;
 use tempfile::NamedTempFile;
 
 use crate::error::{CommandError, Exit};
-use crate::labels::OUTCOMES;
+use crate::labels::{OUTCOMES, page_failure};
 
 const FORMAT_VERSION: u32 = 1;
 
@@ -24,7 +24,8 @@ const TEMPORARY_PREFIX: &str = ".musubi-report-";
 /// Lo que se sabe de una ejecución, haya terminado o no.
 #[derive(Default)]
 pub(crate) struct Progress {
-    pub(crate) pages: Option<usize>,
+    /// Páginas de la entrada, importadas o no.
+    pub(crate) pages: Option<Vec<ImportSlot>>,
     pub(crate) report: Option<RunReport>,
     pub(crate) draft: bool,
 }
@@ -34,11 +35,41 @@ struct Report {
     format_version: u32,
     result: &'static str,
     pages: Option<usize>,
+    /// Etapa `ingest` de cada página, también de las que no se importaron.
+    ingest: Option<Vec<Import>>,
     /// Se guardó un PDF borrador.
     draft: bool,
     units: Option<Units>,
     stages: Option<Vec<Stage>>,
     unavailable_stages: Vec<&'static str>,
+}
+
+#[derive(Serialize)]
+struct Import {
+    page: u32,
+    state: &'static str,
+    /// Por qué no se importó.
+    failure: Option<&'static str>,
+    /// Su perfil de color no se pudo usar y se trató como sRGB.
+    damaged_profile: bool,
+}
+
+impl From<&ImportSlot> for Import {
+    fn from(slot: &ImportSlot) -> Self {
+        let (state, failure, damaged_profile) = match slot.state {
+            ImportState::Pending => ("pending", None, false),
+            ImportState::Failed(failure) => ("failed", Some(page_failure(failure).0), false),
+            ImportState::Confirmed {
+                damaged_profile, ..
+            } => ("imported", None, damaged_profile),
+        };
+        Self {
+            page: slot.number.get(),
+            state,
+            failure,
+            damaged_profile,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -107,7 +138,11 @@ pub(crate) fn save(
     let report = Report {
         format_version: FORMAT_VERSION,
         result: result(exit, progress, finished),
-        pages: progress.pages,
+        pages: progress.pages.as_ref().map(Vec::len),
+        ingest: progress
+            .pages
+            .as_ref()
+            .map(|pages| pages.iter().map(Import::from).collect()),
         draft: progress.draft,
         units: progress
             .report
@@ -160,6 +195,7 @@ mod tests {
             format_version: FORMAT_VERSION,
             result: "error",
             pages: None,
+            ingest: None,
             draft: false,
             units: None,
             stages: None,

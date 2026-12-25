@@ -1966,7 +1966,7 @@ fn local_only_rejects_authorization_and_local_stage_receives_none() {
 }
 
 // ---------------------------------------------------------------------------
-// 13. Export diferido y ausencia de Ingest
+// 13. Export diferido e Ingest fuera del plan
 
 #[test]
 fn export_driver_is_not_dispatched_without_snapshot_validation() {
@@ -1991,7 +1991,7 @@ fn export_driver_is_not_dispatched_without_snapshot_validation() {
     assert!(
         plan.iter()
             .all(|entry| entry.unit.key.stage != StageKind::Ingest),
-        "Ingest no se planifica en S1.4"
+        "las unidades de Ingest las escribe la importación"
     );
 }
 

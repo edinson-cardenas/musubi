@@ -4,56 +4,46 @@
 use std::fmt;
 use std::io::ErrorKind;
 
+use musubi_domain::stages::ingest::{IngestError, PageFailure};
 use musubi_domain::{ElementRef, StageKind};
-use musubi_ingest::IngestError;
 use musubi_store::StoreError;
 use musubi_typeset::DraftError;
 
 use crate::config::ConfigError;
 use crate::editorial::ReviewBlock;
+use crate::import::InputPage;
 use crate::interval::MissingInputs;
 use crate::stages::stage_name;
 
-/// Categoría segura de un fallo de ingesta. `page` es la posición de la página
-/// en la entrada, desde 1.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+/// Fallo de la entrada que detiene la importación. Los que afectan a una sola
+/// página al importarla están en [`crate::ImportedProject::failed`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum IngestFailure {
-    #[error("no se pudo listar la carpeta de entrada")]
+    #[error("no se pudo leer la carpeta de entrada")]
     ReadFolder,
-    #[error("no se pudo leer una entrada de la carpeta")]
-    ReadEntry,
-    #[error("no se pudo comprobar el tipo de un archivo")]
-    ReadFileType,
-    #[error("la carpeta no contiene páginas PNG")]
-    NoPngPages,
-    /// `formats` cuenta los JPG, JPEG y WEBP; `links`, los enlaces con nombre
-    /// de imagen.
+    #[error("la carpeta no contiene páginas PNG, JPG ni WEBP")]
+    NoPages,
+    /// `formats` cuenta los archivos de formatos de imagen que no se admiten;
+    /// `links`, los enlaces con nombre de imagen.
     #[error("la carpeta contiene imágenes que no se pueden importar: {}", unsupported_images(*formats, *links))]
     UnsupportedImages { formats: usize, links: usize },
-    #[error("no se pudo leer la página {page} de la entrada")]
-    ReadPage { page: usize },
-    #[error("la página {page} de la entrada está dañada o no es un PNG válido")]
-    DecodePage { page: usize },
-    #[error("la página {page} de la entrada supera el tamaño admitido")]
-    PageTooLarge { page: usize },
-    #[error("la página {page} de la entrada cambió durante la importación")]
-    PageChanged { page: usize },
+    /// No se pudo comprobar una página ya importada.
+    #[error("no se pudo comprobar la página {} de la entrada: {failure}", page.number)]
+    Page {
+        page: InputPage,
+        failure: PageFailure,
+    },
 }
 
-impl IngestFailure {
-    /// Categoría de un error al leer la carpeta o la página `page`.
-    pub(crate) fn classify(error: &IngestError, page: usize) -> Self {
+impl From<IngestError> for IngestFailure {
+    fn from(error: IngestError) -> Self {
         match error {
-            IngestError::ReadFolder { .. } => Self::ReadFolder,
-            IngestError::ReadEntry { .. } => Self::ReadEntry,
-            IngestError::ReadFileType { .. } => Self::ReadFileType,
-            IngestError::NoPngPages { .. } => Self::NoPngPages,
-            IngestError::ReadPage { .. } => Self::ReadPage { page },
-            IngestError::DecodePage { .. } => Self::DecodePage { page },
-            IngestError::ImageDecode { .. } => Self::DecodePage { page },
-            IngestError::ImageEncode { .. } => Self::DecodePage { page },
-            IngestError::UnsupportedImage { .. } => Self::DecodePage { page },
-            IngestError::PageTooLarge { .. } => Self::PageTooLarge { page },
+            IngestError::NoPages => Self::NoPages,
+            // Enumerar nunca devuelve el fallo de una sola página.
+            IngestError::UnreadableSource(_) | IngestError::Page { .. } => Self::ReadFolder,
+            IngestError::UnsupportedImages { formats, links } => {
+                Self::UnsupportedImages { formats, links }
+            }
         }
     }
 }
@@ -65,8 +55,8 @@ fn unsupported_images(formats: usize, links: usize) -> String {
     [
         count(
             formats,
-            "archivo TIFF, GIF, BMP o AVIF",
-            "archivos TIFF, GIF, BMP o AVIF",
+            "archivo de un formato no admitido",
+            "archivos de formatos no admitidos",
         ),
         count(links, "enlace", "enlaces"),
     ]
@@ -147,7 +137,7 @@ pub enum OpenFailure {
 }
 
 /// Diferencia entre un proyecto existente y lo que se pide importar en él.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ProjectMismatch {
     #[error("el idioma de origen es otro")]
     SourceLanguage,
@@ -157,8 +147,8 @@ pub enum ProjectMismatch {
     Series,
     #[error("tiene {project} {} y la entrada, {input}", if *project == 1 { "página" } else { "páginas" })]
     PageCount { project: usize, input: usize },
-    #[error("la página {page} no es la misma")]
-    Page { page: usize },
+    #[error("la página {} no es la misma", page.number)]
+    Page { page: InputPage },
 }
 
 /// Opciones que no se pueden cumplir. Se rechazan antes de escribir nada.
@@ -180,10 +170,10 @@ pub enum OptionsError {
     ProjectName,
     #[error("la serie no puede estar dentro del proyecto")]
     SeriesInsideProject,
-    /// El proyecto se crea con esta petición, o su importación no terminó, y
-    /// ninguna página puede tener detección.
+    /// Quedan páginas por importar, todas si el proyecto es nuevo, y no pueden
+    /// tener detección.
     #[error(
-        "no se puede empezar en {}: el proyecto es nuevo y le falta el resultado de {}",
+        "no se puede empezar en {}: quedan páginas por importar y les falta el resultado de {}",
         stage_name(*from),
         stage_name(StageKind::Detect)
     )]
@@ -205,6 +195,10 @@ pub enum PipelineError {
     Mismatch(#[from] ProjectMismatch),
     #[error("el proyecto no tiene páginas: su importación no terminó")]
     NoPages,
+    /// El capítulo no se procesa ni se exporta hasta tener todas sus páginas
+    /// (§6.3).
+    #[error("la importación no terminó: {}", missing_pages(*missing, *pages))]
+    IncompleteImport { missing: usize, pages: usize },
     #[error("no existe la página {page}: {}", page_range(*pages))]
     UnknownPage { page: u32, pages: usize },
     #[error("{0}")]
@@ -237,6 +231,14 @@ pub enum PipelineError {
     },
 }
 
+fn missing_pages(missing: usize, pages: usize) -> String {
+    format!(
+        "{} {missing} de {pages} {}",
+        if missing == 1 { "falta" } else { "faltan" },
+        if pages == 1 { "página" } else { "páginas" }
+    )
+}
+
 fn page_range(pages: usize) -> String {
     match pages {
         0 => "el proyecto no tiene páginas".to_owned(),
@@ -266,6 +268,7 @@ impl fmt::Debug for PipelineError {
             Self::OpenSeries(_) => "PipelineError::OpenSeries",
             Self::Mismatch(_) => "PipelineError::Mismatch",
             Self::NoPages => "PipelineError::NoPages",
+            Self::IncompleteImport { .. } => "PipelineError::IncompleteImport",
             Self::UnknownPage { .. } => "PipelineError::UnknownPage",
             Self::MissingInputs(_) => "PipelineError::MissingInputs",
             Self::Cancelled => "PipelineError::Cancelled",

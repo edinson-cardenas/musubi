@@ -61,10 +61,7 @@ fn only_the_stages_of_the_interval_run_or_are_reported() {
         expected
     );
     // Lo que no se ejecutó sigue sin ningún estado guardado.
-    let saved: BTreeSet<StageKind> = chain
-        .project
-        .unit_states()
-        .unwrap()
+    let saved: BTreeSet<StageKind> = stage_units(&chain.project)
         .into_iter()
         .map(|unit| unit.state.stage)
         .collect();
@@ -81,6 +78,41 @@ fn only_the_stages_of_the_interval_run_or_are_reported() {
     let executed = stages(&chain.log.take());
     assert!(executed.is_disjoint(&expected));
     assert!(!executed.contains(&StageKind::Classify));
+}
+
+/// Aquí no se importa nada: `ingest` solo es un extremo del intervalo.
+#[test]
+fn ingest_is_a_valid_limit_that_runs_no_stage_of_its_own() {
+    let ingest = Some(StageKind::Ingest);
+    let mut chain = ChainProject::imported();
+    let imported = chain.project.unit_states().unwrap();
+    assert_eq!(imported.len(), 2, "una unidad por página");
+    for from in [None, ingest] {
+        let before = chain.project.revisions().unwrap();
+        let options = chain.authorized().between(from, ingest);
+        let report = chain.run(&options);
+        assert_eq!(report, RunReport::default());
+        assert!(chain.log.take().is_empty());
+        assert_eq!(chain.project.revisions().unwrap(), before);
+    }
+
+    // Empezar en `ingest` es no indicar dónde empezar.
+    let mut reference = ChainProject::imported();
+    let expected = reference.run(&reference.authorized());
+    let options = chain.authorized().between(ingest, None);
+    let report = chain.run(&options);
+    assert_eq!(report.executed, expected.executed);
+    assert_eq!(report.units.len(), expected.units.len());
+    assert!(
+        report
+            .units
+            .iter()
+            .all(|unit| unit.key.stage != StageKind::Ingest)
+    );
+    // Y ninguna ejecución toca las unidades de la importación.
+    let mut units = chain.project.unit_states().unwrap();
+    units.retain(|unit| unit.state.stage == StageKind::Ingest);
+    assert_eq!(units, imported);
 }
 
 #[test]
@@ -321,9 +353,10 @@ fn impossible_intervals_are_rejected_before_anything_changes() {
         (between(None, export), OptionsError::ExportStage),
         (between(export, None), OptionsError::ExportStage),
         (
-            between(Some(StageKind::Ingest), None),
-            OptionsError::UnavailableStage {
-                stage: StageKind::Ingest,
+            between(ocr, Some(StageKind::Ingest)),
+            OptionsError::InvertedInterval {
+                from: StageKind::Ocr,
+                until: StageKind::Ingest,
             },
         ),
         (local.clone().between(bible, None), remote),

@@ -56,7 +56,7 @@ fn every_unit_result_survives_reopening() {
         let state = budget(&fixture, UnitStatus::Current);
         assert!(put(&mut fixture, &state, result));
         let (_directory, _root, project, _report, _content) = fixture.reopen();
-        let units = project.unit_states().unwrap();
+        let units = common::stage_units(&project);
         assert_eq!(units.len(), 1);
         assert_eq!(units[0].state, state);
         assert_eq!(units[0].result, result);
@@ -160,7 +160,8 @@ fn a_project_of_the_previous_schema_keeps_its_data() {
     // quedan sin resultado propio.
     assert_eq!(project.unit_states().unwrap(), units);
     assert!(units.iter().all(|unit| unit.result == UnitResult::None));
-    assert_eq!(units.len(), 3);
+    // Las tres y la de importación de cada página, que crea la migración.
+    assert_eq!(units.len(), 5);
     let uncertain = units
         .iter()
         .find(|unit| unit.state.stage == StageKind::Translate)
@@ -173,7 +174,7 @@ fn a_project_of_the_previous_schema_keeps_its_data() {
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
     // Literal a propósito: una migración nueva obliga a revisar esta prueba.
-    assert_eq!(version, 3);
+    assert_eq!(version, 4);
     assert_eq!(version, DatabaseKind::Project.schema_version());
 
     // La base migrada admite resultados nuevos.
@@ -271,7 +272,7 @@ fn an_abandoned_commit_writes_nothing() {
     assert_eq!(error.origin(), ErrorOrigin::Abandoned);
     assert_eq!(fixture.project.load().unwrap(), before);
     assert_eq!(fixture.project.history().unwrap(), history);
-    assert!(fixture.project.unit_states().unwrap().is_empty());
+    assert!(common::stage_units(&fixture.project).is_empty());
     // El recurso publicado queda como huérfano, sin referencia.
     let report = fixture
         .project

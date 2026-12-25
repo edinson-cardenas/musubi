@@ -26,6 +26,7 @@
 //! trabajadores asíncronos (§3.2).
 
 mod history;
+mod import;
 mod read;
 mod units;
 mod writer;
@@ -42,7 +43,7 @@ use musubi_domain::{
 };
 use rusqlite::{Connection, TransactionBehavior, params};
 
-use crate::assets::{AssetKey, AssetStore, CheckDepth, PAGES_DIRECTORY};
+use crate::assets::{AssetKey, AssetStore, CheckDepth, PAGES_DIRECTORY, PublishedAsset};
 use crate::codec::{self, wire_names};
 use crate::error::{DatabaseKind, StoreError};
 use crate::lock::{LOCK_FILE, ProjectLock, REMOTE_LOCK_FILE, RemoteRunGuard};
@@ -55,6 +56,7 @@ use crate::series::SeriesSnapshot;
 
 use history::insert_action;
 pub use history::{ConflictChange, EditorialAction, EditorialHistory, HistoryEntry, NextEdits};
+pub use import::{ImportSlot, ImportState};
 use read::{
     ChapterRow, ConflictElement, insert_revision, load_chapter_content, load_page_content,
     page_notes, read_all_revisions, read_applied_series, read_archived_notes, read_archived_panels,
@@ -336,6 +338,33 @@ impl fmt::Debug for Project {
     }
 }
 
+/// Publica recursos de un proyecto desde cualquier hilo. Lo entrega
+/// [`Project::publisher`].
+///
+/// Mantiene su propio bloqueo compartido: mientras vive,
+/// [`Project::remove_orphans`] falla con [`StoreError::ProjectInUse`], también
+/// desde el `Project` que lo creó. Debe vivir hasta que se confirmen o se
+/// abandonen los recursos que publicó.
+pub struct AssetPublisher {
+    assets: AssetStore,
+    _lock: ProjectLock,
+}
+
+impl fmt::Debug for AssetPublisher {
+    /// No muestra la ruta del proyecto.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AssetPublisher").finish_non_exhaustive()
+    }
+}
+
+impl AssetPublisher {
+    /// Publica unos bytes como recurso inmutable de una página, exista ya o
+    /// solo esté reservada ([`AssetStore::publish`]).
+    pub fn publish(&self, page_id: PageId, bytes: &[u8]) -> Result<PublishedAsset, StoreError> {
+        self.assets.publish(page_id, bytes)
+    }
+}
+
 impl Project {
     /// Crea la estructura `.musubi` en un directorio vacío o inexistente con
     /// la revisión 1, que contiene el capítulo y la versión de serie
@@ -438,6 +467,7 @@ impl Project {
             let transaction = project.connection.unchecked_transaction()?;
             read_chapter(&transaction)?;
             read_applied_series(&transaction)?;
+            import::check_slots(&transaction)?;
         }
         let report = project.check_assets(CheckDepth::Quick)?;
         Ok((project, report))
@@ -445,6 +475,15 @@ impl Project {
 
     pub fn assets(&self) -> &AssetStore {
         &self.assets
+    }
+
+    /// Publicador que no toma prestado el proyecto: permite publicar recursos
+    /// desde hilos de trabajo mientras otro confirma en este `Project`.
+    pub fn publisher(&self) -> Result<AssetPublisher, StoreError> {
+        Ok(AssetPublisher {
+            assets: AssetStore::new(&self.root),
+            _lock: ProjectLock::acquire_shared(&self.root.join(LOCK_FILE))?,
+        })
     }
 
     /// Directorio de resultados intermedios reutilizables (`cache/`).
@@ -662,6 +701,14 @@ impl Project {
         })
     }
 
+    /// Plazas de importación en el orden de la entrada, también las de páginas
+    /// que todavía no existen (§6.3). Vacío si nunca se reservaron.
+    pub fn import_slots(&self) -> Result<Vec<ImportSlot>, StoreError> {
+        self.read(|connection, _| import::read_slots(connection))
+    }
+
+    /// Todas las unidades de trabajo. Las `Ingest` pueden ser de páginas que
+    /// no existen, porque su importación falló.
     pub fn unit_states(&self) -> Result<Vec<StoredUnit>, StoreError> {
         self.read(|connection, _| read_units(connection, None))
     }

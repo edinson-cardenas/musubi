@@ -125,7 +125,7 @@ fn an_interruption_between_the_derivative_and_its_reference_keeps_confirmed_unit
 
     let (mut project, report) = Project::open(&root).unwrap();
     // Las unidades confirmadas por el hijo, su historial y sus bytes siguen.
-    let units = project.unit_states().unwrap();
+    let units = common::stage_units(&project);
     assert_eq!(units.len(), 2);
     for (index, page) in pages.iter().enumerate() {
         let unit = units
@@ -166,7 +166,7 @@ fn an_interruption_between_the_derivative_and_its_reference_keeps_confirmed_unit
     for unit in &units {
         assert!(project.read_asset(&unit.outputs[0]).is_ok());
     }
-    assert_eq!(project.unit_states().unwrap(), units);
+    assert_eq!(common::stage_units(&project), units);
     drop(project);
     drop(directory);
 }
@@ -420,7 +420,7 @@ fn publishing_is_idempotent_never_overwrites_and_reseals() {
     let second = fixture
         .project
         .assets()
-        .publish_reader(page, &b"mismo contenido"[..])
+        .publish(page, b"mismo contenido")
         .unwrap();
     assert_eq!(first, second);
     assert_eq!(

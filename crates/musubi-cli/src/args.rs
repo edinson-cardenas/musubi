@@ -43,10 +43,11 @@ pub fn command() -> Command {
 
 fn run() -> Command {
     Command::new("run")
-        .about("Crea un proyecto desde una carpeta de páginas PNG o reanuda uno que ya existe")
+        .about("Crea un proyecto desde una carpeta de imágenes o reanuda uno que ya existe")
         .after_help(
             "Repetir la orden continúa donde se quedó: lo que sigue vigente no se vuelve a hacer. \
-             Ctrl+C guarda lo confirmado y termina; otro Ctrl+C termina de inmediato.",
+             Si una página no se pudo importar, corrige o sustituye su archivo y repite la misma \
+             orden. Ctrl+C guarda lo confirmado y termina; otro Ctrl+C termina de inmediato.",
         )
         .arg(
             path("project", "CARPETA")
@@ -58,8 +59,8 @@ fn run() -> Command {
                 .requires("lang")
                 .requires("target")
                 .help(
-                    "Carpeta de páginas PNG con la que se crea el proyecto; se rechaza si tiene \
-                     imágenes de otros formatos",
+                    "Carpeta de páginas PNG, JPG (también .jpeg, .jfif y .jpe) o WEBP con la que \
+                     se crea el proyecto; se rechaza si tiene imágenes de otros formatos",
                 ),
         )
         .arg(
@@ -86,7 +87,10 @@ fn run() -> Command {
             "Primera etapa que se puede ejecutar. Los resultados anteriores que necesitan todas \
              sus unidades deben estar vigentes",
         ))
-        .arg(stage("until").help("Última etapa que se puede ejecutar"))
+        .arg(
+            stage("until")
+                .help("Última etapa que se puede ejecutar. Con ingest solo importa las páginas"),
+        )
         .arg(
             Arg::new("local-only")
                 .long("local-only")

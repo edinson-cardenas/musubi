@@ -38,7 +38,7 @@ fn it_shows_the_chapter_and_each_page_without_changing_them() {
         "Revisión: pendiente (6)",
         "Recursos: completos",
         "página 1, nota de la región 1: pendiente",
-        "  2: 1 región, 0 viñetas, 1 nota, 6 de 12 unidades al día, 2 en la cola",
+        "  2: 1 región, 0 viñetas, 1 nota, 7 de 13 unidades al día, 2 en la cola",
     ] {
         assert!(chapter.out.contains(expected), "{expected}: {chapter:?}");
     }

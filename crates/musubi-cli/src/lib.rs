@@ -91,6 +91,9 @@ impl Session<'_> {
             ),
             _ => self.warn(format_args!("Error: {error}.")),
         }
+        if let Some(page) = error.input_page() {
+            self.warn(format_args!("  {}", labels::input_page(page)));
+        }
         if let Some(hint) = error.hint() {
             self.warn(format_args!("{hint}"));
         }

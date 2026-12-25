@@ -16,6 +16,8 @@ tokio = { workspace = true, features = ["rt", "sync"] }
 tracing.workspace = true
 
 [dev-dependencies]
+image.workspace = true
 musubi-domain = { workspace = true, features = ["test-util"] }
+rusqlite.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "time"] }

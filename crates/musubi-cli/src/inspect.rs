@@ -6,8 +6,8 @@ use std::path::PathBuf;
 
 use clap::ArgMatches;
 use musubi_pipeline::{
-    CheckDepth, ElementRef, Overview, ProjectSummary, QueueItem, QueueTarget, ReviewTarget,
-    open_project, stage_name,
+    CheckDepth, ElementRef, Overview, PageSummary, ProjectSummary, QueueItem, QueueTarget,
+    ReviewTarget, open_project, stage_name,
 };
 
 use crate::Session;
@@ -16,6 +16,8 @@ use crate::labels::{self, count};
 
 /// Elementos de la cola que se muestran en el resumen del capítulo.
 const QUEUE_PREVIEW: usize = 10;
+
+const DAMAGED_PROFILE: &str = "su perfil de color está dañado y se trató como sRGB";
 
 pub(crate) fn inspect(
     matches: &ArgMatches,
@@ -32,6 +34,13 @@ pub(crate) fn inspect(
         Some(number) => {
             let page = summary.page(*number)?;
             writeln!(session.out, "Página {number} de {}", summary.pages.len())?;
+            if !page.imported {
+                show_missing_page(session, page)?;
+                return Ok(Exit::Success);
+            }
+            if page.damaged_profile {
+                writeln!(session.out, "Aviso: {DAMAGED_PROFILE}")?;
+            }
             show_overview(session, &page.overview)?;
             let queue: Vec<_> = summary
                 .queue
@@ -60,11 +69,26 @@ fn show_chapter(session: &mut Session<'_>, summary: &ProjectSummary) -> Result<(
         )?;
         return Ok(());
     }
+    let missing = summary.pages.iter().filter(|page| !page.imported).count();
+    if missing > 0 {
+        writeln!(
+            session.out,
+            "La importación no terminó: {} {missing} de {}. Repite run con --input, --lang y \
+             --target.",
+            if missing == 1 { "falta" } else { "faltan" },
+            count(summary.pages.len(), "página", "páginas")
+        )?;
+    }
     show_overview(session, &summary.chapter)?;
     let queue: Vec<_> = summary.queue.iter().collect();
     show_queue(session, &queue, QUEUE_PREVIEW)?;
     writeln!(session.out, "Páginas:")?;
     for page in &summary.pages {
+        if !page.imported {
+            let reason = missing_reason(page);
+            writeln!(session.out, "  {}: sin importar, {reason}", page.number)?;
+            continue;
+        }
         let overview = &page.overview;
         let units: usize = overview
             .stages
@@ -81,14 +105,40 @@ fn show_chapter(session: &mut Session<'_>, summary: &ProjectSummary) -> Result<(
         let queued = summary.queue.iter().filter(|item| item.page == page.number);
         writeln!(
             session.out,
-            "  {}: {}, {done} de {} al día, {} en la cola",
+            "  {}: {}, {done} de {} al día, {} en la cola{}",
             page.number,
             elements(overview),
             count(units, "unidad", "unidades"),
-            queued.count()
+            queued.count(),
+            if page.damaged_profile {
+                format!("; {DAMAGED_PROFILE}")
+            } else {
+                String::new()
+            }
         )?;
     }
     Ok(())
+}
+
+/// Página que no existe todavía: solo se sabe cómo fue su importación.
+fn show_missing_page(session: &mut Session<'_>, page: &PageSummary) -> Result<(), CommandError> {
+    show_stages(session, &page.overview)?;
+    writeln!(session.out, "Sin importar: {}", missing_reason(page))?;
+    if let Some(failure) = page.import_failure {
+        writeln!(session.out, "{}", labels::page_failure(failure).1)?;
+    }
+    writeln!(
+        session.out,
+        "Repite run con --input, --lang y --target para importarla."
+    )?;
+    Ok(())
+}
+
+fn missing_reason(page: &PageSummary) -> String {
+    page.import_failure.map_or_else(
+        || "la importación se interrumpió antes de llegar a ella".to_owned(),
+        |failure| failure.to_string(),
+    )
 }
 
 fn elements(overview: &Overview) -> String {
@@ -100,8 +150,7 @@ fn elements(overview: &Overview) -> String {
     .join(", ")
 }
 
-fn show_overview(session: &mut Session<'_>, overview: &Overview) -> Result<(), CommandError> {
-    writeln!(session.out, "Contenido: {}", elements(overview))?;
+fn show_stages(session: &mut Session<'_>, overview: &Overview) -> Result<(), CommandError> {
     writeln!(session.out, "Etapas:")?;
     for (stage, states) in &overview.stages {
         let states: Vec<String> = states
@@ -111,13 +160,15 @@ fn show_overview(session: &mut Session<'_>, overview: &Overview) -> Result<(), C
                 count(*amount, one, many)
             })
             .collect();
-        writeln!(
-            session.out,
-            "  {}: {}",
-            stage_name(*stage),
-            states.join(", ")
-        )?;
+        let stage = stage_name(*stage);
+        writeln!(session.out, "  {stage}: {}", states.join(", "))?;
     }
+    Ok(())
+}
+
+fn show_overview(session: &mut Session<'_>, overview: &Overview) -> Result<(), CommandError> {
+    writeln!(session.out, "Contenido: {}", elements(overview))?;
+    show_stages(session, overview)?;
     let issues = overview
         .issues
         .iter()

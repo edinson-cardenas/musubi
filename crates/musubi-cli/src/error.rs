@@ -3,8 +3,8 @@
 use std::io::ErrorKind;
 
 use musubi_pipeline::{
-    ExportFailure, IngestFailure, OpenFailure, OptionsError, PipelineError, ProjectMismatch,
-    StageKind, StoreError,
+    ExportFailure, IngestFailure, InputPage, OpenFailure, OptionsError, PipelineError,
+    ProjectMismatch, StoreError,
 };
 
 /// Código con el que termina un comando.
@@ -92,6 +92,18 @@ impl CommandError {
         }
     }
 
+    /// Página de la entrada a la que se refiere. El mensaje solo lleva su
+    /// número; quien importa necesita además saber qué archivo es.
+    pub(crate) fn input_page(&self) -> Option<&InputPage> {
+        match self {
+            Self::Pipeline(
+                PipelineError::Mismatch(ProjectMismatch::Page { page })
+                | PipelineError::Ingest(IngestFailure::Page { page, .. }),
+            ) => Some(page),
+            _ => None,
+        }
+    }
+
     /// Acción que resuelve el problema, si se conoce.
     pub(crate) fn hint(&self) -> Option<&'static str> {
         match self {
@@ -133,17 +145,18 @@ impl CommandError {
 fn pipeline_hint(error: &PipelineError) -> Option<&'static str> {
     Some(match error {
         PipelineError::Ingest(failure) => match failure {
-            IngestFailure::NoPngPages => "Comprueba que --input sea la carpeta de las páginas.",
+            IngestFailure::NoPages => "Comprueba que --input sea la carpeta de las páginas.",
             IngestFailure::UnsupportedImages { .. } => {
-                "Convierte esas imágenes a PNG, sustituye los enlaces por copias o saca de la \
-                 carpeta lo que no sea una página."
+                "Convierte esas imágenes a PNG, JPG o WEBP, sustituye los enlaces por copias o \
+                 saca de la carpeta lo que no sea una página."
             }
-            IngestFailure::DecodePage { .. } => "Vuelve a exportar esa página como PNG.",
-            IngestFailure::PageTooLarge { .. } => "Reduce esa página: el límite es de 128 MiB.",
-            IngestFailure::PageChanged { .. } => {
-                "Repite la orden cuando nadie esté modificando la carpeta."
+            IngestFailure::ReadFolder => {
+                "Comprueba que la carpeta de --input exista y que puedas leerla."
             }
-            _ => "Comprueba que la carpeta de --input exista y que puedas leerla.",
+            IngestFailure::Page { .. } => {
+                "No se cambió nada. Comprueba que ningún programa tenga abierto ese archivo y que \
+                 puedas leerlo, y repite la orden."
+            }
         },
         PipelineError::OpenProject(failure) => match failure {
             OpenFailure::Missing => {
@@ -163,15 +176,16 @@ fn pipeline_hint(error: &PipelineError) -> Option<&'static str> {
         },
         PipelineError::Mismatch(mismatch) => match mismatch {
             ProjectMismatch::PageCount { .. } | ProjectMismatch::Page { .. } => {
-                "No se cambió nada. Para seguir con el proyecto, repite la orden sin --input; \
-                 para importar otras páginas, usa otro --project."
+                "No se cambió nada. Si el proyecto ya tiene todas sus páginas, repite la orden sin \
+                 --input para seguir con él. Si le falta alguna, sustituye solo su archivo y deja \
+                 los demás como estaban. Para importar otras páginas, usa otro --project."
             }
             _ => {
                 "No se cambió nada. Para seguir con el proyecto, repite la orden sin --input, \
                  --lang, --target ni --series."
             }
         },
-        PipelineError::NoPages => {
+        PipelineError::NoPages | PipelineError::IncompleteImport { .. } => {
             "Repite la orden con la que lo creaste, con --input, --lang y --target."
         }
         PipelineError::MissingInputs(inputs) => {
@@ -189,9 +203,6 @@ fn pipeline_hint(error: &PipelineError) -> Option<&'static str> {
         PipelineError::InvalidOptions(options) => match options {
             OptionsError::ExportStage => "Para obtener un PDF usa --draft y --out.",
             OptionsError::InvertedInterval { .. } => "Intercambia --from y --until.",
-            OptionsError::UnavailableStage {
-                stage: StageKind::Ingest,
-            } => "Las páginas se importan con --input.",
             OptionsError::UnavailableStage { .. } => "Quita esa etapa de --from o --until.",
             OptionsError::RemoteStageInLocalRun { .. } => {
                 "Quita --local-only o elige una etapa local."
@@ -202,7 +213,8 @@ fn pipeline_hint(error: &PipelineError) -> Option<&'static str> {
                 "Guarda la serie fuera de la carpeta del proyecto."
             }
             OptionsError::DetectionRequired { .. } => {
-                "No se creó ni se cambió nada. Repite la orden sin --from."
+                "No se creó ni se cambió nada. Repite la orden sin --from para importar las \
+                 páginas."
             }
             OptionsError::AuthorizedLocalRun => return None,
         },
@@ -215,6 +227,10 @@ fn pipeline_hint(error: &PipelineError) -> Option<&'static str> {
             ExportFailure::SavePdf => "Comprueba que el PDF no esté abierto y que haya espacio.",
             _ => return None,
         },
+        PipelineError::Store(StoreError::PageAlreadyImported { .. }) => {
+            "Otra importación guardó antes esa página y no coincide con la de esta carpeta. Se \
+             conserva la guardada: repite la orden para comparar la carpeta con el proyecto."
+        }
         PipelineError::Store(StoreError::ProjectInUse | StoreError::RemoteRunInProgress) => {
             open_hint(OpenFailure::InUse)
         }

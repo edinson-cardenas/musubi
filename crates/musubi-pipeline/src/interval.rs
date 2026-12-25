@@ -75,7 +75,9 @@ pub(crate) fn check_options(
     {
         return Err(OptionsError::InvertedInterval { from, until });
     }
-    for stage in options.from.into_iter().chain(options.until) {
+    // `Ingest` nunca tiene ejecutor: la importación ya hizo su trabajo.
+    let limits = options.from.into_iter().chain(options.until);
+    for stage in limits.filter(|stage| *stage != StageKind::Ingest) {
         if stage == StageKind::Export {
             return Err(OptionsError::ExportStage);
         }

@@ -1745,7 +1745,7 @@ fn a_rejected_remote_result_stays_uncertain_and_a_store_failure_stops_the_run() 
         Err(PipelineError::Store(StoreError::Io { .. }))
     ));
     assert_eq!(failing.calls(), 1);
-    assert!(fx.project().unit_states().unwrap().is_empty());
+    assert!(stage_units(fx.project()).is_empty());
 }
 
 /// La cancelación llega cuando la transacción ya está abierta.
@@ -2056,7 +2056,7 @@ async fn dropping_the_future_cancels_the_run() {
     assert!(done_rx.await.is_err(), "el motor termina en segundo plano");
     assert_eq!(classify.calls(), 1);
     fx.reopen();
-    assert!(fx.project().unit_states().unwrap().is_empty());
+    assert!(stage_units(fx.project()).is_empty());
 }
 
 #[tokio::test]
@@ -2086,7 +2086,7 @@ async fn the_async_entry_returns_the_project_with_the_error() {
         .unwrap();
     assert!(matches!(result, Err(PipelineError::BackgroundTask)));
     assert!(!token.is_cancelled(), "terminar no cancela el token");
-    assert!(project.unit_states().unwrap().is_empty());
+    assert!(stage_units(&project).is_empty());
 }
 
 // ---------------------------------------------------------------------------

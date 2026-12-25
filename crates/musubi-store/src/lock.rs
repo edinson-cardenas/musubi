@@ -12,9 +12,10 @@
 //! si ninguna otra apertura del proyecto sigue viva, en este proceso o en
 //! otro. Las publicaciones solo se hacen a través del [`crate::AssetStore`]
 //! que presta un `Project` abierto (no se puede clonar ni sobrevivir al
-//! proyecto), así que toda publicación sin confirmar pertenece a una
-//! apertura que mantiene su bloqueo compartido y nunca se confunde con un
-//! huérfano.
+//! proyecto) o de un [`crate::AssetPublisher`], que cuenta como otra apertura
+//! porque mantiene su propio bloqueo compartido. Así que toda publicación sin
+//! confirmar pertenece a una apertura que mantiene su bloqueo compartido y
+//! nunca se confunde con un huérfano.
 //!
 //! Se prefirió al umbral de antigüedad porque no depende de relojes ni de
 //! suponer cuánto dura una etapa: una publicación puede quedar sin confirmar

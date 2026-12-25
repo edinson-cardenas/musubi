@@ -27,10 +27,12 @@ use std::fmt;
 use std::sync::Arc;
 
 use musubi_domain::stages::AdapterFailure;
+use musubi_domain::stages::ingest::Ingestor;
 use musubi_domain::stages::translation::RemoteAuthorization;
 use musubi_domain::{
     AssetRef, AssetRole, ChapterContent, Fingerprint, PageId, StageKind, UnitResult,
 };
+use musubi_ingest::FolderIngestor;
 use musubi_store::{ChapterWriter, PageConflicts, PublishedAsset, SeriesSnapshot, StoreError};
 
 use crate::cancel::CancellationToken;
@@ -277,12 +279,13 @@ pub trait StageDriver: Send + Sync {
     fn execute(&self, input: &StageInput<'_>) -> Result<Box<dyn StageOutcome>, StageError>;
 }
 
-/// Registro de ejecutores por etapa y del lector de sus escenas. Se comparte
-/// mediante `Arc`.
+/// Registro de ejecutores por etapa, del lector de sus escenas y del adaptador
+/// de ingesta. Se comparte mediante `Arc`.
 #[derive(Clone, Default)]
 pub struct StageRegistry {
     drivers: BTreeMap<StageKind, Arc<dyn StageDriver>>,
     scene_reader: Option<Arc<dyn SceneReader>>,
+    ingestor: Option<Arc<dyn Ingestor>>,
 }
 
 impl StageRegistry {
@@ -318,6 +321,17 @@ impl StageRegistry {
 
     pub fn scene_reader(&self) -> Option<&dyn SceneReader> {
         self.scene_reader.as_deref()
+    }
+
+    /// Sustituye el adaptador con el que se importan las páginas.
+    pub fn register_ingestor(&mut self, ingestor: Arc<dyn Ingestor>) -> &mut Self {
+        self.ingestor = Some(ingestor);
+        self
+    }
+
+    /// Adaptador de ingesta. Si no se registró otro, el de carpetas.
+    pub fn ingestor(&self) -> &dyn Ingestor {
+        self.ingestor.as_deref().unwrap_or(&FolderIngestor)
     }
 
     /// No hay ningún ejecutor registrado.

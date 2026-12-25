@@ -158,7 +158,7 @@ fn a_musubi_base_with_a_pending_wal_still_opens() {
     drop(fixture.project);
     interrupted_write(
         &fixture.root.join(PROJECT_DATABASE),
-        "ANALYZE; PRAGMA user_version = 3;",
+        "ANALYZE; PRAGMA user_version = 4;",
     );
     let (project, report) = Project::open(&fixture.root).unwrap();
     assert!(report.is_clean(), "{report:?}");

@@ -3,11 +3,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use musubi_domain::stages::ingest::PageFailure;
 use musubi_domain::{
     ChapterContent, CulturalNote, ElementRef, Issue, NoteDisposition, PageContent, PageId, Panel,
     PanelId, SourceLanguage, StageKind, TargetLanguage, TextRegion, Tracked, UnitScope,
 };
-use musubi_store::{AssetKey, AssetProblemKind, AssetReport, CheckDepth, PageConflicts, Project};
+use musubi_store::{
+    AssetKey, AssetProblemKind, AssetReport, CheckDepth, ImportSlot, ImportState, PageConflicts,
+    Project,
+};
 
 use crate::editorial::inputs::{Settings, note_site, stale_note_fields, stale_panel_fields};
 use crate::editorial::review::{Reviewer, has_publishable_regions, is_publishable};
@@ -16,7 +20,7 @@ use crate::error::PipelineError;
 use crate::fingerprint::{Planner, STAGE_ORDER};
 use crate::orchestrator::Orchestrator;
 use crate::run::unit_pages;
-use crate::unit::{PlanState, UnitPlan, UnitStates};
+use crate::unit::{PlanState, UnitKey, UnitPlan, UnitStates};
 use crate::view::{self, ChapterSnapshot};
 
 /// Contadores de una página o del capítulo entero.
@@ -54,6 +58,14 @@ pub struct AssetIssue {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageSummary {
     pub number: u32,
+    /// La página existe. Si no, solo tiene la unidad `Ingest`, fallida o
+    /// pendiente, y hay que repetir la importación.
+    pub imported: bool,
+    /// Por qué falló su último intento de importación.
+    pub import_failure: Option<PageFailure>,
+    /// Su archivo traía un perfil de color que no se pudo usar y se trató como
+    /// sRGB (§6.3).
+    pub damaged_profile: bool,
     pub overview: Overview,
 }
 
@@ -93,7 +105,7 @@ pub struct ProjectSummary {
     pub source_language: SourceLanguage,
     pub target_language: TargetLanguage,
     pub chapter: Overview,
-    /// En orden de página.
+    /// En orden de página, también las que faltan por importar.
     pub pages: Vec<PageSummary>,
     /// Lo que falta para publicar: regiones, notas incluidas y páginas sin
     /// rotulación por aprobar, las aprobadas con una incidencia que lo sigue
@@ -130,6 +142,9 @@ impl Orchestrator {
         project: &Project,
         depth: CheckDepth,
     ) -> Result<ProjectSummary, PipelineError> {
+        // Las plazas, primero: si otra importación confirma una página entre
+        // las dos lecturas, manda la página.
+        let slots = project.import_slots()?;
         let (snapshot, stored) = view::read(project)?;
         let content = &snapshot.content;
         let _span =
@@ -159,12 +174,57 @@ impl Orchestrator {
             .collect();
         Ok(summarize(
             &snapshot,
+            &imports(content, &slots, &states),
             planner.settings(),
             &plan,
             &reviews,
             &assets,
         ))
     }
+}
+
+/// Importación de una página de la entrada.
+struct PageImport {
+    page: PageId,
+    number: u32,
+    imported: bool,
+    failure: Option<PageFailure>,
+    damaged_profile: bool,
+    /// Estado de su unidad `Ingest`.
+    state: PlanState,
+}
+
+fn imports(content: &ChapterContent, slots: &[ImportSlot], states: &UnitStates) -> Vec<PageImport> {
+    let existing: BTreeSet<PageId> = content.pages.iter().map(|page| page.page.id()).collect();
+    slots
+        .iter()
+        .map(|slot| {
+            let page = slot.page_id;
+            let unit = UnitKey::new(StageKind::Ingest, UnitScope::Page(page));
+            let (state, failure) = match slot.state {
+                _ if existing.contains(&page) && states.is_damaged(&unit) => {
+                    (PlanState::MissingOutputs, None)
+                }
+                _ if existing.contains(&page) => (PlanState::Current, None),
+                ImportState::Failed(failure) => (PlanState::Failed, Some(failure)),
+                ImportState::Pending | ImportState::Confirmed { .. } => (PlanState::Pending, None),
+            };
+            PageImport {
+                page,
+                number: slot.number.get(),
+                imported: existing.contains(&page),
+                failure,
+                damaged_profile: matches!(
+                    slot.state,
+                    ImportState::Confirmed {
+                        damaged_profile: true,
+                        ..
+                    }
+                ),
+                state,
+            }
+        })
+        .collect()
 }
 
 /// Lo que hay que aprobar para publicar el capítulo.
@@ -252,7 +312,7 @@ fn stale_panels(page: &PageContent) -> impl Iterator<Item = &Panel> {
 /// Contadores del capítulo y de cada página, que se rellenan a la vez.
 struct Counters {
     chapter: Overview,
-    pages: BTreeMap<PageId, (u32, Overview)>,
+    pages: BTreeMap<PageId, PageSummary>,
 }
 
 impl Counters {
@@ -260,8 +320,8 @@ impl Counters {
     fn add(&mut self, pages: &[PageId], count: impl Fn(&mut Overview)) {
         count(&mut self.chapter);
         for page in pages {
-            if let Some((_, overview)) = self.pages.get_mut(page) {
-                count(overview);
+            if let Some(summary) = self.pages.get_mut(page) {
+                count(&mut summary.overview);
             }
         }
     }
@@ -269,6 +329,7 @@ impl Counters {
 
 fn summarize(
     snapshot: &ChapterSnapshot,
+    imports: &[PageImport],
     settings: Settings,
     plan: &[UnitPlan],
     reviews: &[ReviewState],
@@ -277,15 +338,26 @@ fn summarize(
     let content = &snapshot.content;
     let mut counters = Counters {
         chapter: Overview::default(),
-        pages: content
-            .pages
+        pages: imports
             .iter()
-            .map(|page| {
-                let number = page.page.number().get();
-                (page.page.id(), (number, Overview::default()))
+            .map(|import| {
+                let summary = PageSummary {
+                    number: import.number,
+                    imported: import.imported,
+                    import_failure: import.failure,
+                    damaged_profile: import.damaged_profile,
+                    overview: Overview::default(),
+                };
+                (import.page, summary)
             })
             .collect(),
     };
+    for import in imports {
+        counters.add(&[import.page], |overview| {
+            let states = overview.stages.entry(StageKind::Ingest).or_default();
+            *states.entry(import.state).or_default() += 1;
+        });
+    }
     for page in &content.pages {
         let conflicts = snapshot
             .conflicts
@@ -368,18 +440,14 @@ fn summarize(
     for problem in &assets.problems {
         let page = problem.asset.page_id;
         let issue = AssetIssue {
-            page: counters.pages.get(&page).map(|(number, _)| *number),
+            page: counters.pages.get(&page).map(|summary| summary.number),
             kind: problem.kind,
             in_use: problem.in_use,
         };
         counters.add(&[page], |overview| overview.assets.push(issue));
     }
     counters.chapter.assets.sort_by_key(|issue| issue.page);
-    let mut pages: Vec<PageSummary> = counters
-        .pages
-        .into_values()
-        .map(|(number, overview)| PageSummary { number, overview })
-        .collect();
+    let mut pages: Vec<PageSummary> = counters.pages.into_values().collect();
     pages.sort_by_key(|page| page.number);
     let chapter = &content.chapter;
     ProjectSummary {

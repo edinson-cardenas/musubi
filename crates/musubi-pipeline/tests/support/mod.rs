@@ -34,12 +34,35 @@ pub use musubi_pipeline::{
     MissingStage, NoopOutcome, OptionsError, Orchestrator, PipelineConfig, PipelineError,
     PlanState, ProducedAsset, ProgressEvent, ProgressSink, RunOptions, RunReport, StageDriver,
     StageError, StageInput, StageOutcome, StageSettings, StageVersion, TypographyConfig, UnitKey,
-    UnitOutcome, UnitPlan, UnitProgress, decision_inputs, import_project, plan_project,
+    UnitOutcome, UnitPlan, UnitProgress, decision_inputs, plan_project,
 };
 pub use musubi_store::{
     AssetKey, AssetReport, ChapterWriter, CommandKind, Precondition, Project, ProjectRevision,
     PublishedAsset, RevisionScope, Revisions, SeriesStore, SeriesWriter, StoreError, StoredUnit,
 };
+
+/// Unidades que no son de la importación. Cada página tiene además la suya.
+pub fn stage_units(project: &Project) -> Vec<StoredUnit> {
+    let mut units = project.unit_states().unwrap();
+    units.retain(|unit| unit.state.stage != StageKind::Ingest);
+    units
+}
+
+/// Píxeles en gris de la imagen de origen de una página.
+pub fn pixels(project: &Project, page: &Page) -> Vec<u8> {
+    let bytes = project.read_asset(page.source()).unwrap();
+    let image = image::load_from_memory(&bytes).unwrap();
+    assert_eq!(image.color(), image::ColorType::L8);
+    image.into_bytes()
+}
+
+/// Importa con la configuración por defecto.
+pub fn import_project(
+    request: &ImportRequest,
+    cancel: &CancellationToken,
+) -> Result<musubi_pipeline::ImportedProject, PipelineError> {
+    Orchestrator::new(PipelineConfig::default()).import_project(request, cancel)
+}
 
 // ---------------------------------------------------------------------------
 // Datos sintéticos
@@ -1053,7 +1076,7 @@ pub fn clean_art_driver() -> Arc<TestDriver> {
 // ---------------------------------------------------------------------------
 // Imágenes
 
-fn chunk(png: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+pub fn chunk(png: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
     let crc = kind.iter().chain(data).fold(!0_u32, |crc, byte| {
         (0..8).fold(crc ^ u32::from(*byte), |crc, _| {
             (crc >> 1) ^ (0xedb8_8320 * (crc & 1))

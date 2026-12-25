@@ -146,6 +146,17 @@ pub enum StoreError {
     /// [`crate::Project::edit`].
     #[error("la operación no se puede deshacer y no se admite en una edición")]
     NotUndoable,
+    /// Las plazas de la importación se reservan una sola vez. Otra importación
+    /// se adelantó, o el proyecto ya tenía páginas.
+    #[error("el proyecto ya tiene reservadas las páginas de su importación")]
+    ImportReserved,
+    /// Una plaza confirmada no cambia: otra importación confirmó esta página
+    /// con otro archivo u otros metadatos, o se intentó darla por fallida.
+    #[error("la página {number} ya está importada")]
+    PageAlreadyImported { number: u32 },
+    /// La página no tiene plaza, o su número no es el de su plaza.
+    #[error("la página no corresponde a su plaza de la importación")]
+    UnreservedPage,
     #[error("{entity} está en el archivo; hay que restaurar el elemento antes de modificarlo")]
     Archived { entity: &'static str },
     #[error("{entity} no está en el archivo")]
@@ -237,6 +248,7 @@ impl StoreError {
             | Self::Reconcile(_)
             | Self::Edit(_)
             | Self::NotUndoable
+            | Self::UnreservedPage
             | Self::Archived { .. }
             | Self::NotArchived { .. }
             | Self::NotFound { .. }
@@ -249,6 +261,8 @@ impl StoreError {
             | Self::Review(_)
             | Self::HistoryConflict { .. }
             | Self::LaterChange { .. }
+            | Self::ImportReserved
+            | Self::PageAlreadyImported { .. }
             | Self::ProjectInUse
             | Self::RemoteRunInProgress => ErrorOrigin::Conflict,
             Self::Abandoned => ErrorOrigin::Abandoned,
@@ -327,8 +341,9 @@ fn from_sqlite_failure(failure: ffi::Error) -> StoreError {
 impl From<rusqlite_migration::Error> for StoreError {
     fn from(error: rusqlite_migration::Error) -> Self {
         match error {
+            // Un dato guardado que incumple una restricción de la versión nueva
+            // no lo escribió Musubi: la base está dañada.
             rusqlite_migration::Error::RusqliteError { err, .. } => match Self::from(err) {
-                constraint @ Self::Constraint { .. } => constraint,
                 // Un bloqueo, un disco lleno o la falta de permisos no son
                 // fallos de la migración ni de la base.
                 Self::Database { code } if code > 0 && code & 0xff != ffi::SQLITE_ERROR => {
@@ -380,6 +395,9 @@ mod tests {
             ),
             (StoreError::RemoteRunInProgress, Conflict),
             (StoreError::NotUndoable, Content),
+            (StoreError::UnreservedPage, Content),
+            (StoreError::ImportReserved, Conflict),
+            (StoreError::PageAlreadyImported { number: 3 }, Conflict),
             (EditError::NothingToConfirm.into(), Content),
             (
                 ReviewError::StaleRevision {
@@ -476,7 +494,9 @@ mod tests {
         for code in [ffi::SQLITE_READONLY, ffi::SQLITE_BUSY, ffi::SQLITE_FULL] {
             assert_eq!(migration(code), StoreError::Database { code });
         }
-        assert_eq!(migration(ffi::SQLITE_ERROR), StoreError::Migration);
+        for code in [ffi::SQLITE_ERROR, ffi::SQLITE_CONSTRAINT_CHECK] {
+            assert_eq!(migration(code), StoreError::Migration);
+        }
     }
 
     #[test]

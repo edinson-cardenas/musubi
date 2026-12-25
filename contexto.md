@@ -429,11 +429,18 @@ Sin dependencias de E/S. El dominio contiene las reglas puras de edición, recon
   * Se extrae una imagen a resolución nativa si es el único contenido visual y se puede reproducir su encuadre y orientación. Si hay capas, superposiciones o una transformación que el importador no pueda preservar, se renderiza la página visible.
   * El renderizado usa 300 DPI por defecto. Las dimensiones físicas provienen del área visible y la rotación del PDF (§4.2).
   * El paquete instala una versión de PDFium fijada y validada por plataforma de distribución.
-* **Carpetas:** `PNG`/`JPG`/`JPEG`/`WEBP`, ordenadas con `natord` y un desempate estable por nombre. Si la imagen no trae resolución utilizable, se aplica el DPI de ingesta y se registra como asumido.
-  * Si la carpeta contiene imágenes que no se pueden importar (enlaces o formatos que aún no se admiten), no se crea ni se cambia nada y el error indica cuántas son. S2.1 admite PNG, JPG, JPEG y WEBP; TIFF, GIF, BMP y AVIF son formatos conocidos no admitidos y los enlaces a imágenes se rechazan. Los demás archivos se ignoran.
+* **Carpetas:** `PNG`/`JPG`/`JPEG`/`WEBP`, y las extensiones `jfif` y `jpe` de JPEG. Se ordenan por nombre en orden natural: cada número se compara por su valor, tenga o no ceros delante, con un desempate estable por el nombre completo (decisión del usuario del 2026-12-25). Si la imagen no trae resolución utilizable, se aplica el DPI de ingesta y se registra como asumido.
+  * Si la carpeta contiene imágenes que no se pueden importar (enlaces a imágenes, TIFF, GIF, BMP, APNG, AVIF, HEIC, HEIF, JXL o JPEG 2000), no se crea ni se cambia nada y el error indica cuántas son. Los demás archivos se ignoran, incluidos los PSD, que son archivos de trabajo. Decisión del usuario del 2026-12-25. El formato de cada página se reconoce por su contenido.
+  * Cada página se lee, se normaliza y se confirma por separado, con concurrencia acotada. Una página dañada, demasiado grande, ilegible o de una variante no admitida no impide importar las demás: el proyecto se crea, esa página conserva su número y su ID como unidad `ingest` fallida, y la importación termina con error e indica el archivo. Decisión del usuario del 2026-12-24.
+  * Repetir la importación solo procesa las páginas sin confirmar, cuyo archivo se puede sustituir. Si cambia, falta o sobra alguna página respecto de las confirmadas, se rechaza sin cambiar nada. Decisión del usuario del 2026-12-24.
+  * Mientras falte una página por confirmar, el capítulo no se procesa ni se exporta: la biblia y la traducción necesitan el guion completo. `inspect` sí lo muestra. La cantidad de páginas se fija al empezar a importar; para prescindir de una página o importar otra cantidad se crea otro proyecto. Decisiones del usuario del 2026-12-25.
+* **Normalización de imágenes:**
+  * El recurso de origen es la imagen normalizada: PNG de 8 bits en gris o RGB, sin metadatos, con la orientación ya aplicada. Se guarda además la huella del archivo original, para compararlo al reanudar. Decisión del usuario del 2026-12-24. Los proyectos anteriores a S2.1 conservan como origen la copia exacta de su PNG.
+  * Una página admite hasta 128 MiB de archivo y 128 MiB de imagen sin comprimir, y la memoria que ocupa al leerla también está limitada. Lo que supere un límite es una página demasiado grande.
+  * La transparencia se compone sobre blanco y los canales de 16 bits pasan a 8. Una imagen animada o un JPEG CMYK se rechazan con un diagnóstico propio. Decisión del usuario del 2026-12-24.
 * **Color:**
-  * Se convierte al espacio de trabajo (sRGB) respetando el perfil ICC si existe.
-  * Una página en escala de grises se mantiene en escala de grises para no inflar la exportación.
+  * Se convierte al espacio de trabajo (sRGB) respetando el perfil ICC si existe. Un perfil dañado se trata como sRGB y la importación avisa (decisión del usuario del 2026-12-24).
+  * Una página en escala de grises se mantiene en escala de grises para no inflar la exportación. También se guarda en gris una imagen en color sin ningún píxel de color.
 * **Manhwa (Fase 2) — *Smart-Slicer*:** corta solo en franjas horizontales de varianza de luminancia casi nula, con alto mínimo y máximo por tira. Nunca corta dentro de una caja detectada.
 
 ### 6.4 `musubi-vision`
@@ -714,22 +721,6 @@ El [plan de trabajo](plan-de-trabajo.md) describe los sprints 0–7, las pruebas
 ### 11.2 Decisiones abiertas y validaciones técnicas
 
 Las decisiones de producto D1–D8 están confirmadas. Una nueva decisión de producto se documenta con el siguiente ID, su motivo y la evidencia para confirmarla. Las siguientes elecciones técnicas se cierran con las pruebas del [plan de trabajo](plan-de-trabajo.md).
-
-#### Decisiones provisionales de S2.1 (2026-12-24)
-
-No hubo respuesta del usuario a la consulta del relevo. Mientras no se confirme
-lo contrario, S2.1 usa las recomendaciones registradas:
-
-1. Una imagen dañada no impide conservar las páginas válidas: se crea el
-   proyecto y la página dañada queda como unidad fallida con su número
-   reservado.
-2. Al reintentar se acepta reemplazar el archivo dañado, pero se rechazan
-   cambios, faltas o nuevas páginas entre las páginas confirmadas.
-3. Se publica la imagen normalizada como origen y se conserva la huella del
-   archivo original para la comparación al reanudar.
-4. La transparencia se compone sobre blanco, WEBP animado y JPEG CMYK se
-   rechazan con diagnóstico claro, los 16 bits se convierten a 8 bits y un ICC
-   dañado se trata como sRGB con aviso.
 
 | Elección pendiente | Evidencia para decidir |
 |--------------------|------------------------|

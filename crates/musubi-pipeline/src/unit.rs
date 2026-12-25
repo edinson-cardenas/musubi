@@ -185,4 +185,10 @@ impl OutputChecks {
         }
         valid
     }
+
+    /// Se leyó y era válido.
+    #[cfg(test)]
+    pub(crate) fn has_read(&self, output: &AssetRef) -> bool {
+        self.valid.contains(&AssetKey::from(*output))
+    }
 }
