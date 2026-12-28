@@ -486,6 +486,24 @@ WHEN OLD.stage = 'ingest'
 BEGIN SELECT RAISE(ABORT, 'slot'); END;
 "#;
 
+/// Avisos de una página que solo pueden darse en un PDF (§6.3).
+///
+/// * `reduced_dpi` es la resolución a la que se renderizó, si a la pedida o a
+///   la nativa no cabía, y `annotations` indica que tenía anotaciones sin importar.
+/// * Tienen las garantías de `damaged_profile`: solo son posibles en una plaza
+///   confirmada, y `import_slots_final` impide cambiarlos después.
+///
+/// Ninguna versión anterior importaba PDF, así que las plazas existentes quedan
+/// sin estos avisos. Añadir columnas no reescribe filas ni disparadores.
+const PROJECT_V5: &str = r#"
+ALTER TABLE import_slots ADD COLUMN reduced_dpi INTEGER
+    CHECK (reduced_dpi IS NULL OR reduced_dpi BETWEEN 1 AND 4294967295)
+    CHECK (reduced_dpi IS NULL OR confirmed_page IS NOT NULL);
+ALTER TABLE import_slots ADD COLUMN annotations INTEGER NOT NULL DEFAULT 0
+    CHECK (annotations IN (0, 1))
+    CHECK (annotations = 0 OR confirmed_page IS NOT NULL);
+"#;
+
 /// Esquema inicial de `series.sqlite`. Cada versión confirmada de la serie
 /// guarda su instantánea completa, que los capítulos copian al adoptarla.
 const SERIES_V1: &str = r#"
@@ -535,6 +553,7 @@ const PROJECT_MIGRATIONS: &[M<'static>] = &[
     M::up(PROJECT_V2),
     M::up(PROJECT_V3),
     M::up(PROJECT_V4),
+    M::up(PROJECT_V5),
 ];
 const SERIES_MIGRATIONS: &[M<'static>] = &[M::up(SERIES_V1)];
 

@@ -174,7 +174,7 @@ fn a_project_of_the_previous_schema_keeps_its_data() {
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
     // Literal a propósito: una migración nueva obliga a revisar esta prueba.
-    assert_eq!(version, 4);
+    assert_eq!(version, 5);
     assert_eq!(version, DatabaseKind::Project.schema_version());
 
     // La base migrada admite resultados nuevos.

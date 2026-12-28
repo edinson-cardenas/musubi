@@ -5,8 +5,8 @@ mod support;
 use std::fs;
 
 use musubi_pipeline::{
-    DraftLabel, ImportedProject, InputPage, OpenFailure, ProjectMismatch, check_draft_output,
-    default_series_path, draft_output_path, export_draft, open_project, resume_project,
+    DraftLabel, InputPage, OpenFailure, ProjectMismatch, check_draft_output, default_series_path,
+    draft_output_path, export_draft, open_project, resume_project,
 };
 use musubi_store::{PROJECT_DATABASE, SystemIdGenerator, sha256};
 use support::*;
@@ -37,12 +37,8 @@ impl Desk {
     }
 
     fn import(&self) -> Result<(Project, ImportOutcome), PipelineError> {
-        let imported = self.import_with_notice()?;
+        let imported = import_project(&self.request, &CancellationToken::new())?;
         Ok((imported.project, imported.outcome))
-    }
-
-    fn import_with_notice(&self) -> Result<ImportedProject, PipelineError> {
-        import_project(&self.request, &CancellationToken::new())
     }
 
     fn page(&self, name: &str) -> PathBuf {
@@ -179,6 +175,7 @@ fn a_different_import_never_changes_an_existing_project() {
         page: InputPage {
             number: 2,
             file: "2.png".into(),
+            in_pdf: false,
         },
     };
     mismatch(changed, &|r| {
@@ -239,7 +236,7 @@ fn an_unusable_input_creates_nothing() {
     let error = failure(desk.import());
     assert!(matches!(
         error,
-        PipelineError::Ingest(IngestFailure::ReadFolder)
+        PipelineError::Ingest(IngestFailure::ReadInput)
     ));
     assert!(desk.files().is_empty());
 }
@@ -370,9 +367,17 @@ fn a_new_project_cannot_start_after_detection() {
 #[test]
 fn only_a_default_series_that_already_existed_is_announced() {
     let expect = |desk: &Desk, outcome: ImportOutcome, reused: bool| {
-        let imported = desk.import_with_notice().unwrap();
+        let mut announced = false;
+        let imported = Orchestrator::new(PipelineConfig::default())
+            .import_project(&desk.request, &CancellationToken::new(), || {
+                // Con el proyecto creado y ninguna página importada.
+                let project = open_project(&desk.request.project).unwrap();
+                assert!(project.import_slots().unwrap().is_empty());
+                announced = true;
+            })
+            .unwrap();
         assert_eq!(imported.outcome, outcome);
-        assert_eq!(imported.reused_default_series, reused, "{outcome:?}");
+        assert_eq!(announced, reused, "{outcome:?}");
     };
     // Recién creada, y después al reanudar.
     let mut desk = Desk::new();
@@ -387,16 +392,9 @@ fn only_a_default_series_that_already_existed_is_announced() {
     desk.request.series = Some(series.clone());
     expect(&desk, ImportOutcome::Created, false);
 
-    // Al completar una importación que se cortó.
-    let mut desk = Desk::new();
+    // Al completar una importación que se cortó, el proyecto ya la usaba.
+    let desk = Desk::new();
     desk.interrupted();
-    expect(&desk, ImportOutcome::Completed, true);
-    // Un proyecto de otra serie no usa la que lleva su nombre.
-    let other = desk.directory.path().join("otra.sqlite");
-    remove_project(&desk.request.project);
-    desk.request.series = Some(other);
-    desk.interrupted();
-    desk.request.series = None;
     expect(&desk, ImportOutcome::Completed, false);
 }
 

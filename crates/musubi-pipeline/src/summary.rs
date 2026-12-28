@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use musubi_domain::stages::ingest::PageFailure;
+use musubi_domain::stages::ingest::{PageFailure, PageNotices};
 use musubi_domain::{
     ChapterContent, CulturalNote, ElementRef, Issue, NoteDisposition, PageContent, PageId, Panel,
     PanelId, SourceLanguage, StageKind, TargetLanguage, TextRegion, Tracked, UnitScope,
@@ -63,9 +63,8 @@ pub struct PageSummary {
     pub imported: bool,
     /// Por qué falló su último intento de importación.
     pub import_failure: Option<PageFailure>,
-    /// Su archivo traía un perfil de color que no se pudo usar y se trató como
-    /// sRGB (§6.3).
-    pub damaged_profile: bool,
+    /// En qué cambió al importarla respecto del original (§6.3).
+    pub notices: PageNotices,
     pub overview: Overview,
 }
 
@@ -189,7 +188,7 @@ struct PageImport {
     number: u32,
     imported: bool,
     failure: Option<PageFailure>,
-    damaged_profile: bool,
+    notices: PageNotices,
     /// Estado de su unidad `Ingest`.
     state: PlanState,
 }
@@ -214,13 +213,10 @@ fn imports(content: &ChapterContent, slots: &[ImportSlot], states: &UnitStates) 
                 number: slot.number.get(),
                 imported: existing.contains(&page),
                 failure,
-                damaged_profile: matches!(
-                    slot.state,
-                    ImportState::Confirmed {
-                        damaged_profile: true,
-                        ..
-                    }
-                ),
+                notices: match slot.state {
+                    ImportState::Confirmed { notices, .. } => notices,
+                    _ => PageNotices::default(),
+                },
                 state,
             }
         })
@@ -345,7 +341,7 @@ fn summarize(
                     number: import.number,
                     imported: import.imported,
                     import_failure: import.failure,
-                    damaged_profile: import.damaged_profile,
+                    notices: import.notices,
                     overview: Overview::default(),
                 };
                 (import.page, summary)

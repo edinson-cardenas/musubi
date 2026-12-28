@@ -8,3 +8,17 @@ version = "v1.19.1"
 license = "Apache-2.0"
 license_url = "https://raw.githubusercontent.com/onnx/onnx/b751946c3d59a3c8358abcc0569b59e6ddb08cdd/LICENSE"
 optional = false
+
+# Lectura de PDF (S2.2). El archivo comprimido incluye las licencias de PDFium
+# y de sus componentes; se conserva junto a la biblioteca.
+[[library]]
+id = "pdfium-win-x64"
+platform = "windows-x86_64"
+url = "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8179/pdfium-win-x64.tgz"
+sha256 = "836a77c9053f624839c66010cddea7b675628a36b8831d2330178bb169d241b6"
+entry = "bin/pdfium.dll"
+entry_sha256 = "b9324fe77556753e24443b8ff1d03b39a3aa01ccd6e56e7debb82922438e8965"
+file = "pdfium.dll"
+version = "160.0.8179.0"
+license = "BSD-3-Clause AND Apache-2.0, con avisos de terceros en licenses/"
+license_url = "https://pdfium.googlesource.com/pdfium/+/66ed17ef8fa00526ba3e2633361b6cc312321dc9/LICENSE"

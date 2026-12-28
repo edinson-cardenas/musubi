@@ -61,8 +61,8 @@ pub use error::{
 };
 pub use fingerprint::compute_plan;
 pub use import::{
-    FailedPage, ImportOutcome, ImportRequest, ImportedProject, InputPage, default_series_path,
-    open_project, resume_project,
+    FailedPage, ImportOutcome, ImportRequest, ImportedProject, InputPage, NoticedPage,
+    default_series_path, open_project, resume_project,
 };
 pub use interval::{MissingInputs, MissingStage};
 pub use musubi_typeset::DraftLabel;
@@ -82,16 +82,18 @@ pub use unit::{PlanState, PlannedUnit, UnitKey, UnitPlan, UnitStates};
 /// Así la CLI y Desktop no dependen del dominio (§3.1).
 pub use musubi_domain::reconcile::{ConflictResolution, PanelDetection, RegionDetection};
 pub use musubi_domain::stages::ingest::{
-    IngestError, IngestRequest, IngestedPage, Ingestor, PageFailure, ProfileOutcome, SourcePage,
-    UnsupportedVariant,
+    IngestError, IngestRequest, IngestSource, IngestedPage, Ingestor, NormalizedImage,
+    OpenedSource, PageFailure, PageNotices, PdfExtraction, PdfFailure, PdfPageInfo, ProfileOutcome,
+    SourceLocator, SourcePage, UnsupportedVariant,
 };
 pub use musubi_domain::{
-    AssetRole, AutomaticProvenance, ChapterId, CulturalNote, EditorialText, ElementRef, Issue,
-    LlmFlag, NoteAnchor, NoteDisposition, NoteId, PageContent, PageId, PanelId, Proposal, Rect,
-    RegionGeometry, RegionId, RegionKind, SourceLanguage, StageKind, TargetLanguage, TextRegion,
-    Tracked, UnitResult, UnitScope, UnitState, UnitStatus,
+    AssetRole, AutomaticProvenance, ChapterId, CulturalNote, EditorialText, ElementRef,
+    Fingerprint, Issue, LlmFlag, NoteAnchor, NoteDisposition, NoteId, PageContent, PageId, PanelId,
+    PhysicalSize, PixelSize, Proposal, Rect, RegionGeometry, RegionId, RegionKind,
+    ResolutionOrigin, SourceLanguage, StageKind, TargetLanguage, TextRegion, Tracked, UnitResult,
+    UnitScope, UnitState, UnitStatus,
 };
-pub use musubi_ingest::FolderIngestor;
+pub use musubi_ingest::{LocalIngestor, PDFIUM_SHA256};
 pub use musubi_store::{
     AssetProblemKind, ChapterWriter, CheckDepth, ImportSlot, ImportState, Project, PublishedAsset,
     StoreError, SystemIdGenerator, sha256,

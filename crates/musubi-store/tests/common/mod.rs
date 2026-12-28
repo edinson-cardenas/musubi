@@ -538,11 +538,21 @@ pub fn stage_units(project: &Project) -> Vec<StoredUnit> {
     units
 }
 
-/// Devuelve la base a la versión 1, 2 o 3 del esquema. Al abrirla, el almacén
+/// Devuelve la base a la versión 1, 2, 3 o 4 del esquema. Al abrirla, el almacén
 /// exige que sus tablas coincidan exactamente con las de esa versión, así que
 /// la prueba parte de una base auténtica.
 pub fn downgrade(root: &Path, version: i64) {
     let connection = rusqlite::Connection::open(root.join(PROJECT_DATABASE)).unwrap();
+    if version == 4 {
+        connection
+            .execute_batch(
+                "ALTER TABLE import_slots DROP COLUMN annotations;
+                 ALTER TABLE import_slots DROP COLUMN reduced_dpi;
+                 PRAGMA user_version = 4;",
+            )
+            .unwrap();
+        return;
+    }
     connection
         .execute_batch(
             "DROP TRIGGER pages_need_slot;

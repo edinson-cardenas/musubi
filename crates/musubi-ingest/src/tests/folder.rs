@@ -3,13 +3,13 @@ use std::path::{Path, PathBuf};
 
 use musubi_domain::Fingerprint;
 use musubi_domain::stages::ingest::{
-    IngestError, IngestOptions, IngestRequest, IngestSource, Ingestor, ProfileOutcome,
-    SourceLocator, SourcePage, UnsupportedVariant,
+    IngestError, IngestOptions, IngestRequest, IngestSource, Ingestor, OpenedSource, PdfFailure,
+    ProfileOutcome, SourceLocator, SourcePage, UnsupportedVariant,
 };
 use sha2::{Digest, Sha256};
 
 use super::*;
-use crate::FolderIngestor;
+use crate::LocalIngestor;
 use crate::folder::natural_order;
 
 /// Enlace a una carpeta, que puede no existir: unión en Windows, porque no
@@ -35,8 +35,20 @@ fn request(folder: &Path) -> IngestRequest {
     }
 }
 
+fn open(folder: &Path) -> Result<Box<dyn OpenedSource>, IngestError> {
+    LocalIngestor::default().open(&request(folder), &|| false)
+}
+
 fn enumerate(folder: &Path) -> Result<Vec<SourcePage>, IngestError> {
-    FolderIngestor.enumerate(&request(folder))
+    open(folder).map(|source| source.pages().to_vec())
+}
+
+/// Abre una carpeta, a la que añade una página si no tiene ninguna.
+fn opened(folder: &Path) -> Box<dyn OpenedSource> {
+    if let Err(IngestError::NoPages) = enumerate(folder) {
+        fs::write(folder.join("0.png"), []).unwrap();
+    }
+    open(folder).unwrap()
 }
 
 fn page(index: u32, path: PathBuf) -> SourcePage {
@@ -250,18 +262,31 @@ fn missing_folders_are_distinguished_from_folders_without_images() {
 }
 
 #[test]
-fn pdf_sources_and_pages_are_unavailable() {
-    let unavailable = IngestError::UnreadableSource(AdapterFailure::Unavailable);
-    let request = IngestRequest {
-        source: IngestSource::Pdf("chapter.pdf".into()),
-        options: IngestOptions::default(),
-    };
-    assert_eq!(FolderIngestor.enumerate(&request), Err(unavailable));
+fn a_folder_has_no_document_and_does_not_load_pdf_pages() {
+    let input = tempfile::tempdir().unwrap();
+    let source = opened(input.path());
+    assert_eq!(source.document_fingerprint(), None);
     let page = SourcePage {
         index: 0,
         locator: SourceLocator::PdfPage(0),
     };
-    assert_eq!(FolderIngestor.load(&request, &page), Err(unavailable));
+    assert_eq!(
+        source.load(&page),
+        Err(IngestError::UnreadableSource(AdapterFailure::Unavailable))
+    );
+}
+
+#[test]
+fn a_pdf_needs_the_library() {
+    let input = tempfile::tempdir().unwrap();
+    let path = input.path().join("chapter.pdf");
+    fs::write(&path, b"%PDF-1.7").unwrap();
+    let request = IngestRequest {
+        source: IngestSource::Pdf(path),
+        options: IngestOptions::default(),
+    };
+    let error = LocalIngestor::default().open(&request, &|| false).err();
+    assert_eq!(error, Some(IngestError::Pdf(PdfFailure::LibraryMissing)));
 }
 
 /// El criterio de cierre del plan: nombres no consecutivos, formatos
@@ -292,8 +317,8 @@ fn a_mixed_folder_is_enumerated_and_loaded() {
         fs::write(input.path().join(name), bytes).unwrap();
     }
 
-    let request = request(input.path());
-    let pages = FolderIngestor.enumerate(&request).unwrap();
+    let source = open(input.path()).unwrap();
+    let pages = source.pages();
     assert_eq!(pages.len(), files.len());
     for (page, (name, bytes, format)) in pages.iter().zip(&files) {
         assert_eq!(
@@ -301,7 +326,7 @@ fn a_mixed_folder_is_enumerated_and_loaded() {
             SourceLocator::File(input.path().join(name)),
             "{name}"
         );
-        let loaded = FolderIngestor.load(&request, page).unwrap();
+        let loaded = source.load(page).unwrap();
         assert_eq!(loaded.image.as_image().format(), *format, "{name}");
         assert_eq!(
             loaded.source_fingerprint,
@@ -309,7 +334,7 @@ fn a_mixed_folder_is_enumerated_and_loaded() {
             "{name}"
         );
         assert_eq!(loaded.profile, ProfileOutcome::None);
-        assert_eq!(loaded.pdf_extraction, None);
+        assert_eq!(loaded.pdf, None);
     }
 }
 
@@ -332,7 +357,7 @@ fn the_fingerprint_covers_every_byte_of_the_file() {
 #[test]
 fn load_errors_carry_the_page_index_and_never_the_path() {
     let input = tempfile::tempdir().unwrap();
-    let request = request(input.path());
+    let source = opened(input.path());
     let damaged = input.path().join("centinela.png");
     fs::write(&damaged, b"texto").unwrap();
     let gif = input.path().join("centinela-2.png");
@@ -345,13 +370,13 @@ fn load_errors_carry_the_page_index_and_never_the_path() {
             PageFailure::Unreadable(AdapterFailure::Unavailable),
         ),
     ] {
-        let error = FolderIngestor.load(&request, &page(41, path)).unwrap_err();
+        let error = source.load(&page(41, path)).unwrap_err();
         assert_eq!(error, IngestError::Page { index: 41, failure });
         assert!(!format!("{error} {error:?}").contains("centinela"));
     }
     // Una carpeta no es una página, aunque el sistema permita abrirla.
     assert!(matches!(
-        FolderIngestor.load(&request, &page(0, input.path().to_path_buf())),
+        source.load(&page(0, input.path().to_path_buf())),
         Err(IngestError::Page {
             failure: PageFailure::Unreadable(_),
             ..
@@ -367,7 +392,7 @@ fn files_over_the_limit_are_rejected_without_reading_them() {
     let file = fs::File::create(&path).unwrap();
     file.set_len(128 * 1024 * 1024 + 1).unwrap();
     assert_eq!(
-        FolderIngestor.load(&request(input.path()), &page(0, path)),
+        opened(input.path()).load(&page(0, path)),
         Err(IngestError::Page {
             index: 0,
             failure: PageFailure::TooLarge

@@ -5,6 +5,8 @@
 //! contador es de todo el proceso. El único código `unsafe` del crate es este
 //! asignador, que delega en el del sistema.
 
+#[path = "../src/pdf/testing.rs"]
+mod pdf_testing;
 #[path = "../src/testing.rs"]
 mod testing;
 
@@ -19,9 +21,9 @@ use image::codecs::webp::WebPEncoder;
 use musubi_domain::stages::AdapterFailure;
 use musubi_domain::stages::ingest::{
     IngestError, IngestOptions, IngestRequest, IngestSource, IngestedPage, Ingestor, PageFailure,
-    ProfileOutcome, SourceLocator, SourcePage,
+    ProfileOutcome,
 };
-use musubi_ingest::FolderIngestor;
+use musubi_ingest::LocalIngestor;
 use testing::*;
 
 struct Counting;
@@ -68,28 +70,41 @@ static ALLOCATOR: Counting = Counting;
 
 const MIB: usize = 1024 * 1024;
 
-/// Carga el archivo y devuelve el resultado y el máximo reservado durante la
-/// carga, incluida la lectura.
+/// Carga el único archivo de la carpeta y devuelve el resultado y el máximo
+/// reservado durante la carga, incluida la lectura.
 fn measure(folder: &Path, bytes: &[u8]) -> (Result<IngestedPage, PageFailure>, usize) {
-    let path = folder.join("page.png");
-    fs::write(&path, bytes).unwrap();
+    fs::write(folder.join("page.png"), bytes).unwrap();
+    let source = IngestSource::ImageFolder(folder.to_path_buf());
+    let (mut pages, _) = load_all(&LocalIngestor::default(), source);
+    pages.remove(0)
+}
+
+type Measured = (Result<IngestedPage, PageFailure>, usize);
+
+/// Carga todas las páginas del origen. Devuelve cada una con el máximo que
+/// reservó, y el máximo que reservó la apertura.
+fn load_all(ingestor: &LocalIngestor, source: IngestSource) -> (Vec<Measured>, usize) {
     let request = IngestRequest {
-        source: IngestSource::ImageFolder(folder.to_path_buf()),
+        source,
         options: IngestOptions::default(),
     };
-    let page = SourcePage {
-        index: 0,
-        locator: SourceLocator::File(path),
-    };
+    let (source, opening) = peak(|| ingestor.open(&request, &|| false).unwrap());
+    let pages = source.pages().iter().map(|page| {
+        let (result, peak) = peak(|| source.load(page));
+        let result = result.map_err(|error| match error {
+            IngestError::Page { failure, .. } => failure,
+            error => panic!("{error:?}"),
+        });
+        (result, peak)
+    });
+    (pages.collect(), opening)
+}
+
+fn peak<T>(run: impl FnOnce() -> T) -> (T, usize) {
     let before = CURRENT.load(Relaxed);
     PEAK.store(before, Relaxed);
-    let result = FolderIngestor.load(&request, &page);
-    let peak = PEAK.load(Relaxed) - before;
-    let result = result.map_err(|error| match error {
-        IngestError::Page { failure, .. } => failure,
-        error => panic!("{error:?}"),
-    });
-    (result, peak)
+    let result = run();
+    (result, PEAK.load(Relaxed) - before)
 }
 
 /// Texto `mluc` cuyos registros apuntan todos a los mismos bytes: el lector de
@@ -267,6 +282,93 @@ fn memory_stays_within_the_limits() {
         assert!(
             peak < expected + MIB / 2,
             "{name}: {peak} bytes y se esperaban unos {expected}"
+        );
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pdf_memory(folder.path());
+}
+
+/// Lo que reserva Musubi al leer un PDF. PDFium usa su propio asignador, que
+/// aquí no se ve. De lo suyo solo se acota la imagen decodificada, con el
+/// tamaño de su cabecera o el que declara el PDF.
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn pdf_memory(folder: &Path) {
+    use pdf_testing::*;
+
+    let gray = |side: usize, data| image(side, side, "DeviceGray", 8, data);
+    let (width, height) = (1_000, 1_500);
+    let rgb = Random(2).bytes(width * height * 3);
+    let pixels = width * height;
+    let vector = "0 0 9 9 re f";
+    let cases = [
+        // La imagen decodificada y el render con el que se compara.
+        (
+            "nativa en gris",
+            Page::covered(
+                48.0,
+                72.0,
+                image(width, height, "DeviceGray", 8, rgb[..pixels].to_vec()),
+            ),
+            None,
+            2 * pixels,
+        ),
+        (
+            "nativa en color",
+            Page::covered(48.0, 72.0, image(width, height, "DeviceRGB", 8, rgb)),
+            None,
+            6 * pixels,
+        ),
+        // 300 DPI: 1 000×1 500 píxeles en color, que al final pasan a gris.
+        (
+            "vectorial",
+            Page::new(240.0, 360.0, vector),
+            None,
+            4 * pixels,
+        ),
+        // A la resolución de la imagen, la página entera ocuparía 1 GB. Toca
+        // dos lados de la página y deja margen en los otros dos.
+        (
+            "imagen pequeña abajo a la derecha",
+            Page::new(240.0, 360.0, "q 9 0 0 9 231 0 cm /I Do Q")
+                .with_image(gray(1_000, vec![0; 1_000_000])),
+            None,
+            4 * pixels,
+        ),
+        (
+            "imagen pequeña arriba a la izquierda",
+            Page::new(240.0, 360.0, "q 9 0 0 9 0 351 cm /I Do Q")
+                .with_image(gray(1_000, vec![0; 1_000_000])),
+            None,
+            4 * pixels,
+        ),
+        (
+            "imagen enorme",
+            Page::covered(72.0, 72.0, gray(60_000, vec![0])),
+            Some(PageFailure::TooLarge),
+            0,
+        ),
+        (
+            "página enorme",
+            Page::new(1e30, 1e30, vector),
+            Some(PageFailure::TooLarge),
+            0,
+        ),
+    ];
+    let expected = cases
+        .each_ref()
+        .map(|(name, _, failure, bytes)| (*name, *failure, *bytes));
+    let path = folder.join("chapter.pdf");
+    fs::write(&path, Pdf::of(cases.map(|(_, page, ..)| page)).bytes()).unwrap();
+    let ingestor = LocalIngestor::with_pdfium(library());
+    let (pages, opening) = load_all(&ingestor, IngestSource::Pdf(path));
+    // El bloque con el que se calcula la huella.
+    assert!(opening < MIB + MIB / 2, "apertura: {opening} bytes");
+    for ((result, peak), (name, failure, bytes)) in pages.into_iter().zip(expected) {
+        assert_eq!(result.err(), failure, "{name}");
+        assert!(
+            peak < bytes + MIB / 2,
+            "{name}: {peak} bytes y se esperaban unos {bytes}"
         );
     }
 }

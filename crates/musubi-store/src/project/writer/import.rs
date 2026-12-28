@@ -1,6 +1,8 @@
 //! Escrituras de la importación por páginas (§6.3).
 
-use musubi_domain::stages::ingest::{PageFailure, ProfileOutcome};
+use std::num::NonZeroU32;
+
+use musubi_domain::stages::ingest::{PageFailure, PageNotices};
 use musubi_domain::{
     AssetRole, Fingerprint, Page, PageId, StageKind, UnitResult, UnitScope, UnitState, UnitStatus,
 };
@@ -54,23 +56,24 @@ impl ChapterWriter<'_> {
     /// * `source` es la imagen normalizada ya publicada para esta página, y
     ///   debe ser la de [`Page::source`]. Si no,
     ///   [`StoreError::IdentityMismatch`].
-    /// * `original` es la huella del archivo que se leyó.
-    /// * De `profile` solo se guarda si estaba dañado, para poder avisar
-    ///   también al reanudar.
+    /// * `original` es la huella del archivo que se leyó. En un PDF es la del
+    ///   documento, igual en todas sus páginas.
+    /// * `notices` se guarda para poder avisar también al reanudar, porque una
+    ///   página confirmada no se vuelve a importar.
     /// * La página debe tener el ID y el número de su plaza. Si no,
     ///   [`StoreError::UnreservedPage`].
     ///
     /// Repetir una confirmación idéntica no cambia nada, así que dos
     /// importaciones simultáneas de los mismos archivos no se estorban.
-    /// `profile` no se compara: depende solo del archivo, y se conserva el de
-    /// la primera confirmación. Si la plaza se confirmó con otro archivo u
+    /// `notices` no se compara: se conservan los de la primera confirmación, que
+    /// es la que guardó la imagen. Si la plaza se confirmó con otro archivo u
     /// otros metadatos, devuelve [`StoreError::PageAlreadyImported`].
     pub fn confirm_import(
         &mut self,
         source: &PublishedAsset,
         page: &Page,
         original: Fingerprint,
-        profile: ProfileOutcome,
+        notices: PageNotices,
     ) -> Result<(), StoreError> {
         self.require_import_mode()?;
         self.guard_new_entity(page.is_pure_proposal())?;
@@ -102,13 +105,16 @@ impl ChapterWriter<'_> {
         self.confirm_asset(source)?;
         self.connection.execute(
             "UPDATE import_slots SET original_fp = ?2, confirmed_page = page_id,
-                                     damaged_profile = ?3,
+                                     damaged_profile = ?3, reduced_dpi = ?4,
+                                     annotations = ?5,
                                      failure = NULL, failure_cause = NULL
              WHERE page_id = ?1",
             params![
                 page.id().to_string(),
                 original.as_bytes().as_slice(),
-                profile == ProfileOutcome::Damaged
+                notices.damaged_profile,
+                notices.reduced_dpi.map(NonZeroU32::get),
+                notices.annotations
             ],
         )?;
         self.write_page(page, None)

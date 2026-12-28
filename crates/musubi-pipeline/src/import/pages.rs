@@ -6,10 +6,7 @@
 //! transacción.
 
 use std::collections::BTreeMap;
-use std::fs::{self, File};
-use std::io::{self, ErrorKind, Read};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Mutex, PoisonError};
 use std::thread;
@@ -17,20 +14,19 @@ use std::vec;
 
 use musubi_domain::stages::AdapterFailure;
 use musubi_domain::stages::ingest::{
-    IngestError, IngestRequest, IngestedPage, Ingestor, PageFailure, ProfileOutcome, SourceLocator,
-    SourcePage,
+    IngestError, IngestedPage, OpenedSource, PageFailure, PageNotices, SourcePage,
 };
 use musubi_domain::{AssetRef, AssetRole, ChapterId, Fingerprint, Page, PageDimensions};
-use musubi_ingest::{MAX_FILE_BYTES, encode_png};
+use musubi_ingest::encode_png;
 use musubi_store::{
-    AssetPublisher, CommandKind, ErrorOrigin, ImportSlot, ImportState, Precondition, Project,
-    PublishedAsset, StoreError, sha256_reader,
+    AssetPublisher, CommandKind, ErrorOrigin, ImportSlot, Precondition, Project, PublishedAsset,
+    StoreError,
 };
 
-use super::{InputPage, check_cancelled};
+use super::check_cancelled;
 use crate::cancel::CancellationToken;
 use crate::config::ConcurrencyLimits;
-use crate::error::{IngestFailure, PipelineError, ProjectMismatch};
+use crate::error::PipelineError;
 
 /// Plaza del proyecto y página de la entrada que le corresponde.
 pub(super) type Entry = (ImportSlot, SourcePage);
@@ -40,7 +36,7 @@ struct Prepared {
     asset: PublishedAsset,
     page: Page,
     original: Fingerprint,
-    profile: ProfileOutcome,
+    notices: PageNotices,
 }
 
 /// Lo que devuelve un hilo de una página. El error exterior detiene la
@@ -52,69 +48,16 @@ pub(super) fn import_guard() -> Precondition {
     Precondition::Pipeline(BTreeMap::new())
 }
 
-/// Comprueba que los archivos de las páginas confirmadas siguen siendo los que
-/// se importaron. No hace falta decodificarlos ni retenerlos en memoria.
-pub(super) fn check_confirmed(
-    entries: &[Entry],
-    input: &Path,
-    cancel: &CancellationToken,
-) -> Result<(), PipelineError> {
-    for (slot, source) in entries {
-        let ImportState::Confirmed { original, .. } = slot.state else {
-            continue;
-        };
-        let found = match &source.locator {
-            SourceLocator::File(path) => fingerprint(path, MAX_FILE_BYTES, cancel),
-            // Ningún adaptador enumera todavía páginas PDF (S2.2).
-            SourceLocator::PdfPage(_) => Err(ErrorKind::Unsupported.into()),
-        };
-        // Cancelar corta la lectura: su error no dice nada del archivo.
-        check_cancelled(cancel)?;
-        let page = || InputPage::new(slot, source, input);
-        let found = found.map_err(|error| IngestFailure::Page {
-            page: page(),
-            failure: PageFailure::Unreadable(error.into()),
-        })?;
-        if found != Some(original) {
-            return Err(ProjectMismatch::Page { page: page() }.into());
-        }
-    }
-    Ok(())
-}
-
-/// Huella de un archivo, o `None` si ocupa más de `limit` bytes: no puede ser
-/// el de una página importada. Cancelar interrumpe la lectura con un error.
-fn fingerprint(
-    path: &Path,
-    limit: u64,
-    cancel: &CancellationToken,
-) -> io::Result<Option<Fingerprint>> {
-    // Antes de abrirlo: abrir otra cosa que un archivo podría no terminar.
-    let metadata = fs::metadata(path)?;
-    if !metadata.is_file() {
-        return Err(ErrorKind::InvalidInput.into());
-    }
-    if metadata.len() > limit {
-        return Ok(None);
-    }
-    // El archivo puede crecer después de consultar su tamaño.
-    let reader = File::open(path)?.take(limit + 1);
-    let (fingerprint, read) = sha256_reader(Cancellable { reader, cancel })?;
-    Ok((read <= limit).then_some(fingerprint))
-}
-
-/// Lector que falla en cuanto se cancela.
-struct Cancellable<'a, R> {
-    reader: R,
-    cancel: &'a CancellationToken,
-}
-
-impl<R: Read> Read for Cancellable<'_, R> {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        if self.cancel.is_cancelled() {
-            return Err(ErrorKind::Other.into());
-        }
-        self.reader.read(buffer)
+/// Carga una página. El error exterior impide seguir con el origen; el interior
+/// solo afecta a la página.
+pub(super) fn load(
+    origin: &dyn OpenedSource,
+    page: &SourcePage,
+) -> Result<Result<IngestedPage, PageFailure>, PipelineError> {
+    match decoding(|| origin.load(page)) {
+        Ok(Ok(page)) => Ok(Ok(page)),
+        Ok(Err(IngestError::Page { failure, .. })) | Err(failure) => Ok(Err(failure)),
+        Ok(Err(error)) => Err(error.into()),
     }
 }
 
@@ -123,16 +66,14 @@ impl<R: Read> Read for Cancellable<'_, R> {
 /// confirmado.
 pub(super) fn import_pages(
     project: &mut Project,
-    ingestor: &dyn Ingestor,
-    request: &IngestRequest,
+    origin: &dyn OpenedSource,
     entries: Vec<Entry>,
     limits: ConcurrencyLimits,
     cancel: &CancellationToken,
 ) -> Result<(), PipelineError> {
     let publisher = project.publisher()?;
     let importer = Importer {
-        ingestor,
-        request,
+        origin,
         publisher: &publisher,
         chapter: project.chapter()?.id,
         cancel,
@@ -156,7 +97,8 @@ pub(super) fn import_pages(
     })
 }
 
-/// Cada hilo tiene una página en memoria y ocupa una tarea de CPU.
+/// Cada hilo tiene una página en memoria y ocupa una tarea de CPU. Un PDF se lee
+/// de página en página, pero codificarlas lleva más tiempo que leerlas.
 fn worker_count(limits: ConcurrencyLimits, pages: usize) -> usize {
     let limit = limits.pages_in_flight().min(limits.cpu_tasks());
     limit.get().min(pages)
@@ -164,8 +106,7 @@ fn worker_count(limits: ConcurrencyLimits, pages: usize) -> usize {
 
 /// Lo que comparten los hilos de trabajo.
 struct Importer<'a> {
-    ingestor: &'a dyn Ingestor,
-    request: &'a IngestRequest,
+    origin: &'a dyn OpenedSource,
     publisher: &'a AssetPublisher,
     chapter: ChapterId,
     cancel: &'a CancellationToken,
@@ -199,18 +140,18 @@ impl Importer<'_> {
             number = slot.number
         )
         .entered();
+        let loaded = match load(self.origin, source)? {
+            Ok(loaded) => loaded,
+            Err(failure) => return Ok(Err(failure)),
+        };
+        let notices = loaded.notices();
         let IngestedPage {
             image,
             physical,
             resolution,
             source_fingerprint: original,
-            profile,
-            pdf_extraction: _,
-        } = match decoding(|| self.ingestor.load(self.request, source)) {
-            Ok(Ok(page)) => page,
-            Ok(Err(IngestError::Page { failure, .. })) | Err(failure) => return Ok(Err(failure)),
-            Ok(Err(error)) => return Err(IngestFailure::from(error).into()),
-        };
+            ..
+        } = loaded;
         check_cancelled(self.cancel)?;
         let dimensions = PageDimensions::new(image.as_image().size(), physical);
         let encoded = match decoding(|| encode_png(&image)) {
@@ -238,7 +179,7 @@ impl Importer<'_> {
             asset,
             page,
             original,
-            profile,
+            notices,
         }))
     }
 }
@@ -275,7 +216,7 @@ fn record(
         }
         match prepared {
             Ok(ready) => {
-                writer.confirm_import(&ready.asset, &ready.page, ready.original, ready.profile)
+                writer.confirm_import(&ready.asset, &ready.page, ready.original, ready.notices)
             }
             Err(failure) => writer.fail_import(slot.page_id, *failure),
         }
@@ -294,9 +235,8 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use musubi_domain::stages::ingest::{IngestOptions, IngestSource};
+    use musubi_domain::stages::ingest::SourceLocator;
     use musubi_domain::{SourceLanguage, TargetLanguage};
-    use musubi_store::sha256;
 
     use super::super::{ImportRequest, create, reserve};
     use super::*;
@@ -324,50 +264,18 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_file_that_cannot_be_a_confirmed_page_is_not_read() {
-        let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().join("1.png");
-        std::fs::write(&path, b"cinco").unwrap();
-        let cancel = CancellationToken::new();
-        let found = |limit| fingerprint(&path, limit, &cancel).unwrap();
-        assert_eq!(found(5), Some(sha256(b"cinco")));
-        assert_eq!(found(4), None);
-        let error = fingerprint(folder.path(), 5, &cancel).unwrap_err();
-        assert_eq!(error.kind(), ErrorKind::InvalidInput);
-    }
-
-    #[test]
-    fn cancelling_stops_in_the_middle_of_a_file() {
-        /// Flujo sin fin que se cancela tras el primer bloque.
-        struct Endless<'a>(&'a CancellationToken, usize);
-        impl Read for Endless<'_> {
-            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-                self.1 += 1;
-                assert_eq!(self.1, 1, "se siguió leyendo");
-                self.0.cancel();
-                Ok(buffer.len())
-            }
-        }
-        let cancel = CancellationToken::new();
-        let reader = Endless(&cancel, 0);
-        let cancel = &cancel;
-        assert!(sha256_reader(Cancellable { reader, cancel }).is_err());
-    }
-
     /// Otro hilo encontró un error y ya no hay quien confirme páginas.
     #[test]
     fn a_thread_stops_when_nobody_waits_for_its_pages() {
         struct Counted(AtomicUsize);
-        impl Ingestor for Counted {
-            fn enumerate(&self, _: &IngestRequest) -> Result<Vec<SourcePage>, IngestError> {
+        impl OpenedSource for Counted {
+            fn pages(&self) -> &[SourcePage] {
                 unreachable!("las páginas ya están enumeradas")
             }
-            fn load(
-                &self,
-                _: &IngestRequest,
-                page: &SourcePage,
-            ) -> Result<IngestedPage, IngestError> {
+            fn document_fingerprint(&self) -> Option<Fingerprint> {
+                None
+            }
+            fn load(&self, page: &SourcePage) -> Result<IngestedPage, IngestError> {
                 self.0.fetch_add(1, Ordering::SeqCst);
                 Err(IngestError::Page {
                     index: page.index,
@@ -393,13 +301,9 @@ mod tests {
                 (slot, SourcePage { index, locator })
             })
             .collect();
-        let ingestor = Counted(AtomicUsize::new(0));
+        let origin = Counted(AtomicUsize::new(0));
         let importer = Importer {
-            ingestor: &ingestor,
-            request: &IngestRequest {
-                source: IngestSource::ImageFolder(PathBuf::new()),
-                options: IngestOptions::default(),
-            },
+            origin: &origin,
             publisher: &project.publisher().unwrap(),
             chapter: project.chapter().unwrap().id,
             cancel: &CancellationToken::new(),
@@ -407,6 +311,6 @@ mod tests {
         let (sender, results) = mpsc::channel();
         drop(results);
         importer.work(&Mutex::new(entries.into_iter()), &sender);
-        assert_eq!(ingestor.0.into_inner(), 1);
+        assert_eq!(origin.0.into_inner(), 1);
     }
 }

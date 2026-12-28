@@ -42,9 +42,9 @@ cargo run --locked -p musubi-cli -- --version
 
 Si el enlazador MSVC no está disponible, comprobar la instalación de los componentes C++ y del SDK y repetir desde una consola de desarrollo x64 de Visual Studio.
 
-## Modelos locales
+## Modelos y bibliotecas locales
 
-Ejecutar desde la raíz de Musubi.
+Ejecutar desde la raíz de Musubi. Hace falta antes de importar un PDF y antes de `cargo test`, porque las pruebas de lectura de PDF usan PDFium.
 
 ```powershell
 cargo run --locked -p musubi-cli -- init-models
@@ -53,7 +53,9 @@ cargo run --locked -p musubi-cli -- init-models --verify
 
 El instalador lee [models/manifest.toml](../models/manifest.toml) y escribe los artefactos en `models/downloads/<id>`. Si el archivo local coincide con el SHA-256 del manifiesto, lo reutiliza. Una descarga se activa solo después de verificar su huella. Los recursos y temporales descargados quedan fuera del repositorio.
 
-`--verify` comprueba los archivos locales sin descargar ni crear directorios. Un archivo requerido ausente o cualquier archivo alterado hace fallar la comprobación. Si solo faltan recursos opcionales, informa las ausencias y termina con éxito. El manifiesto inicial contiene el artefacto mínimo para la prueba ONNX en CPU de S0.4.
+`--verify` comprueba los archivos locales sin descargar ni crear directorios. Un archivo requerido ausente o cualquier archivo alterado hace fallar la comprobación. Si solo faltan recursos opcionales, informa las ausencias y termina con éxito. El manifiesto contiene el artefacto mínimo para la prueba ONNX en CPU de S0.4 y PDFium.
+
+PDFium lee los PDF. `init-models` descarga su versión fijada para Windows x64, conserva en `models/downloads/pdfium-win-x64` el archivo comprimido original, que incluye las licencias, y deja la biblioteca en `models/downloads/pdfium.dll`. `run` la busca ahí, desde la carpeta de trabajo, y solo la carga si está en un disco del equipo, no en una unidad de red, y su SHA-256 es el que lleva fijado `musubi-ingest`. Para cambiar de versión hay que actualizar a la vez el manifiesto, esa huella y la versión de la API en `pdfium-render`. Las pruebas usan otra copia si `MUSUBI_PDFIUM` indica su ruta absoluta.
 
 ## Inferencia de prueba en CPU
 
@@ -69,7 +71,7 @@ El ejemplo `onnx_smoke` también acepta `--runtime`, `--model` y `--provider cpu
 
 ## Proyectos desde la CLI
 
-`run` crea un proyecto desde una carpeta de PNG, JPG, JPEG o WEBP en orden natural o reanuda uno que ya existe. Repetir la misma orden continúa donde se quedó. Los números de los nombres se comparan por su valor. Las extensiones `.jfif` y `.jpe` cuentan como JPG. La carpeta se rechaza si contiene enlaces a imágenes o formatos conocidos no admitidos (TIFF, GIF, BMP, APNG, AVIF, HEIC, HEIF, JXL o JPEG 2000).
+`run` crea un proyecto desde un archivo PDF o desde una carpeta de PNG, JPG, JPEG o WEBP en orden natural, o reanuda uno que ya existe. Repetir la misma orden continúa donde se quedó. Los números de los nombres se comparan por su valor. Las extensiones `.jfif` y `.jpe` cuentan como JPG. La carpeta se rechaza si contiene enlaces a imágenes o formatos conocidos no admitidos (TIFF, GIF, BMP, APNG, AVIF, HEIC, HEIF, JXL o JPEG 2000).
 
 ```powershell
 cargo run --locked -p musubi-cli -- run --project cap01.musubi --input ruta/a/imagenes --lang ja --target es-419 --local-only
@@ -80,10 +82,13 @@ cargo run --locked -p musubi-cli -- inspect cap01.musubi --page 1
 - La carpeta del proyecto debe terminar en `.musubi`: `.gitignore` excluye esas carpetas, las bases `.sqlite` y los PDF de borrador para que el contenido de un capítulo no llegue al repositorio.
 - `--series <archivo>` indica la serie del capítulo, que pueden compartir varios. Solo se usa junto con `--input`. Sin esa opción se usa `cap01.series.sqlite`, junto al proyecto. Si ese archivo ya existe, se reutiliza y la CLI avisa.
 - Una página que no se puede importar no detiene las demás. La orden termina con el código 1 e indica el archivo y el motivo. Para reintentarla, sustituye solo ese archivo y repite la orden. Mientras falte alguna, el capítulo se puede inspeccionar, pero no procesar ni exportar.
+- Una página de PDF que es una sola imagen se extrae con su resolución original. Si no se puede extraer, como una plantilla de tinta o un escaneo con margen, se convierte a la suya o a 300 DPI, lo que sea mayor, siempre que la imagen ocupe al menos la mitad de la página. Las demás se convierten en imagen a 300 DPI. Si una no cabe en 128 MiB a su resolución, se usa la mayor posible y la CLI avisa. No se detecta si a una imagen CCITT o JBIG2 le faltan datos, ni en algunos casos poco comunes de color, ni si una imagen está dañada por dentro sin perder apenas datos, ni si están dañadas las imágenes de máscaras, patrones y fuentes: revisa esas páginas. Las anotaciones no se importan, también con aviso.
+- Para reintentar una página de un PDF, repite la orden con otra copia del archivo. Las páginas ya importadas se comparan con las guardadas y ninguna puede haber cambiado. Un PDF con contraseña de apertura se rechaza.
+- No se puede cancelar a mitad de una página de PDF: Ctrl+C espera a que termine y un segundo Ctrl+C cierra el proceso. Un PDF malicioso puede tardar muchísimo en una sola página, o agotar la memoria y cerrar Musubi sin indicar qué página es, y volverá a ocurrir al repetir la orden. Lo ya importado se conserva.
 - La cantidad de páginas se fija al empezar a importar. Para prescindir de una o importar otra cantidad, crea otro proyecto.
 - `--from` y `--until` limitan las etapas que se pueden ejecutar, incluida `ingest`. No repiten lo que está vigente.
 - `--report <archivo>` guarda un informe JSON con estados y contadores, sin rutas ni contenido del capítulo.
-- `--report` y `--out` sustituyen un archivo existente, salvo que sea una entrada, la serie, un archivo interno del proyecto fuera de `exports`, una base de SQLite o un archivo que no se pueda leer.
+- `--report` y `--out` sustituyen un archivo existente, salvo que sea una entrada, la serie, un archivo interno del proyecto fuera de `exports`, una base de SQLite, un PDF o una imagen (PNG, JPG o WEBP) que no guardó Musubi, o un archivo que no se pueda leer. Un borrador anterior sí se sustituye.
 - Ctrl+C guarda lo confirmado y termina con el código 130. Un error de uso termina con 2 y un fallo de la ejecución, con 1.
 - El proyecto y la serie deben estar en un disco local. Una ruta de red (`\\servidor\...`) se rechaza sin consultar el servidor y una carpeta de OneDrive produce un aviso. Una unidad de red con letra también se rechaza, pero para reconocerla hay que resolverla y eso puede consultar el servidor. `--input`, `--out` y `--report` sí admiten rutas de red.
 

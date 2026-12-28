@@ -6,6 +6,7 @@
 #![allow(dead_code, unused_imports)]
 
 pub mod chain;
+pub mod pdf;
 pub mod scene;
 
 pub use std::collections::{BTreeMap, BTreeSet};
@@ -61,7 +62,7 @@ pub fn import_project(
     request: &ImportRequest,
     cancel: &CancellationToken,
 ) -> Result<musubi_pipeline::ImportedProject, PipelineError> {
-    Orchestrator::new(PipelineConfig::default()).import_project(request, cancel)
+    Orchestrator::new(PipelineConfig::default()).import_project(request, cancel, || {})
 }
 
 // ---------------------------------------------------------------------------

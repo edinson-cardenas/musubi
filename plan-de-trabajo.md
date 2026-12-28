@@ -518,7 +518,7 @@ Los estados de las tareas son **Pendiente**, **En curso**, **Bloqueada** y **Ver
 
 **Depende de** S0.2, S2.3, S4.6 y S6.4.
 
-1. Completar creación, apertura y reanudación de proyecto desde Desktop. Usar el instalador y verificador de modelos de S0.2 mediante el mismo servicio, con acción visible cuando falte un recurso.
+1. Completar creación, apertura y reanudación de proyecto desde Desktop. Usar el instalador y verificador de modelos de S0.2 mediante el mismo servicio, con acción visible cuando falte un recurso. Antes de importar PDF desde Desktop, ejecutar PDFium en un proceso aparte con límite de memoria: un PDF malicioso no debe cerrar el editor (§6.3).
 2. Mostrar miniaturas, estado de páginas, avance, cancelación y contador de pendientes. Recuperar trabajos confirmados al reabrir. Cargar imágenes según navegación y conservar el límite de páginas en memoria de la ruta compartida.
 3. Mostrar capas de original, limpio, diálogos, SFX, notas y viñetas u orden. Enlazar la selección de canvas y guion en ambos sentidos. Consumir la escena de Rust mediante los recursos y tipos generados en S2.3.
 
@@ -549,7 +549,7 @@ Los estados de las tareas son **Pendiente**, **En curso**, **Bloqueada** y **Ver
 
 **Depende de** S0.1, S0.4, S2.2, S6.6, S7.1, S7.2 y S7.3.
 
-1. Empaquetar Desktop y sus dependencias nativas de Windows con la ruta CPU. Incluir y verificar PDFium, las fuentes y los avisos que correspondan. Documentar qué modelos se instalan tras el arranque y cómo verificar sus huellas. Incluir aceleradores solo en las variantes validadas con la combinación registrada.
+1. Empaquetar Desktop y sus dependencias nativas de Windows con la ruta CPU. Incluir y verificar PDFium, las fuentes y los avisos que correspondan, incluidos los de los componentes de PDFium. Comprobar si la versión fijada de PDFium tiene fallos de seguridad corregidos después y actualizarla. Documentar qué modelos se instalan tras el arranque y cómo verificar sus huellas. Incluir aceleradores solo en las variantes validadas con la combinación registrada.
 2. Probar instalación, primer arranque, creación de proyecto, ingesta y salida de borrador en entornos limpios de Windows 10 y 11 x64. Registrar versión y resultados por entorno. Probar reapertura de un proyecto de la migración vigente. Documentar errores por dependencias faltantes y recuperación.
 3. Ampliar CI de los crates a `x86_64-pc-windows-msvc`, `aarch64-apple-darwin` y `x86_64-unknown-linux-gnu` con la ruta CPU. Verificar el grafo de crates y sus dependencias sin exigir distribución de Desktop para macOS ni Linux.
 4. Preparar instrucciones de instalación, preparación de modelos, primer proyecto y recuperación de un procesamiento interrumpido. Revisar dependencias de Rust y frontend, bibliotecas nativas y licencias de fuentes y modelos para los artefactos incluidos.

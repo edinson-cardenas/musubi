@@ -218,7 +218,7 @@ mod tests {
             from: None,
         };
         let project = Orchestrator::new(PipelineConfig::default())
-            .import_project(&request, &CancellationToken::new())
+            .import_project(&request, &CancellationToken::new(), || {})
             .unwrap()
             .project;
         let [stored] = &project.unit_states().unwrap()[..] else {

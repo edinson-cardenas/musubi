@@ -24,7 +24,7 @@ const EXIF_PREFIX: &[u8] = b"Exif\0\0";
 const ICC_PREFIX: &[u8] = b"ICC_PROFILE\0";
 
 pub(crate) fn decode(bytes: Vec<u8>, limits: &Limits) -> Result<Decoded, PageFailure> {
-    let file = Inspected::parse(&bytes, limits)?;
+    let file = Inspected::parse(&bytes, limits, Container::File)?;
 
     // `JpegDecoder` copia el archivo: se le entrega el búfer para que solo
     // queden dos copias mientras lo lee.
@@ -54,6 +54,32 @@ pub(crate) fn decode(bytes: Vec<u8>, limits: &Limits) -> Result<Decoded, PageFai
     })
 }
 
+/// Comprueba el JPEG de un PDF, que decodifica PDFium, y devuelve su tamaño
+/// real: PDFium no usa el que declara el PDF.
+///
+/// PDFium rellena lo que falta de un archivo cortado. Uno aritmético, de 12
+/// bits o sin pérdida lo deja en negro sin dar error, así que aquí tampoco se
+/// admiten. CMYK sí.
+pub(crate) fn check_embedded(mut file: Vec<u8>, limits: &Limits) -> Result<PixelSize, PageFailure> {
+    // Como PDFium: ignora lo que haya antes de `SOI` y escribe `EOI` en los dos
+    // últimos bytes. Si faltaba, se pierde lo que hubiera en ellos.
+    let start = file
+        .windows(2)
+        .position(|pair| pair == [0xFF, SOI])
+        .ok_or_else(damaged)?;
+    if let Some(end) = file.last_chunk_mut() {
+        *end = [0xFF, EOI];
+    }
+    Inspected::parse(&file[start..], limits, Container::Pdf).map(|file| file.size)
+}
+
+/// De dónde sale el archivo, que determina quién lo decodifica.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Container {
+    File,
+    Pdf,
+}
+
 /// Lo que se necesita de un archivo ya comprobado.
 struct Inspected {
     size: PixelSize,
@@ -66,7 +92,7 @@ struct Inspected {
 impl Inspected {
     /// Recorre el archivo hasta `EOI` y comprueba que la imagen está completa.
     /// Lo que haya detrás se ignora: hay cámaras que añaden otras imágenes.
-    fn parse(bytes: &[u8], limits: &Limits) -> Result<Self, PageFailure> {
+    fn parse(bytes: &[u8], limits: &Limits, container: Container) -> Result<Self, PageFailure> {
         let mut at = 2;
         let mut scans: Option<Scans> = None;
         let mut size = None;
@@ -92,16 +118,21 @@ impl Inspected {
                     if body.get(1..3) == Some(&[0, 0]) && has_line_count(bytes, at) {
                         return Err(PageFailure::Unsupported(UnsupportedVariant::Format));
                     }
-                    let frame = parse_frame(marker, body)?;
+                    let frame = parse_frame(marker, body, container)?;
                     let frame_size = PixelSize::new(frame.width.into(), frame.height.into())
                         .map_err(|_| damaged())?;
                     limits.check_image(frame_size, frame.components.len())?;
                     size = Some((frame_size, frame.components.len()));
-                    scans = Some(Scans::new(frame));
+                    // `zune-jpeg` usa 32 bits si la imagen es secuencial.
+                    let coefficient_bytes = match container {
+                        Container::File if !frame.is_progressive => 4,
+                        _ => 2,
+                    };
+                    scans = Some(Scans::new(frame, coefficient_bytes));
                 }
                 // Secuencia jerárquica: su cabecera es la de un fotograma.
                 DHP => {
-                    parse_frame(marker, body)?;
+                    parse_frame(marker, body, container)?;
                     return Err(damaged());
                 }
                 DHT => tables.define_huffman(body)?,
@@ -111,11 +142,15 @@ impl Inspected {
                     at = scans.read(body, bytes, at, &tables, limits.coefficients)?;
                 }
                 APP0 => jfif_dpi = jfif_dpi.or_else(|| parse_jfif(body)),
-                APP1 if exif.is_none() && body.starts_with(EXIF_PREFIX) => {
+                // En un PDF no se usan ni el EXIF ni el perfil del archivo.
+                APP1 if container == Container::File
+                    && exif.is_none()
+                    && body.starts_with(EXIF_PREFIX) =>
+                {
                     limits.check_exif(body)?;
                     exif = Some(exif::parse(body));
                 }
-                APP2 => {
+                APP2 if container == Container::File => {
                     if let Some(chunk) = body.strip_prefix(ICC_PREFIX) {
                         icc.push(chunk);
                     }
@@ -142,6 +177,7 @@ impl Inspected {
 }
 
 const DHT: u8 = 0xC4;
+const SOI: u8 = 0xD8;
 const EOI: u8 = 0xD9;
 const SOS: u8 = 0xDA;
 const DRI: u8 = 0xDD;
@@ -177,7 +213,7 @@ fn has_line_count(bytes: &[u8], mut at: usize) -> bool {
     false
 }
 
-fn parse_frame(marker: u8, body: &[u8]) -> Result<Frame, PageFailure> {
+fn parse_frame(marker: u8, body: &[u8], container: Container) -> Result<Frame, PageFailure> {
     let &[precision, h0, h1, w0, w1, count, ref components @ ..] = body else {
         return Err(damaged());
     };
@@ -186,7 +222,7 @@ fn parse_frame(marker: u8, body: &[u8]) -> Result<Frame, PageFailure> {
         return Err(damaged());
     }
     // Antes que el tipo de compresión, para dar el motivo más útil.
-    if count == 4 {
+    if count == 4 && container == Container::File {
         return Err(PageFailure::Unsupported(UnsupportedVariant::Cmyk));
     }
     let components: Vec<_> = components
@@ -212,7 +248,7 @@ fn parse_frame(marker: u8, body: &[u8]) -> Result<Frame, PageFailure> {
         _ => matches!(precision, 8 | 12),
     };
     let (width, height) = (u16::from_be_bytes([w0, w1]), u16::from_be_bytes([h0, h1]));
-    if !matches!(count, 1 | 3)
+    if !matches!(count, 1 | 3 | 4)
         || !has_valid_sampling
         || has_repeated_ids
         || !has_valid_precision

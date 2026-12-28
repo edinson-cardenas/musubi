@@ -1,7 +1,7 @@
-//! Creación de un proyecto desde una carpeta de imágenes y reapertura (§4.5,
-//! §6.3, §6.8).
+//! Creación de un proyecto desde una carpeta de imágenes o un PDF y reapertura
+//! (§4.5, §6.3, §6.8).
 //!
-//! La entrada se enumera antes de crear nada. Después se crean la serie, si
+//! La entrada se abre antes de crear nada. Después se crean la serie, si
 //! hace falta, y el proyecto, y se reserva una plaza por página, con su número
 //! y su ID. Cada página se importa y se confirma por separado: una que falla no
 //! impide las demás y conserva su plaza. Un corte, una cancelación o un error
@@ -17,6 +17,7 @@
 //! Los directorios `.musubi-create-*` y `.musubi-series-*` que pueda dejar un
 //! corte junto al destino no contienen datos confirmados y se pueden borrar.
 
+mod confirmed;
 mod pages;
 
 use std::ffi::OsString;
@@ -26,7 +27,7 @@ use std::io::ErrorKind;
 use std::path::{self, Path, PathBuf};
 
 use musubi_domain::stages::ingest::{
-    IngestOptions, IngestRequest, IngestSource, PageFailure, SourceLocator, SourcePage,
+    IngestOptions, IngestRequest, IngestSource, PageFailure, PageNotices, SourceLocator, SourcePage,
 };
 use musubi_domain::{
     Chapter, ChapterId, ChapterStyle, IdGenerator, PageId, Series, SeriesId, SourceLanguage,
@@ -38,7 +39,7 @@ use musubi_store::{
 };
 
 use crate::cancel::CancellationToken;
-use crate::error::{IngestFailure, OpenFailure, OptionsError, PipelineError, ProjectMismatch};
+use crate::error::{OpenFailure, OptionsError, PipelineError, ProjectMismatch};
 use crate::orchestrator::Orchestrator;
 
 const PROJECT_EXTENSION: &str = ".musubi";
@@ -48,7 +49,7 @@ const SERIES_EXTENSION: &str = ".series.sqlite";
 #[derive(Clone)]
 pub struct ImportRequest {
     pub project: PathBuf,
-    /// Carpeta con las páginas PNG, JPG o WEBP.
+    /// Carpeta con las páginas PNG, JPG o WEBP, o archivo PDF.
     pub input: PathBuf,
     /// Archivo de la serie. Si no existe, se crea. `None` usa
     /// [`default_series_path`].
@@ -92,18 +93,37 @@ pub struct InputPage {
     /// Nombre del archivo, sin su carpeta. Solo se debe mostrar al usuario: no
     /// se guarda en el proyecto ni en los registros.
     pub file: OsString,
+    /// El archivo es un PDF y `number`, la página dentro de él.
+    pub in_pdf: bool,
 }
 
 impl InputPage {
     fn new(slot: &ImportSlot, source: &SourcePage, input: &Path) -> Self {
-        let path = match &source.locator {
-            SourceLocator::File(path) => path,
+        let (path, in_pdf) = match &source.locator {
+            SourceLocator::File(path) => (path.as_path(), false),
             // El archivo que el usuario reconoce es el PDF que la contiene.
-            SourceLocator::PdfPage(_) => input,
+            SourceLocator::PdfPage(_) => (input, true),
         };
         Self {
             number: slot.number.get(),
             file: path.file_name().unwrap_or_default().to_owned(),
+            in_pdf,
+        }
+    }
+
+    /// Texto de un fallo de esta página. Los del dominio hablan de un archivo
+    /// de imagen, que en un PDF no existe.
+    pub fn reason(&self, failure: PageFailure) -> String {
+        match failure {
+            _ if !self.in_pdf => failure.to_string(),
+            PageFailure::Unreadable(_) => "no se pudo leer del PDF".to_owned(),
+            PageFailure::TooLarge => {
+                "la página o una de sus imágenes es demasiado grande".to_owned()
+            }
+            PageFailure::Unsupported(_) => {
+                "una de sus imágenes usa un formato no admitido".to_owned()
+            }
+            PageFailure::Damaged(_) => "está dañada o no se puede interpretar".to_owned(),
         }
     }
 }
@@ -113,6 +133,7 @@ impl fmt::Debug for InputPage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("InputPage")
             .field("number", &self.number)
+            .field("in_pdf", &self.in_pdf)
             .finish_non_exhaustive()
     }
 }
@@ -124,21 +145,24 @@ pub struct FailedPage {
     pub failure: PageFailure,
 }
 
+/// Página importada de la que hay algo que avisar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoticedPage {
+    pub page: InputPage,
+    pub notices: PageNotices,
+}
+
 /// Proyecto que devuelve [`Orchestrator::import_project`].
 #[derive(Debug)]
 pub struct ImportedProject {
     pub project: Project,
     pub outcome: ImportOutcome,
-    /// La petición no indicaba serie y la del proyecto es la que ya había en
-    /// [`default_series_path`]. Quien importa debe avisarlo (§6.8). No se
-    /// repite al reintentar solo páginas que fallaron.
-    pub reused_default_series: bool,
     /// Páginas que siguen sin importar, en su orden. Si hay alguna, el
     /// proyecto no se puede procesar ni exportar.
     pub failed: Vec<FailedPage>,
-    /// Páginas del proyecto cuyo perfil de color no se pudo usar y se trató
-    /// como sRGB, en su orden. Quien importa debe avisarlo (§6.3).
-    pub damaged_profiles: Vec<InputPage>,
+    /// Páginas del proyecto que se importaron con algún cambio respecto del
+    /// original, en su orden. Quien importa debe avisarlo (§6.3).
+    pub noticed: Vec<NoticedPage>,
 }
 
 impl Orchestrator {
@@ -149,14 +173,23 @@ impl Orchestrator {
     /// es un error: están en [`ImportedProject::failed`], y repetir la petición
     /// solo las reintenta a ellas.
     ///
-    /// Una página confirmada no se modifica nunca. Si el número de páginas, el
-    /// archivo de alguna confirmada, los idiomas o la serie no coinciden,
-    /// devuelve [`PipelineError::Mismatch`] sin cambiar nada. La serie solo se
-    /// compara si la petición la indica. Reanudar no adopta una versión nueva
-    /// de la serie.
+    /// Una página confirmada no se modifica nunca. Si el número de páginas,
+    /// alguna confirmada, los idiomas o la serie no coinciden, devuelve
+    /// [`PipelineError::Mismatch`] sin cambiar nada. La serie solo se compara
+    /// si la petición la indica. Reanudar no adopta una versión nueva de la
+    /// serie.
+    ///
+    /// Una página suelta coincide si su archivo es el mismo. Una de un PDF
+    /// coincide también en otra copia, si al leerla sale lo que se guardó; si
+    /// no se puede leer, el error es [`crate::IngestFailure::Page`].
     ///
     /// Si la carpeta tiene imágenes que no se pueden importar devuelve
-    /// [`IngestFailure::UnsupportedImages`], también al comparar.
+    /// [`crate::IngestFailure::UnsupportedImages`], también al comparar.
+    ///
+    /// Llama a `on_reused_series` si crea el proyecto sin que la petición
+    /// indique su serie y ya había una en [`default_series_path`]. Quien importa
+    /// debe avisarlo (§6.8). Lo hace antes de importar las páginas: si después
+    /// se cancela, al reanudar ya no se sabría.
     ///
     /// Cancelar conserva las páginas confirmadas. Si se cancela antes de crear
     /// el proyecto, no se crea nada.
@@ -167,6 +200,7 @@ impl Orchestrator {
         &self,
         request: &ImportRequest,
         cancel: &CancellationToken,
+        on_reused_series: impl FnOnce(),
     ) -> Result<ImportedProject, PipelineError> {
         let _span = tracing::debug_span!("pipeline.import").entered();
         let directory = path::absolute(&request.project)?;
@@ -177,11 +211,6 @@ impl Orchestrator {
         if series_path.starts_with(&directory) {
             return Err(OptionsError::SeriesInsideProject.into());
         }
-        let ingest = IngestRequest {
-            source: IngestSource::ImageFolder(request.input.clone()),
-            options: IngestOptions::default(),
-        };
-
         let existing = existing_project(&directory)?;
         let complete = match &existing {
             Some(project) => {
@@ -193,8 +222,16 @@ impl Orchestrator {
         if !complete && let Some(from) = request.from.filter(|from| *from > StageKind::Detect) {
             return Err(OptionsError::DetectionRequired { from }.into());
         }
+        let ingest = IngestRequest {
+            source: source_of(&request.input),
+            // El proyecto no guarda los DPI. Si se pudieran elegir, al comparar
+            // con otra copia del PDF habría que usar los de la importación.
+            options: IngestOptions::default(),
+        };
         let ingestor = self.registry().ingestor();
-        let sources = ingestor.enumerate(&ingest).map_err(IngestFailure::from)?;
+        let origin = ingestor.open(&ingest, &|| cancel.is_cancelled())?;
+        let origin = origin.as_ref();
+        let sources = origin.pages();
         check_cancelled(cancel)?;
 
         // `new_series` solo se sabe si esta petición creó el proyecto.
@@ -202,13 +239,14 @@ impl Orchestrator {
             Some(project) => (project, None),
             None => create(&directory, &series_path, request)?,
         };
+        if request.series.is_none() && new_series == Some(false) {
+            on_reused_series();
+        }
         let _span = tracing::debug_span!("pipeline.import.pages", chapter = %project.chapter()?.id)
             .entered();
         let slots = slots_for(&mut project, sources.len())?;
-        // Una importación que terminó, con fallos o sin ellos, ya dio su aviso.
-        let cut_short = slots.iter().any(|slot| slot.state == ImportState::Pending);
         let entries: Vec<pages::Entry> = slots.into_iter().zip(sources.iter().cloned()).collect();
-        pages::check_confirmed(&entries, &request.input, cancel)?;
+        confirmed::check(&project, origin, &entries, &request.input, cancel)?;
         let missing: Vec<pages::Entry> = entries
             .into_iter()
             .filter(|(slot, _)| !slot.state.is_confirmed())
@@ -221,41 +259,48 @@ impl Orchestrator {
         if !missing.is_empty() {
             remove_leftovers(&mut project)?;
             let limits = self.config().limits();
-            pages::import_pages(&mut project, ingestor, &ingest, missing, limits, cancel)?;
+            pages::import_pages(&mut project, origin, missing, limits, cancel)?;
             check_cancelled(cancel)?;
         }
 
         // Lo que quedó guardado es lo que se informa.
         let mut failed = Vec::new();
-        let mut damaged_profiles = Vec::new();
-        for (slot, source) in project.import_slots()?.iter().zip(&sources) {
+        let mut noticed = Vec::new();
+        for (slot, source) in project.import_slots()?.iter().zip(sources) {
             let page = || InputPage::new(slot, source, &request.input);
             match slot.state {
                 ImportState::Failed(failure) => failed.push(FailedPage {
                     page: page(),
                     failure,
                 }),
-                ImportState::Confirmed {
-                    damaged_profile: true,
-                    ..
-                } => damaged_profiles.push(page()),
-                ImportState::Confirmed { .. } => {}
+                ImportState::Confirmed { notices, .. } => {
+                    if notices != PageNotices::default() {
+                        noticed.push(NoticedPage {
+                            page: page(),
+                            notices,
+                        });
+                    }
+                }
                 // Un hilo terminó sin devolver su página.
                 ImportState::Pending => return Err(PipelineError::BackgroundTask),
             }
         }
-        let reused_default_series = request.series.is_none()
-            && match new_series {
-                Some(new) => !new,
-                None => cut_short && is_series_of(&series_path, &project)?,
-            };
         Ok(ImportedProject {
             project,
             outcome,
-            reused_default_series,
             failed,
-            damaged_profiles,
+            noticed,
         })
+    }
+}
+
+/// Un archivo se lee como PDF y cualquier otra cosa como carpeta, también lo
+/// que no existe: el error es el mismo.
+fn source_of(input: &Path) -> IngestSource {
+    if input.is_file() {
+        IngestSource::Pdf(input.to_owned())
+    } else {
+        IngestSource::ImageFolder(input.to_owned())
     }
 }
 
@@ -490,13 +535,6 @@ fn series_name(path: &Path) -> String {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let short = without_suffix(&name, SERIES_EXTENSION);
     without_suffix(&short, ".sqlite")
-}
-
-/// La serie de ese archivo es la del proyecto. El proyecto ya lleva los datos
-/// de su serie: que el archivo no se pueda abrir no es un error.
-fn is_series_of(path: &Path, project: &Project) -> Result<bool, PipelineError> {
-    let expected = project.chapter()?.series_id;
-    Ok(open_series(path).is_ok_and(|series| series.series().id == expected))
 }
 
 // -- Comparación -----------------------------------------------------------

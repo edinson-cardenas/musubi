@@ -110,7 +110,7 @@ fn import(
     cancel: &CancellationToken,
 ) -> Result<musubi_pipeline::ImportedProject, PipelineError> {
     let limits = ConcurrencyLimits::new(1, 1).unwrap();
-    Orchestrator::new(PipelineConfig::new(limits)).import_project(request, cancel)
+    Orchestrator::new(PipelineConfig::new(limits)).import_project(request, cancel, || {})
 }
 
 fn confirmed(request: &ImportRequest) -> Vec<bool> {

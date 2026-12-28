@@ -290,7 +290,7 @@ fn impossible_options_exit_with_2_and_write_nothing() {
         ),
         // Una carpeta que no es del proyecto ni de la entrada.
         (report(path("otra")), "la ruta del informe no es válida"),
-        (report(workspace.input()), "la carpeta de --input"),
+        (report(workspace.input()), "sustituiría la entrada"),
         (
             report(project.join("project.sqlite")),
             "--report sustituiría un archivo interno",
@@ -832,8 +832,80 @@ fn an_existing_database_is_never_replaced() {
     }
 }
 
+/// Al comparar las rutas no siempre se sabe que dos llevan al mismo archivo,
+/// como `C:\\` y `\\\\localhost\\C$`: el original se reconoce por su contenido.
 #[test]
-fn a_reused_default_series_is_announced_only_when_the_pages_are_imported() {
+fn an_original_is_never_replaced() {
+    let workspace = Workspace::new();
+    assert_eq!(workspace.musubi(&workspace.create()).code, 0);
+    let report = |name| with_path(workspace.resume(), "--report", workspace.path(name));
+    let out = |name| {
+        let arguments = with(workspace.resume(), &["--draft"]);
+        with_path(arguments, "--out", workspace.path(name))
+    };
+    let page = workspace.input().join(format!("{FILE}-1.png"));
+    let late = [vec![b'\n'; 1019], b"%PDF-1.7".to_vec()].concat();
+    for original in [
+        b"%PDF-1.7\n".to_vec(),
+        late,
+        // Que otro PDF hable de los borradores no lo convierte en uno.
+        b"%PDF-1.7\n(BORRADOR) (Musubi)".to_vec(),
+        fs::read(page).unwrap(),
+        b"\xFF\xD8\xFF\xE0".to_vec(),
+        b"RIFF\x10\0\0\0WEBPVP8 ".to_vec(),
+    ] {
+        let path = workspace.path("cap-BORRADOR.pdf");
+        fs::write(&path, &original).unwrap();
+        let before = workspace.tree();
+        for (option, arguments) in [
+            ("report", report("cap-BORRADOR.pdf")),
+            ("out", out("cap.pdf")),
+        ] {
+            let output = workspace.musubi(&arguments);
+            assert_eq!(output.code, 2, "{output:?}");
+            let message = format!("--{option} sustituiría un PDF o una imagen");
+            assert!(output.err.contains(&message), "{output:?}");
+            assert_eq!(fs::read(&path).unwrap(), original);
+            assert_eq!(workspace.tree(), before);
+        }
+    }
+
+    // Un borrador anterior sí se sustituye, y un informe también.
+    fs::remove_file(workspace.path("cap-BORRADOR.pdf")).unwrap();
+    for _ in 0..2 {
+        let arguments = with_path(out("cap.pdf"), "--report", workspace.path("informe.json"));
+        let output = workspace.musubi(&arguments);
+        assert_eq!(output.code, 0, "{output:?}");
+        assert!(output.out.contains("Borrador exportado"), "{output:?}");
+    }
+}
+
+/// La tabla de objetos separa el título del borrador del final del archivo, y
+/// crece con las páginas.
+#[test]
+fn a_draft_with_many_pages_is_replaced() {
+    let mut workspace = Workspace::new();
+    workspace.stages.clear();
+    for page in PAGES + 1..=150 {
+        write_png(&workspace.input().join(format!("{page}.png")), 9, 9);
+    }
+    let arguments = with(workspace.create(), &["--draft"]);
+    let arguments = with_path(arguments, "--out", workspace.path("cap.pdf"));
+    for summary in ["Proyecto creado con 150", "Proyecto reanudado con 150"] {
+        let output = workspace.musubi(&arguments);
+        assert_eq!(output.code, 0, "{output:?}");
+        assert!(output.out.starts_with(summary), "{output:?}");
+        assert!(output.out.contains("Borrador exportado"), "{output:?}");
+    }
+    let draft = fs::read(workspace.path("cap-BORRADOR.pdf")).unwrap();
+    let title = b"(Musubi - BORRADOR)";
+    let end = &draft[draft.len() - 2048..];
+    let is_near_the_end = end.windows(title.len()).any(|window| window == title);
+    assert!(!is_near_the_end, "hacen falta más páginas");
+}
+
+#[test]
+fn a_reused_default_series_is_announced_only_when_the_project_is_created() {
     let notice = "se reutiliza la serie que ya existía";
     let workspace = Workspace::new();
     let arguments = with(workspace.create(), &["--until", "detect"]);
@@ -846,7 +918,7 @@ fn a_reused_default_series_is_announced_only_when_the_pages_are_imported() {
     run("Proyecto creado", false);
     run("Proyecto reanudado", false);
     drop_pages(&workspace.project());
-    run("Importación completada", true);
+    run("Importación completada", false);
     run("Proyecto reanudado", false);
     // Otro proyecto con el mismo nombre.
     remove_project(&workspace.project());

@@ -9,11 +9,12 @@ use std::thread;
 
 use image::{DynamicImage, GrayImage, ImageFormat, Luma, Rgb, RgbImage};
 use musubi_domain::stages::ingest::{
-    IngestError, IngestRequest, IngestedPage, Ingestor, PageFailure, SourcePage, UnsupportedVariant,
+    IngestError, IngestRequest, IngestedPage, Ingestor, OpenedSource, PageFailure, PageNotices,
+    SourcePage, UnsupportedVariant,
 };
 use musubi_pipeline::{
-    FolderIngestor, ImportSlot, ImportState, ImportedProject, InputPage, ProjectMismatch,
-    ProjectSummary, export_draft, open_project, resume_project,
+    ImportSlot, ImportState, ImportedProject, InputPage, LocalIngestor, NoticedPage,
+    ProjectMismatch, ProjectSummary, export_draft, open_project, resume_project,
 };
 use musubi_store::{CheckDepth, PROJECT_DATABASE, SystemIdGenerator, sha256};
 use support::*;
@@ -73,22 +74,44 @@ impl Observed {
     }
 }
 
-impl Ingestor for Observed {
-    fn enumerate(&self, request: &IngestRequest) -> Result<Vec<SourcePage>, IngestError> {
-        let pages = FolderIngestor.enumerate(request);
-        (self.enumerated)();
-        pages
-    }
+/// Carpeta abierta por [`Observed`].
+struct ObservedSource {
+    observed: Arc<Observed>,
+    folder: Box<dyn OpenedSource>,
+}
 
-    fn load(
+/// [`Observed`] compartido con la prueba.
+struct Shared(Arc<Observed>);
+
+impl Ingestor for Shared {
+    fn open(
         &self,
         request: &IngestRequest,
-        page: &SourcePage,
-    ) -> Result<IngestedPage, IngestError> {
-        self.loaded.lock().unwrap().push(page.index);
-        (self.before)(page.index);
-        let result = FolderIngestor.load(request, page);
-        (self.after)(page.index);
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Box<dyn OpenedSource>, IngestError> {
+        let folder = LocalIngestor::default().open(request, cancelled);
+        (self.0.enumerated)();
+        Ok(Box::new(ObservedSource {
+            observed: Arc::clone(&self.0),
+            folder: folder?,
+        }))
+    }
+}
+
+impl OpenedSource for ObservedSource {
+    fn pages(&self) -> &[SourcePage] {
+        self.folder.pages()
+    }
+
+    fn document_fingerprint(&self) -> Option<Fingerprint> {
+        self.folder.document_fingerprint()
+    }
+
+    fn load(&self, page: &SourcePage) -> Result<IngestedPage, IngestError> {
+        self.observed.loaded.lock().unwrap().push(page.index);
+        (self.observed.before)(page.index);
+        let result = self.folder.load(page);
+        (self.observed.after)(page.index);
         result
     }
 }
@@ -148,7 +171,7 @@ impl Desk {
         pages_in_flight: usize,
         cancel: &CancellationToken,
     ) -> Result<ImportedProject, PipelineError> {
-        importer(ingestor, pages_in_flight).import_project(&self.request, cancel)
+        importer(ingestor, pages_in_flight).import_project(&self.request, cancel, || {})
     }
 
     fn open(&self) -> Project {
@@ -185,7 +208,7 @@ impl Desk {
 fn importer(ingestor: &Arc<Observed>, pages_in_flight: usize) -> Orchestrator {
     let limits = ConcurrencyLimits::new(pages_in_flight, 8).unwrap();
     let mut orchestrator = Orchestrator::new(PipelineConfig::new(limits));
-    orchestrator.register_ingestor(ingestor.clone());
+    orchestrator.register_ingestor(Arc::new(Shared(ingestor.clone())));
     orchestrator
 }
 
@@ -260,6 +283,7 @@ fn input_page(number: u32) -> InputPage {
     InputPage {
         number,
         file: format!("{number}.png").into(),
+        in_pdf: false,
     }
 }
 
@@ -340,7 +364,7 @@ fn mixed_formats_with_gaps_are_imported_in_natural_order() {
     let desk = Desk::new(&shuffled);
     let imported = desk.import().unwrap();
     assert_eq!(imported.outcome, ImportOutcome::Created);
-    assert!(imported.failed.is_empty() && imported.damaged_profiles.is_empty());
+    assert!(imported.failed.is_empty() && imported.noticed.is_empty());
 
     let project = imported.project;
     let content = project.load().unwrap().0;
@@ -379,7 +403,7 @@ fn mixed_formats_with_gaps_are_imported_in_natural_order() {
             slots[index].state,
             ImportState::Confirmed {
                 original: sha256(original),
-                damaged_profile: false
+                notices: PageNotices::default()
             }
         );
         let unit = units
@@ -478,7 +502,7 @@ fn a_damaged_page_does_not_stop_the_others_and_is_the_only_one_retried() {
         slot.state,
         ImportState::Confirmed {
             original: sha256(&fixed),
-            damaged_profile: false
+            notices: PageNotices::default()
         }
     );
     let revisions = completed.project.revisions().unwrap();
@@ -788,9 +812,16 @@ fn a_damaged_profile_is_announced_and_remembered() {
     let desk = Desk::numbered(&[4]);
     desk.write(2, &with_damaged_profile(&page(2)));
     let announced = |imported: &ImportedProject| -> Vec<(u32, String)> {
-        let pages = imported.damaged_profiles.iter();
+        let only = PageNotices {
+            damaged_profile: true,
+            ..PageNotices::default()
+        };
+        let pages = imported.noticed.iter();
         pages
-            .map(|page| (page.number, page.file.to_string_lossy().into_owned()))
+            .map(|NoticedPage { page, notices }| {
+                assert_eq!(*notices, only);
+                (page.number, page.file.to_string_lossy().into_owned())
+            })
             .collect()
     };
     let imported = desk.import().unwrap();
@@ -810,7 +841,7 @@ fn a_damaged_profile_is_announced_and_remembered() {
     let damaged: Vec<_> = summary
         .pages
         .iter()
-        .map(|page| page.damaged_profile)
+        .map(|page| page.notices.damaged_profile)
         .collect();
     assert_eq!(damaged, [false, true, false, false]);
 }
@@ -1049,7 +1080,7 @@ fn a_simultaneous_import_for_another_language_is_rejected() {
                     enumerated: Box::new(move || assert!(together.arrive(WAIT))),
                     ..Observed::new()
                 });
-                importer(&observed, 2).import_project(&request, &CancellationToken::new())
+                importer(&observed, 2).import_project(&request, &CancellationToken::new(), || {})
             })
         });
         imports.map(|import| import.join().unwrap())
@@ -1116,7 +1147,7 @@ fn a_page_confirmed_by_another_import_is_never_replaced() {
         assert_eq!(confirmed(slots), [1, 2, 3, 4]);
         let state = ImportState::Confirmed {
             original: sha256(&other),
-            damaged_profile: false,
+            notices: PageNotices::default(),
         };
         assert_eq!(slots[0].state, state);
     };
@@ -1134,30 +1165,7 @@ fn a_page_confirmed_by_another_import_is_never_replaced() {
 }
 
 // ---------------------------------------------------------------------------
-// Avisos y proyectos anteriores
-
-#[test]
-fn the_reused_series_is_not_announced_again_when_only_failed_pages_are_retried() {
-    let desk = Desk::numbered(&[2]);
-    assert!(!desk.import().unwrap().reused_default_series);
-    assert!(
-        !desk.import().unwrap().reused_default_series,
-        "página dañada"
-    );
-
-    // Una importación que se canceló no llegó a avisar.
-    let first = Desk::numbered(&[]);
-    drop(first.import().unwrap());
-    let desk = Desk::numbered(&[]);
-    let name = "cap01.series.sqlite";
-    let series = first.directory.path().join(name);
-    fs::copy(series, desk.directory.path().join(name)).unwrap();
-    let cancel = CancellationToken::new();
-    let token = cancel.clone();
-    let observed = Arc::new(Observed::before(move |_| token.cancel()));
-    rejected(desk.import_with(&observed, 1, &cancel));
-    assert!(desk.import().unwrap().reused_default_series);
-}
+// Proyectos anteriores
 
 /// Deja la base como la versión 3, la última sin plazas. Al abrirla, el
 /// almacén comprueba que sus tablas son exactamente las de esa versión.
