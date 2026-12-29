@@ -13,12 +13,14 @@ it("cada operación llama a su comando de Rust", async () => {
   await backend.readPage("p");
   await backend.explainImage("p");
   await backend.pageImagePath("p");
+  await backend.copyText("先輩");
   await backend.undoEdit(step, "p");
   await backend.redoEdit(step, "p");
   expect(calls).toEqual([
     ["read_page", { page: "p" }],
     ["explain_image", { page: "p" }],
     ["page_image_path", { page: "p" }],
+    ["copy_text", { text: "先輩" }],
     ["undo_edit", { step, page: "p" }],
     ["redo_edit", { step, page: "p" }],
   ]);

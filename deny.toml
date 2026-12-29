@@ -80,6 +80,18 @@ name = "selectors"
 version = "=0.41.0"
 allow = ["MPL-2.0"]
 
+# Portapapeles de Windows, usado por arboard. Admitida solo para estos dos
+# paquetes por decisión del usuario del 2026-12-29.
+[[licenses.exceptions]]
+name = "clipboard-win"
+version = "=5.5.0"
+allow = ["BSL-1.0"]
+
+[[licenses.exceptions]]
+name = "error-code"
+version = "=3.4.0"
+allow = ["BSL-1.0"]
+
 # Datos y tipos Unicode de ICU4X, usados por el análisis de URL de Tauri.
 [[licenses.exceptions]]
 name = "icu_collections"

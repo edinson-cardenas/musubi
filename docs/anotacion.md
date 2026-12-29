@@ -91,7 +91,7 @@ Se pintan en Krita, Photoshop o un programa similar, sobre la imagen exacta que 
 4. Guarda la máscara con el número de la página y declárala en el manifiesto.
 5. Borra la copia de la imagen cuando termines sus dos máscaras.
 
-La ruta copiada incluye el nombre de tu proyecto. Si Windows guarda o sincroniza el historial del portapapeles, quedará también ahí.
+La ruta copiada incluye el nombre de tu proyecto. Musubi pide a Windows que no la guarde en el historial del portapapeles ni la sincronice, pero otros programas pueden leerla mientras siga copiada.
 
 Las dos máscaras son PNG en escala de grises de 8 bits, sin transparencia ni paleta, del tamaño exacto de la página.
 
