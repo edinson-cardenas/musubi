@@ -8,6 +8,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+arboard.workspace = true
 musubi-pipeline.workspace = true
 serde.workspace = true
 serde_json.workspace = true

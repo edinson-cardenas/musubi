@@ -1,7 +1,7 @@
 //! Comandos que puede llamar la interfaz.
 //!
-//! Todos comparten un cerrojo, así que se ejecutan de uno en uno, y trabajan
-//! fuera de los hilos de la interfaz (§3.2).
+//! Los que usan el proyecto comparten un cerrojo, así que se ejecutan de uno en
+//! uno. Todos trabajan fuera de los hilos de la interfaz (§3.2).
 
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -9,6 +9,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use tauri::{AppHandle, Manager, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
+use crate::clipboard::Clipboard;
 use crate::closing::Closing;
 use crate::dto::{EditRequest, EditResult, HistoryStep, PageView, ProjectView};
 use crate::error::{CommandError, ErrorCode};
@@ -32,14 +33,22 @@ impl Shared {
     }
 }
 
-/// Ejecuta `work` con el proyecto en un hilo que puede bloquearse. Del error
-/// solo deja una traza con la operación y su código.
+/// Ejecuta `work` con el proyecto en un hilo que puede bloquearse.
 async fn with_workspace<T: Send + 'static>(
     app: AppHandle,
     operation: &'static str,
     work: impl FnOnce(&mut Workspace) -> Result<T> + Send + 'static,
 ) -> Result<T> {
-    tauri::async_runtime::spawn_blocking(move || work(&mut app.state::<Shared>().lock()))
+    blocking(operation, move || work(&mut app.state::<Shared>().lock())).await
+}
+
+/// Ejecuta `work` en un hilo que puede bloquearse. Del error solo deja una
+/// traza con la operación y su código.
+async fn blocking<T: Send + 'static>(
+    operation: &'static str,
+    work: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    tauri::async_runtime::spawn_blocking(work)
         .await
         .unwrap_or_else(|_| Err(CommandError::internal()))
         .inspect_err(|error| tracing::warn!(operation, code = ?error.code, "falló una operación"))
@@ -116,6 +125,12 @@ pub async fn page_image_path(app: AppHandle, page: String) -> Result<String> {
         workspace.page_image_path(&page)
     })
     .await
+}
+
+/// Copia un texto en el portapapeles. No ocupa el proyecto mientras espera.
+#[tauri::command]
+pub async fn copy_text(app: AppHandle, text: String) -> Result<()> {
+    blocking("copy", move || app.state::<Clipboard>().copy(&text)).await
 }
 
 #[tauri::command]

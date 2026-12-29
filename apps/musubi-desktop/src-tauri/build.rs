@@ -7,6 +7,7 @@ const COMMANDS: &[&str] = &[
     "read_page",
     "explain_image",
     "page_image_path",
+    "copy_text",
     "edit_page",
     "undo_edit",
     "redo_edit",

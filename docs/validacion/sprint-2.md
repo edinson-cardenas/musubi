@@ -329,4 +329,26 @@ Después solo cambiaron dos mensajes de error y su código de salida, una prueba
 - La exportación detecta un repositorio de Git o un proyecto por los archivos de sus carpetas superiores. No detecta otros sistemas de versiones ni carpetas sincronizadas: el protocolo pide evitarlas.
 - S3.6: la memoria al leer máscaras está acotada, pero no su total por capítulo. Un corpus ajeno con miles de máscaras puede tardar decenas de minutos.
 - El lector supone que nadie más modifica la carpeta mientras lee.
-- La ruta que copia Desktop queda en el portapapeles, y en su historial si Windows lo guarda.
+- Lo que copia Desktop, la ruta de una imagen o el texto que no se pudo guardar, queda en el portapapeles hasta que se copie otra cosa. Se excluye del historial y de la nube de Windows, pero otros programas pueden leerlo.
+
+## Corrección de S2.3: copia al portapapeles
+
+**Fallo.** La CI de `main` falló el 2026-12-29 en el recorrido de Desktop: la aplicación decía «Copiada la ruta…» y la ruta no llegó al portapapeles. Se reprodujo ocupando el portapapeles desde otro proceso mientras se copia. `navigator.clipboard.writeText` de WebView2 se da por cumplido aunque no haya copiado nada. «Copiar el texto», que se ofrece cuando no se pudo guardar un cambio, tenía el mismo fallo.
+
+**Corrección.** Copia Rust con `arboard`, sin su soporte de imágenes. Espera hasta un segundo a que el portapapeles quede libre y, si no puede copiar, la interfaz lo dice. Lo copiado se sigue excluyendo del historial y de la nube de Windows, como hacía WebView2 por ser una ventana privada. En Windows, `arboard` usa `clipboard-win` y `error-code`, con licencia BSL-1.0, admitida solo para esos dos paquetes por decisión del usuario del 2026-12-29.
+
+**Pruebas.** El recorrido ocupa el portapapeles desde otro proceso y comprueba que los dos botones avisan, que se conserva lo que había, que copian cuando queda libre y que lo copiado lleva las dos exclusiones. Con la versión anterior de la aplicación se detiene en el primer botón, porque no avisa.
+
+Comprobación del 2026-12-29 en Windows x64 con Rust 1.100.0 y Node 24.22.1. El SHA-256 del lockfile probado es `9FCC7154BECD53E1CDA7E96781F28CD48536F34D84A31DA56E358B363CECD6E5`.
+
+| Comprobación | Resultado |
+|--------------|-----------|
+| `cargo fmt --all -- --check` y `cargo clippy --locked --workspace --all-targets -- -D warnings` | Correcto, sin avisos |
+| `cargo test --locked --workspace` | 1041 correctas, 0 fallos, 12 ignoradas |
+| `cargo deny --locked check` | Avisos, licencias, orígenes y duplicados correctos |
+| `npm run typecheck`, `npm test`, `npm run build` y `npm run generate:types` | Correcto, 94 pruebas y sin diferencias en los tipos |
+| `npm run test:e2e` con la aplicación real | Tres recorridos completos seguidos y otro con el guion definitivo |
+
+**Revisiones.** `security-privacy` y `spec-conformance` aprobaron la primera versión. `rust-quality` y `test-qa` no: al volver a copiar seguía visible el aviso del intento anterior, y eso podía hacer fallar el recorrido al azar. Con eso corregido, los dos aprobaron, y `security-privacy` confirmó la exclusión del historial y de la nube, que se añadió después de su primera revisión.
+
+**Límites.** Si otro programa ocupa el portapapeles sin una ventana, Windows deja copiar a la vez. En la prueba, la copia llegó bien. No se ha ejecutado en Linux ni macOS.

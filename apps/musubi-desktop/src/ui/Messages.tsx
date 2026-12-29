@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { CommandError } from "../generated/types";
-import type { Failure, Notice } from "../lib/session";
+import { type Failure, type Notice, toCommandError } from "../lib/session";
 import { Icon } from "./Icon";
 
 const EDIT_NAMES = {
@@ -23,6 +23,7 @@ export function Messages({
   unread,
   synced,
   tip,
+  onCopy,
   onRetry,
   onDiscard,
   onDismiss,
@@ -35,6 +36,8 @@ export function Messages({
   unread: CommandError | null;
   synced: boolean;
   tip: string | null;
+  /** Falla si el texto no quedó en el portapapeles. */
+  onCopy: (text: string) => Promise<void>;
   onRetry: () => void;
   onDiscard: () => void;
   onDismiss: () => void;
@@ -58,7 +61,7 @@ export function Messages({
           </div>
         )}
         <div className="alerts" role="alert">
-          {failure && <FailureMessage {...{ failure, onRetry, onDiscard }} />}
+          {failure && <FailureMessage {...{ failure, onCopy, onRetry, onDiscard }} />}
           {unread && (
             <div className="message problem">
               <Icon name="alert" />
@@ -102,15 +105,24 @@ export function Messages({
 
 function FailureMessage({
   failure: { error, reread, edit },
+  onCopy,
   onRetry,
   onDiscard,
 }: {
   failure: Failure;
+  onCopy: (text: string) => Promise<void>;
   onRetry: () => void;
   onDiscard: () => void;
 }) {
-  const [copied, setCopied] = useState(false);
+  /** Último texto que se intentó copiar y por qué no se pudo. */
+  const [copy, setCopy] = useState<{ text: string; error: CommandError | null } | null>(null);
   const text = edit.type === "setSourceText" ? edit.text : null;
+  const attempt = copy !== null && copy.text === text ? copy : null;
+  const copyText = async (text: string) => {
+    // Lo que se dijo del intento anterior ya no vale para este.
+    setCopy(null);
+    setCopy({ text, error: await onCopy(text).then(() => null, toCommandError) });
+  };
   // Repetir algo que no es válido vuelve a fallar. Se corrige o se descarta.
   const useful = error.code !== "rejected" && error.code !== "missing";
   return (
@@ -125,14 +137,11 @@ function FailureMessage({
           : error.code === "rejected"
             ? "Corrígelo o descártalo."
             : error.hint}
+        {attempt?.error && ` ${attempt.error.message} ${attempt.error.hint ?? ""}`}
       </p>
       {text !== null && (
-        <button
-          type="button"
-          className="button"
-          onClick={() => void navigator.clipboard.writeText(text).then(() => setCopied(true))}
-        >
-          {copied ? "Copiado" : "Copiar el texto"}
+        <button type="button" className="button" onClick={() => void copyText(text)}>
+          {attempt && !attempt.error ? "Copiado" : "Copiar el texto"}
         </button>
       )}
       <button type="button" className="button" onClick={onDiscard}>

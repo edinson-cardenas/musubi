@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod clipboard;
 mod closing;
 mod commands;
 mod dto;
@@ -24,6 +25,7 @@ use tauri::webview::NewWindowResponse;
 use tauri::{App, Emitter, Manager, Url, WebviewWindowBuilder, WindowEvent};
 use tracing_subscriber::EnvFilter;
 
+use clipboard::Clipboard;
 use closing::{CLOSE_REQUESTED, Closing};
 use commands::Shared;
 
@@ -45,6 +47,7 @@ fn main() -> tauri::Result<()> {
         .plugin(tauri_plugin_dialog::init())
         .manage(Shared::default())
         .manage(Closing::default())
+        .manage(Clipboard::default())
         .register_asynchronous_uri_scheme_protocol(images::SCHEME, |context, request, responder| {
             if context.webview_label() != MAIN_WINDOW {
                 return responder.respond(images::not_found());
@@ -61,6 +64,7 @@ fn main() -> tauri::Result<()> {
             commands::read_page,
             commands::explain_image,
             commands::page_image_path,
+            commands::copy_text,
             commands::edit_page,
             commands::undo_edit,
             commands::redo_edit,

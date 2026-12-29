@@ -664,28 +664,104 @@ async function adjust(app) {
 async function copyPath(app) {
   const { id, number } = await app.current();
   assert.equal(await app.evaluate(`document.querySelector(".page-id code").textContent`), id);
-  // El portapapeles exige que la página tenga el foco, y la ventana puede estar
-  // detrás de otra.
-  await app.send("Emulation.setFocusEmulationEnabled", { enabled: true });
-  const notice = `Copiada la ruta de la imagen de la página ${number}.`;
-  // Otro programa puede tener el portapapeles abierto.
+  const button = "Copiar ruta de la imagen";
+  const copied = `Copiada la ruta de la imagen de la página ${number}.`;
+  await refusesToCopy(app, button, copied);
+  const path = await copies(app, button, copied);
+  assert.ok(path.includes(id), path);
+  assert.match(path, /^[A-Z]:\\/i);
+  const hash = createHash("sha256").update(readFileSync(path)).digest("hex");
+  assert.equal(basename(path), hash);
+}
+
+const CLIPBOARD_BUSY = "No se copió: otro programa está usando el portapapeles.";
+
+/** Arrancar PowerShell puede ser lento en la CI. */
+const SLOW = 60_000;
+
+/** Con el portapapeles ocupado, no dice que ha copiado lo que no copió. */
+async function refusesToCopy(app, button, copied) {
+  const before = "lo que ya había en el portapapeles";
+  await until("el texto de partida", () => {
+    powershell(`Set-Clipboard '${before}'`);
+    return readClipboard() === before;
+  }, SLOW);
+  const release = await holdClipboard();
+  try {
+    await app.button(button);
+    await app.until("el aviso de que no se copió", shows(CLIPBOARD_BUSY));
+    assert.equal(await app.evaluate(shows(copied)), false);
+  } finally {
+    await release();
+  }
+  assert.equal(await until("el portapapeles", readClipboard, SLOW), before);
+}
+
+/** Pulsa `button` y devuelve lo que quedó en el portapapeles. */
+async function copies(app, button, copied) {
+  await app.button(button);
   await until("el aviso de la copia", async () => {
-    await app.button("Copiar ruta de la imagen");
-    await sleep(250);
-    return app.evaluate(`document.body.textContent.includes(${JSON.stringify(notice)})`);
+    if (await app.evaluate(shows(copied))) return true;
+    // Otro programa puede tenerlo ocupado más de lo que espera la aplicación.
+    if (await app.evaluate(shows(CLIPBOARD_BUSY))) await app.button(button);
+    return false;
   });
-  await app.send("Emulation.setFocusEmulationEnabled", { enabled: false });
-  const read = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-Clipboard -Raw";
-  const copied = await until("el portapapeles", () => {
-    const { stdout } = spawnSync("powershell", ["-NoProfile", "-Command", read], {
-      encoding: "utf8",
-      timeout: 10_000,
-    });
-    return stdout?.includes(id) && stdout.trim();
+  await until("lo copiado sin historial ni nube", () => {
+    const formats = powershell(
+      "Add-Type -AssemblyName System.Windows.Forms; [Windows.Forms.Clipboard]::GetDataObject().GetFormats()",
+    );
+    return ["CanIncludeInClipboardHistory", "CanUploadToCloudClipboard"].every((format) =>
+      formats?.includes(format),
+    );
+  }, SLOW);
+  return until("el portapapeles", readClipboard, SLOW);
+}
+
+const shows = (text) => `document.body.textContent.includes(${JSON.stringify(text)})`;
+
+function powershell(command) {
+  return spawnSync("powershell", ["-NoProfile", "-Command", command], {
+    encoding: "utf8",
+    timeout: 10_000,
+  }).stdout;
+}
+
+const readClipboard = () =>
+  powershell("[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-Clipboard -Raw")?.trim();
+
+/**
+ * Ocupa el portapapeles desde otro proceso. Devuelve cómo soltarlo. Necesita una
+ * ventana: si se abre sin ella, Windows deja que otro también lo abra.
+ */
+async function holdClipboard() {
+  const script = `
+    $ProgressPreference = "SilentlyContinue"
+    $user32 = Add-Type -PassThru -Namespace Musubi -Name User32 -MemberDefinition '
+      [DllImport("user32.dll")] public static extern bool OpenClipboard(IntPtr window);
+      [DllImport("user32.dll")] public static extern bool CloseClipboard();'
+    Add-Type -AssemblyName System.Windows.Forms
+    $window = New-Object Windows.Forms.Form
+    while (-not $user32::OpenClipboard($window.Handle)) { Start-Sleep -Milliseconds 5 }
+    [Console]::Out.WriteLine("ocupado")
+    [void][Console]::In.ReadLine()
+    [void]$user32::CloseClipboard()`;
+  const encoded = Buffer.from(script, "utf16le").toString("base64");
+  const holder = spawn("powershell", ["-NoProfile", "-EncodedCommand", encoded], {
+    stdio: ["pipe", "pipe", "inherit"],
   });
-  assert.match(copied, /^[A-Z]:\\/i);
-  const hash = createHash("sha256").update(readFileSync(copied)).digest("hex");
-  assert.equal(basename(copied), hash);
+  const exited = new Promise((done) => holder.once("exit", done));
+  let output = "";
+  holder.stdout.on("data", (data) => (output += data));
+  try {
+    await until("el portapapeles ocupado", () => output.includes("ocupado"), SLOW);
+  } catch (error) {
+    holder.kill();
+    throw error;
+  }
+  return () => {
+    holder.stdin.end("\n");
+    return exited;
+  };
 }
 
 /**
@@ -761,6 +837,8 @@ async function conflict(app) {
   const shown = await app.evaluate(`document.querySelector("textarea").value`);
   assert.equal(shown, SECRET);
   await app.capture("13-revision-obsoleta");
+  await refusesToCopy(app, "Copiar el texto", "Copiado");
+  assert.equal(await copies(app, "Copiar el texto", "Copiado"), SECRET);
   await app.theme("dark");
   await app.capture("14-revision-obsoleta-oscuro");
   await app.press(`document.querySelectorAll(".pages li button")[1]`);

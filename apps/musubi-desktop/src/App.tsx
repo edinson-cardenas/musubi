@@ -79,12 +79,10 @@ export function App({ session }: { session: Session }) {
 
   /** Para pintar una máscara sobre esa misma imagen en otro programa. */
   const copyImagePath = async ({ id, number }: { id: string; number: number }) => {
+    setTip(null);
     let message = `Copiada la ruta de la imagen de la página ${number}.`;
     try {
-      const path = await backend.pageImagePath(id);
-      await navigator.clipboard.writeText(path).catch(() => {
-        message = "No se pudo copiar la ruta al portapapeles.";
-      });
+      await backend.copyText(await backend.pageImagePath(id));
     } catch (error) {
       const failure = toCommandError(error);
       message = [failure.message, failure.hint].filter(Boolean).join(" ");
@@ -429,6 +427,7 @@ export function App({ session }: { session: Session }) {
           unread={state.unread}
           synced={state.synced}
           tip={tip}
+          onCopy={(text) => backend.copyText(text)}
           onRetry={() => session.retry()}
           onDiscard={() => session.discard()}
           onDismiss={() => session.dismiss()}

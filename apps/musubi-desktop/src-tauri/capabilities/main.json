@@ -9,6 +9,7 @@
     "allow-read-page",
     "allow-explain-image",
     "allow-page-image-path",
+    "allow-copy-text",
     "allow-edit-page",
     "allow-undo-edit",
     "allow-redo-edit",

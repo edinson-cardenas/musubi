@@ -9,6 +9,7 @@ export const backend: Backend = {
   readPage: (page) => invoke("read_page", { page }),
   explainImage: (page) => invoke("explain_image", { page }),
   pageImagePath: (page) => invoke("page_image_path", { page }),
+  copyText: (text) => invoke("copy_text", { text }),
   editPage: (request) => invoke("edit_page", { request }),
   undoEdit: (step, page) => invoke("undo_edit", { step, page }),
   redoEdit: (step, page) => invoke("redo_edit", { step, page }),

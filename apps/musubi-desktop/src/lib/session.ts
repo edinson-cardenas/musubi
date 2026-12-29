@@ -38,6 +38,8 @@ export interface Backend {
   explainImage(page: string): Promise<void>;
   /** Ruta completa en disco de la imagen de trabajo de la página. */
   pageImagePath(page: string): Promise<string>;
+  /** Falla si el texto no quedó en el portapapeles. */
+  copyText(text: string): Promise<void>;
   editPage(request: EditRequest): Promise<EditResult>;
   undoEdit(step: HistoryStep, page: string): Promise<EditResult>;
   redoEdit(step: HistoryStep, page: string): Promise<EditResult>;

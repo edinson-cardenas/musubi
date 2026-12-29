@@ -20,7 +20,8 @@ pub enum ErrorCode {
     Missing,
     /// La edición no es válida. Repetirla vuelve a fallar.
     Rejected,
-    /// Otro programa ocupa el proyecto. Puede funcionar más tarde.
+    /// Otro programa ocupa el proyecto o el portapapeles. Puede funcionar más
+    /// tarde.
     Busy,
     /// Falló el disco o el proyecto está dañado.
     Storage,
@@ -96,6 +97,19 @@ impl CommandError {
     pub fn busy() -> Self {
         Self::new(ErrorCode::Busy, "Otro programa está usando el proyecto.")
             .with_hint("Espera a que termine e inténtalo de nuevo.")
+    }
+
+    pub fn clipboard_busy() -> Self {
+        Self::new(
+            ErrorCode::Busy,
+            "No se copió: otro programa está usando el portapapeles.",
+        )
+        .with_hint("Inténtalo de nuevo.")
+    }
+
+    pub fn clipboard() -> Self {
+        Self::new(ErrorCode::Internal, "No se pudo copiar en el portapapeles.")
+            .with_hint("Inténtalo de nuevo.")
     }
 }
 
