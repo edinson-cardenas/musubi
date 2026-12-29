@@ -25,16 +25,18 @@ El editor completo del Sprint 7 usa un estilo inmersivo: el arte de cada obra da
 
 - **Color de la obra:** la ilustración del capítulo llena el fondo y tiñe la interfaz. Cada obra tiene su paleta.
 - **Paneles translúcidos**, pocos bordes, títulos grandes y formas redondeadas.
-- **Biblioteca:** la obra elegida ocupa la pantalla, con las demás en una fila inferior.
+- **Inicio:** sustituye a la biblioteca de la primera propuesta. Se describe [más abajo](#pantalla-de-inicio-decisión-del-usuario-del-2026-12-29).
 - **Revisar:** la cola a la izquierda, separada en problemas, pendientes y aprobados, la página en el centro y la ficha del texto a la derecha.
 - **Editar:** la página en el centro, las herramientas en una barra vertical y los paneles a los lados.
 - **Personalizar:** espacios de trabajo con nombre, lado de cada panel u oculto, herramientas de la barra, color de la interfaz, fondo (ilustración, difuminado o neutro) y tema (oscuro, claro o el de Windows).
 
-| Biblioteca | Revisar |
+| Revisar | Editar |
 |---|---|
-| ![Boceto de la biblioteca, con la ilustración de la obra a pantalla completa](imagenes/concepto-biblioteca.webp) | ![Boceto de la revisión, con la cola a la izquierda y la ficha del texto a la derecha](imagenes/concepto-revisar.webp) |
-| **Editar** | **Personalizar** |
-| ![Boceto del editor, con la página en el centro y los paneles a los lados](imagenes/concepto-editar.webp) | ![Boceto del panel para personalizar paneles, herramientas y colores](imagenes/concepto-personalizar.webp) |
+| ![Boceto de la revisión, con la cola a la izquierda y la ficha del texto a la derecha](imagenes/concepto-revisar.webp) | ![Boceto del editor, con la página en el centro y los paneles a los lados](imagenes/concepto-editar.webp) |
+
+**Personalizar**
+
+![Boceto del panel para personalizar paneles, herramientas y colores](imagenes/concepto-personalizar.webp)
 
 Son bocetos con obras de muestra, no pantallas de la aplicación.
 
@@ -43,6 +45,29 @@ Al diseñarlo en el Sprint 7 hay que resolver:
 - El contraste de los textos sobre cualquier ilustración, en claro y en oscuro.
 - El fondo y la paleta de un capítulo en blanco y negro sin portada.
 - Si el fondo neutro se activa solo al limpiar tramas o elegir colores, porque un fondo teñido altera cómo se perciben.
+
+## Pantalla de inicio (decisión del usuario del 2026-12-29)
+
+Es la ventana que aparece al entrar en la aplicación. Sigue una imagen de referencia del usuario: fondo azul casi negro, tarjetas con borde fino y acento azul.
+
+- **A la izquierda, siempre:** «Nuevo proyecto», buscador, orden por recientes o de la A a la Z y lista de proyectos con miniatura y tipo de obra.
+- **Sin proyecto abierto (por defecto):** el banner muestra el logo de Musubi, con «Nuevo proyecto», «Abrir proyecto» y «Ajustes». Debajo van los pasos del trabajo, el estado de la aplicación y el último proyecto.
+- **Con un proyecto abierto:** el banner muestra su ilustración, con «Importar capítulo», «Continuar edición», «Glosario», «Exportar PDF» y «Ajustes». Debajo van los capítulos con su estado y los datos del proyecto: entorno, idiomas, progreso y opciones. Un proyecto sin portada conserva el logo.
+- **Sin pestañas:** es la pantalla principal y no lleva navegación arriba. Al elegir un proyecto se ven sus capítulos, y al abrir uno se entra al modo de edición, donde se trabaja. Allí la barra muestra la obra, vuelve al inicio y cambia entre editar y revisar.
+- **Módulo por definir:** hueco para el glosario rápido, la cola de IA o las notas del traductor. La demo permite elegir uno.
+- **Color:** es fijo, con versión clara y oscura. El color de la obra se reserva para revisar y editar.
+
+| Sin proyecto abierto | Con un proyecto abierto |
+|---|---|
+| ![Boceto del inicio sin proyecto, con el logo de Musubi en el banner](imagenes/concepto-inicio.webp) | ![Boceto del inicio con un proyecto, su ilustración, sus capítulos y sus datos](imagenes/concepto-inicio-proyecto.webp) |
+
+El usuario aprobó esta base el 2026-12-29, con el paso intermedio de elegir capítulo. Son bocetos con obras de muestra; la pantalla real corresponde a S7.1.
+
+Al diseñarla hay que resolver:
+
+- Un proyecto de Musubi es hoy un capítulo, y la serie reúne varios. En esta pantalla, «proyecto» es la obra y contiene los capítulos.
+- De dónde sale la ilustración del banner: una portada elegida por el usuario o una página del capítulo.
+- Qué módulo ocupa el hueco y si se puede cambiar.
 
 ## Anotador (decisiones del usuario del 2026-12-28)
 
