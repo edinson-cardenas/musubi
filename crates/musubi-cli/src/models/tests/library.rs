@@ -1,3 +1,4 @@
+use super::super::archive::extract;
 use super::super::manifest::{self, Manifest};
 use super::super::{install, verify};
 use anyhow::{Result, bail};
@@ -11,9 +12,9 @@ use std::io::{self, Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use tar::{Builder, EntryType, Header};
 
-const LIBRARY: &[u8] = b"new library";
-const ENTRY: &str = "bin/pdfium.dll";
-const MIB: u64 = 1024 * 1024;
+pub(super) const LIBRARY: &[u8] = b"new library";
+pub(super) const ENTRY: &str = "bin/pdfium.dll";
+pub(super) const MIB: u64 = 1024 * 1024;
 
 fn sha256(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -46,14 +47,14 @@ fn good_archive() -> Vec<u8> {
     })
 }
 
-struct Fixture {
+pub(super) struct Fixture {
     workspace: tempfile::TempDir,
     archive: Vec<u8>,
     manifest: Manifest,
 }
 
 impl Fixture {
-    fn new(archive: Vec<u8>) -> Self {
+    pub(super) fn new(archive: Vec<u8>) -> Self {
         let archive_sha256 = sha256(&archive);
         Self::declaring(
             archive,
@@ -93,7 +94,7 @@ license_url = "https://example.invalid/license"
     }
 
     /// Deja instalada una versión anterior de los dos archivos.
-    fn with_previous(self) -> Self {
+    pub(super) fn with_previous(self) -> Self {
         fs::create_dir(self.downloads()).unwrap();
         fs::write(self.archive_path(), b"old archive").unwrap();
         fs::write(self.library_path(), b"old library").unwrap();
@@ -108,15 +109,15 @@ license_url = "https://example.invalid/license"
         self.downloads().join("pdfium")
     }
 
-    fn library_path(&self) -> PathBuf {
+    pub(super) fn library_path(&self) -> PathBuf {
         self.downloads().join("pdfium.dll")
     }
 
-    fn install(&self) -> Result<String> {
+    pub(super) fn install(&self) -> Result<String> {
         self.install_from(|_| Ok(Cursor::new(self.archive.clone())))
     }
 
-    fn install_offline(&self) -> Result<String> {
+    pub(super) fn install_offline(&self) -> Result<String> {
         self.install_from(|_| -> Result<Cursor<Vec<u8>>> { bail!("unexpected download") })
     }
 
@@ -126,13 +127,13 @@ license_url = "https://example.invalid/license"
         Ok(String::from_utf8(output).unwrap())
     }
 
-    fn verify(&self) -> (bool, String) {
+    pub(super) fn verify(&self) -> (bool, String) {
         let mut output = Vec::new();
         let valid = verify(&self.manifest, &self.downloads(), &mut output).is_ok();
         (valid, String::from_utf8(output).unwrap())
     }
 
-    fn assert_installed(&self) {
+    pub(super) fn assert_installed(&self) {
         assert_eq!(fs::read(self.archive_path()).unwrap(), self.archive);
         assert_eq!(fs::read(self.library_path()).unwrap(), LIBRARY);
         assert_only_two_files(&self.downloads());
@@ -151,10 +152,12 @@ fn assert_only_two_files(downloads: &Path) {
 }
 
 /// Instala sobre una versión anterior y comprueba que falla sin tocarla.
-fn assert_rejected(archive: Vec<u8>, diagnostic: &str) {
+pub(super) fn assert_rejected(archive: Vec<u8>, diagnostic: &str) {
     let fixture = Fixture::new(archive).with_previous();
     let error = format!("{:#}", fixture.install().unwrap_err());
     assert!(error.contains(diagnostic), "{error}");
+    // Los errores no muestran rutas del archivo comprimido.
+    assert!(!error.contains("bin/"), "{error}");
     fixture.assert_previous_kept();
 }
 
@@ -313,15 +316,21 @@ fn a_corrupt_checksum_is_rejected() {
 
 #[test]
 fn an_oversized_library_is_rejected() {
-    let archive = tgz(|builder| {
-        let size = 64 * MIB;
-        let mut header = header(EntryType::Regular, size);
-        builder
-            .append_data(&mut header, ENTRY, io::repeat(0).take(size))
-            .unwrap();
-    });
-    assert!(archive.len() < MIB as usize);
-    assert_rejected(archive, "supera 64 MiB");
+    let archive = |size| {
+        tgz(|builder| {
+            let mut header = header(EntryType::Regular, size);
+            builder
+                .append_data(&mut header, ENTRY, io::repeat(0).take(size))
+                .unwrap();
+        })
+    };
+    // Cuentan también la cabecera, de 512 bytes, y el cierre, de 1024.
+    let largest = 64 * MIB - 1536;
+    let contents = extract(Cursor::new(archive(largest)), ENTRY).unwrap();
+    assert_eq!(contents.len() as u64, largest);
+    let oversized = archive(largest + 1);
+    assert!(oversized.len() < MIB as usize);
+    assert_rejected(oversized, "supera 64 MiB");
 }
 
 #[test]
@@ -418,18 +427,18 @@ fn a_library_in_use_keeps_the_previous_files() {
     fixture.assert_installed();
 }
 
-/// Musubi solo carga la biblioteca que tiene ese nombre y la huella que lleva
-/// fijada: el manifiesto tiene que instalar esa misma, y ninguna otra.
+/// Musubi solo carga el PDFium que tiene ese nombre y la huella que lleva fijada:
+/// el manifiesto tiene que instalar ese mismo. En una plataforma sin huella
+/// fijada no instala ninguno.
 #[test]
-fn the_real_manifest_installs_the_library_that_the_program_loads() {
+fn the_real_manifest_installs_the_pdfium_that_the_program_loads() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/manifest.toml");
     let manifest = manifest::load(&path).unwrap();
     let installed: Vec<_> = manifest
         .libraries
         .iter()
-        .filter(|library| library.is_for_this_platform())
-        .map(|library| (library.file.clone(), library.entry_sha256.to_lowercase()))
+        .filter(|library| library.is_for_this_platform() && library.file == crate::pdfium_file())
+        .map(|library| library.entry_sha256.to_lowercase())
         .collect();
-    let loaded = PDFIUM_SHA256.map(|sha256| (crate::pdfium_file(), sha256.to_owned()));
-    assert_eq!(installed, Vec::from_iter(loaded));
+    assert_eq!(installed, Vec::from_iter(PDFIUM_SHA256));
 }

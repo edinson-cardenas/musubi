@@ -44,7 +44,7 @@ Si el enlazador MSVC no está disponible, comprobar la instalación de los compo
 
 ## Modelos y bibliotecas locales
 
-Ejecutar desde la raíz de Musubi. Hace falta antes de importar un PDF y antes de `cargo test`, porque las pruebas de lectura de PDF usan PDFium.
+Ejecutar desde la raíz de Musubi. Hace falta antes de importar un PDF y antes de `cargo test`, porque las pruebas usan PDFium, ONNX Runtime y los modelos. La primera vez descarga unos 650 MB.
 
 ```powershell
 cargo run --locked -p musubi-cli -- init-models
@@ -53,9 +53,17 @@ cargo run --locked -p musubi-cli -- init-models --verify
 
 El instalador lee [models/manifest.toml](../models/manifest.toml) y escribe los artefactos en `models/downloads/<id>`. Si el archivo local coincide con el SHA-256 del manifiesto, lo reutiliza. Una descarga se activa solo después de verificar su huella. Los recursos y temporales descargados quedan fuera del repositorio.
 
-`--verify` comprueba los archivos locales sin descargar ni crear directorios. Un archivo requerido ausente o cualquier archivo alterado hace fallar la comprobación. Si solo faltan recursos opcionales, informa las ausencias y termina con éxito. El manifiesto contiene el artefacto mínimo para la prueba ONNX en CPU de S0.4 y PDFium.
+`--verify` comprueba los archivos locales sin descargar ni crear directorios. Un archivo requerido ausente o cualquier archivo alterado hace fallar la comprobación. Si solo faltan recursos opcionales, informa las ausencias y termina con éxito. El manifiesto contiene el detector de globos y textos, el OCR japonés con su vocabulario y sus configuraciones, el modelo mínimo de la prueba de S0.4, PDFium y ONNX Runtime.
 
 PDFium lee los PDF. `init-models` descarga su versión fijada para Windows x64, conserva en `models/downloads/pdfium-win-x64` el archivo comprimido original, que incluye las licencias, y deja la biblioteca en `models/downloads/pdfium.dll`. `run` la busca ahí, desde la carpeta de trabajo, y solo la carga si está en un disco del equipo, no en una unidad de red, y su SHA-256 es el que lleva fijado `musubi-ingest`. Para cambiar de versión hay que actualizar a la vez el manifiesto, esa huella y la versión de la API en `pdfium-render`. Las pruebas usan otra copia si `MUSUBI_PDFIUM` indica su ruta absoluta.
+
+ONNX Runtime ejecuta los modelos. Se instala del mismo modo: el paquete original, un ZIP con la licencia y los avisos, queda en `models/downloads/onnxruntime-win-x64` y la biblioteca en `models/downloads/onnxruntime.dll`. `musubi-vision` lleva fijadas las huellas de la biblioteca y de cada modelo, y una prueba comprueba que son las del manifiesto. Para cambiar un modelo hay que actualizar las dos y sus valores conocidos.
+
+Los valores conocidos de `crates/musubi-vision/src/known/reference.json` se calculan con los pesos originales de PyTorch, sin usar los archivos ONNX, para que sirvan de comprobación. Solo hay que repetirlo al cambiar de modelo. El script indica los archivos que necesita y sus dependencias de Python.
+
+```powershell
+uv run scripts/reference-models.py <detector> <manga-ocr> crates/musubi-vision/src/known
+```
 
 ## Inferencia de prueba en CPU
 
@@ -65,9 +73,15 @@ En Windows x64 con PowerShell 7.4 o posterior, ejecutar desde la raíz del repos
 ./scripts/test-s0-inference.ps1
 ```
 
-El script prepara el modelo verificado por `init-models`, descarga el paquete CPU de ONNX Runtime 1.31.0, comprueba su SHA-256 y ejecuta el ejemplo con una biblioteca nativa temporal. La salida muestra la versión del runtime, el proveedor activo, la forma y los valores del tensor. El paquete y sus avisos se usan durante la prueba y el directorio temporal se elimina al terminar.
+El script instala con `init-models` el modelo y ONNX Runtime 1.31.0 para CPU y ejecuta el ejemplo. La salida muestra la versión del runtime, el proveedor activo, la forma y los valores del tensor.
 
-El ejemplo `onnx_smoke` también acepta `--runtime`, `--model` y `--provider cpu|directml|cuda`. La ruta de runtime debe señalar una biblioteca de confianza y los proveedores acelerados requieren su feature de Cargo y los binarios correspondientes. Una vez cargado el runtime, si el proveedor solicitado falla, el informe indica la causa y la ejecución de respaldo en CPU. La evidencia y las limitaciones de cada variante están en [la validación del Sprint 0](validacion/sprint-0.md#s04-inferencia-cpu-y-variantes-windows).
+El ejemplo `onnx_smoke` también acepta `--runtime`, `--model` y `--provider cpu|directml|cuda`. La biblioteca tiene que ser la instalada por `init-models`. Otra, como la de un acelerador, se carga con `--unpinned`, que no comprueba su huella: usarlo solo con bibliotecas de confianza. Los proveedores acelerados requieren su feature de Cargo y los binarios correspondientes. Una vez cargado el runtime, si el proveedor solicitado falla, el informe indica la causa y la ejecución de respaldo en CPU. `vision_models` abre los modelos del detector y del OCR, comprueba sus valores conocidos y mide los tiempos:
+
+```powershell
+cargo run --release --locked -p musubi-vision --example vision_models -- --runtime models/downloads/onnxruntime.dll --threads 4
+```
+
+La evidencia y las limitaciones de cada variante están en [la validación del Sprint 0](validacion/sprint-0.md#s04-inferencia-cpu-y-variantes-windows).
 
 ## Proyectos desde la CLI
 

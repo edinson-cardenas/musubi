@@ -1,4 +1,6 @@
 //! Biblioteca PDFium: comprobación y carga.
+//!
+//! `musubi-vision/src/resource.rs` copia esta política: corregir las dos.
 
 use std::fs::{self, File};
 use std::io::{self, Read};

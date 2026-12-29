@@ -9,6 +9,109 @@ license = "Apache-2.0"
 license_url = "https://raw.githubusercontent.com/onnx/onnx/b751946c3d59a3c8358abcc0569b59e6ddb08cdd/LICENSE"
 optional = false
 
+# Detector de globos y textos (S3.1): RT-DETR-v2 r50vd, exportado a ONNX por su
+# autor. La configuración y el procesador son los de la misma revisión.
+[[model]]
+id = "comic-detector"
+role = "detection"
+url = "https://huggingface.co/ogkalu/comic-text-and-bubble-detector/resolve/16e8a622f91fabc6b5b65c96d32d1183f8843546/detector.onnx"
+sha256 = "065744e91c0594ad8663aa8b870ce3fb27222942eded5a3cc388ce23421bd195"
+version = "rtdetr-v2-r50vd, 16e8a622"
+license = "Apache-2.0"
+license_url = "https://huggingface.co/ogkalu/comic-text-and-bubble-detector/blob/16e8a622f91fabc6b5b65c96d32d1183f8843546/README.md"
+optional = false
+
+[[model]]
+id = "comic-detector-config"
+role = "model-config"
+url = "https://huggingface.co/ogkalu/comic-text-and-bubble-detector/resolve/16e8a622f91fabc6b5b65c96d32d1183f8843546/config.json"
+sha256 = "b6d707933e12e9593a7025604be1c95add70a6db371fdd1532e8854e2256e072"
+version = "16e8a622"
+license = "Apache-2.0"
+license_url = "https://huggingface.co/ogkalu/comic-text-and-bubble-detector/blob/16e8a622f91fabc6b5b65c96d32d1183f8843546/README.md"
+optional = false
+
+[[model]]
+id = "comic-detector-processor"
+role = "processor-config"
+url = "https://huggingface.co/ogkalu/comic-text-and-bubble-detector/resolve/16e8a622f91fabc6b5b65c96d32d1183f8843546/preprocessor_config.json"
+sha256 = "7e9e2245806aa3ef068a5321f5eebee3116fa4cec560173231954ffaca930eca"
+version = "16e8a622"
+license = "Apache-2.0"
+license_url = "https://huggingface.co/ogkalu/comic-text-and-bubble-detector/blob/16e8a622f91fabc6b5b65c96d32d1183f8843546/README.md"
+optional = false
+
+# OCR japonés (S3.1): kha-white/manga-ocr-base, revisión aa6573bd. El codificador
+# lo exportó onnx-community y el descodificador con caché, salasebas. Sus pesos
+# son los de la revisión original, de la que salen el vocabulario y la
+# configuración.
+#
+# manga-ocr declara Apache-2.0, pero su descodificador parte de
+# bert-base-japanese-char-v2, de la Universidad de Tohoku, y su vocabulario es el
+# mismo archivo. Ese modelo se publica con CC BY-SA 3.0 (sus metadatos dicen 4.0):
+# https://huggingface.co/cl-tohoku/bert-base-japanese-char-v2/blob/e17e40a15857ad47d63f6eb4cc9fb62c136d2301/README.md
+# https://creativecommons.org/licenses/by-sa/3.0/
+# Se admite con atribución y sin distribuir los pesos con Musubi (contexto.md, §8).
+[[model]]
+id = "manga-ocr-encoder"
+role = "ocr-ja-encoder"
+url = "https://huggingface.co/onnx-community/manga-ocr-base-ONNX/resolve/f9023406bb2f6b17df67bc4a327c56ecd20611f0/onnx/encoder_model.onnx"
+sha256 = "df35f64c2400ea860c70a2d06f2a1f99892374a78c89fcf35308076557a3863f"
+version = "manga-ocr-base aa6573bd, ONNX f9023406"
+license = "Apache-2.0"
+license_url = "https://huggingface.co/onnx-community/manga-ocr-base-ONNX/blob/f9023406bb2f6b17df67bc4a327c56ecd20611f0/README.md"
+optional = false
+
+[[model]]
+id = "manga-ocr-cross-kv"
+role = "ocr-ja-cross-attention"
+url = "https://huggingface.co/salasebas/manga-ocr-kv-cache-onnx/resolve/53b3013c4ff781a58508df1558398bbae7ed2e48/onnx/cross_kv.onnx"
+sha256 = "26d390934ce96ad86b5a28dd54ae168b7ef3a278520f67acc311aca10054560f"
+version = "manga-ocr-base aa6573bd, ONNX 53b3013c"
+license = "Apache-2.0 según sus autores. Reentrenado por kha-white a partir de bert-base-japanese-char-v2 (Universidad de Tohoku), CC BY-SA 3.0"
+license_url = "https://huggingface.co/salasebas/manga-ocr-kv-cache-onnx/blob/53b3013c4ff781a58508df1558398bbae7ed2e48/README.md"
+optional = false
+
+[[model]]
+id = "manga-ocr-decoder-step"
+role = "ocr-ja-decoder"
+url = "https://huggingface.co/salasebas/manga-ocr-kv-cache-onnx/resolve/53b3013c4ff781a58508df1558398bbae7ed2e48/onnx/decoder_step.onnx"
+sha256 = "5ca7b4fb54ece570a5eb44c7cc32b9e9c447e81cca491809c7ab1ef7e738be03"
+version = "manga-ocr-base aa6573bd, ONNX 53b3013c"
+license = "Apache-2.0 según sus autores. Reentrenado por kha-white a partir de bert-base-japanese-char-v2 (Universidad de Tohoku), CC BY-SA 3.0"
+license_url = "https://huggingface.co/salasebas/manga-ocr-kv-cache-onnx/blob/53b3013c4ff781a58508df1558398bbae7ed2e48/README.md"
+optional = false
+
+[[model]]
+id = "manga-ocr-vocabulary"
+role = "ocr-ja-tokenizer"
+url = "https://huggingface.co/kha-white/manga-ocr-base/resolve/aa6573bd10b0d446cbf622e29c3e084914df9741/vocab.txt"
+sha256 = "344fbb6b8bf18c57839e924e2c9365434697e0227fac00b88bb4899b78aa594d"
+version = "manga-ocr-base aa6573bd"
+license = "Apache-2.0 según su autor. Es el vocabulario de bert-base-japanese-char-v2 (Universidad de Tohoku), CC BY-SA 3.0"
+license_url = "https://huggingface.co/kha-white/manga-ocr-base/blob/aa6573bd10b0d446cbf622e29c3e084914df9741/README.md"
+optional = false
+
+[[model]]
+id = "manga-ocr-config"
+role = "model-config"
+url = "https://huggingface.co/kha-white/manga-ocr-base/resolve/aa6573bd10b0d446cbf622e29c3e084914df9741/config.json"
+sha256 = "8c0e395de8fa699daaac21aee33a4ba9bd1309cfbff03147813d2a025f39f349"
+version = "manga-ocr-base aa6573bd"
+license = "Apache-2.0"
+license_url = "https://huggingface.co/kha-white/manga-ocr-base/blob/aa6573bd10b0d446cbf622e29c3e084914df9741/README.md"
+optional = false
+
+[[model]]
+id = "manga-ocr-processor"
+role = "processor-config"
+url = "https://huggingface.co/kha-white/manga-ocr-base/resolve/aa6573bd10b0d446cbf622e29c3e084914df9741/preprocessor_config.json"
+sha256 = "af4eb4d79cf61b47010fc0bc9352ee967579c417423b4917188d809b7e048948"
+version = "manga-ocr-base aa6573bd"
+license = "Apache-2.0"
+license_url = "https://huggingface.co/kha-white/manga-ocr-base/blob/aa6573bd10b0d446cbf622e29c3e084914df9741/README.md"
+optional = false
+
 # Lectura de PDF (S2.2). El archivo comprimido incluye las licencias de PDFium
 # y de sus componentes; se conserva junto a la biblioteca.
 [[library]]
@@ -22,3 +125,18 @@ file = "pdfium.dll"
 version = "160.0.8179.0"
 license = "BSD-3-Clause AND Apache-2.0, con avisos de terceros en licenses/"
 license_url = "https://pdfium.googlesource.com/pdfium/+/66ed17ef8fa00526ba3e2633361b6cc312321dc9/LICENSE"
+
+# Inferencia en CPU (S3.1). Es el paquete de Python que publica Microsoft, un ZIP
+# que incluye la licencia y los avisos de terceros; se conserva junto a la
+# biblioteca.
+[[library]]
+id = "onnxruntime-win-x64"
+platform = "windows-x86_64"
+url = "https://files.pythonhosted.org/packages/c4/86/05ed2056f43b27aaf12ebc592ebd9037a26bed315958cf882f43425fd469/onnxruntime-1.31.0-cp313-cp313-win_amd64.whl"
+sha256 = "73e0165d58ece068c2a8a1c477c90b38e5a8adbbd399fdfdfd4bd79cbc28ff8d"
+entry = "onnxruntime/capi/onnxruntime.dll"
+entry_sha256 = "417bed96648ef4c6b5b9df0f7518350c7315bfbda702bc29dcf6296061156c8c"
+file = "onnxruntime.dll"
+version = "1.31.0"
+license = "MIT, con avisos de terceros en ThirdPartyNotices.txt"
+license_url = "https://github.com/microsoft/onnxruntime/blob/402979ac1bef89dcd55add41eaa7277c407599eb/LICENSE"

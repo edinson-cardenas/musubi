@@ -178,8 +178,9 @@ Las comprobaciones completas y la preparación del entorno se describen en [docs
 | 0 | Base técnica y pruebas de riesgo | 6 de 6 |
 | 1 | Proyectos, historial, reanudación y CLI | 6 de 6 |
 | 2 | Importación, anotador y corpus de prueba | 3 de 4 |
+| 3 | Detección, OCR japonés y medición | 1 de 6 |
 
-De S2.4 están listos el formato del corpus y su exportación, y falta probarlos con un capítulo real. El recorrido completo se prueba con etapas sintéticas hasta que lleguen la detección, el OCR, la limpieza y la traducción.
+De S2.4 están listos el formato del corpus y su exportación, y falta probarlos con un capítulo real. El detector y el OCR japonés ya se ejecutan en CPU, pero todavía no forman parte del procesamiento. El recorrido completo se prueba con etapas sintéticas hasta que lleguen la detección, el OCR, la limpieza y la traducción.
 
 <details>
 <summary>Detalle por tarea</summary>
@@ -202,10 +203,11 @@ De S2.4 están listos el formato del corpus y su exportación, y falta probarlos
 | S2.2 Ingesta de PDF | Verificada |
 | S2.3 Anotador Desktop mínimo | Verificada |
 | S2.4 Corpus y prueba de capítulo completo | Bloqueada: falta el capítulo real |
+| S3.1 Adaptador de inferencia y modelos de visión | Verificada |
 
 </details>
 
-La evidencia de cada tarea está en los registros del [Sprint 0](docs/validacion/sprint-0.md), del [Sprint 1](docs/validacion/sprint-1.md) y del [Sprint 2](docs/validacion/sprint-2.md).
+La evidencia de cada tarea está en los registros del [Sprint 0](docs/validacion/sprint-0.md), del [Sprint 1](docs/validacion/sprint-1.md), del [Sprint 2](docs/validacion/sprint-2.md) y del [Sprint 3](docs/validacion/sprint-3.md).
 
 ## Documentación
 
@@ -228,3 +230,5 @@ La evidencia de cada tarea está en los registros del [Sprint 0](docs/validacion
 ## Licencia
 
 Musubi se distribuye bajo `MIT OR Apache-2.0`, a elección de quien lo use. Consulta [LICENSE-MIT](LICENSE-MIT) y [LICENSE-APACHE](LICENSE-APACHE).
+
+Los modelos y las bibliotecas nativas se descargan de su origen y conservan su propia licencia, indicada en [models/manifest.toml](models/manifest.toml). El OCR japonés parte de un modelo de la Universidad de Tohoku publicado con CC BY-SA.

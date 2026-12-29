@@ -1,7 +1,7 @@
-use std::{path::PathBuf, process::ExitCode};
+use std::{error::Error, num::NonZeroU16, path::PathBuf, process::ExitCode};
 
-use clap::{Arg, Command, value_parser};
-use musubi_vision::{Provider, verify_identity};
+use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
+use musubi_vision::{Provider, Runtime, TensorView, identity};
 
 fn main() -> ExitCode {
     let args = Command::new("onnx_smoke")
@@ -9,14 +9,14 @@ fn main() -> ExitCode {
         .arg(
             Arg::new("runtime")
                 .long("runtime")
-                .help("Biblioteca local y verificada de ONNX Runtime 1.31")
+                .help("Biblioteca ONNX Runtime 1.31 instalada por init-models")
                 .required(true)
                 .value_parser(value_parser!(PathBuf)),
         )
         .arg(
             Arg::new("model")
                 .long("model")
-                .help("Archivo del modelo s0-inference-identity verificado")
+                .help("Archivo del modelo s0-inference-identity")
                 .required(true)
                 .value_parser(value_parser!(PathBuf)),
         )
@@ -27,32 +27,53 @@ fn main() -> ExitCode {
                 .default_value("cpu")
                 .value_parser(value_parser!(Provider)),
         )
+        .arg(
+            Arg::new("unpinned")
+                .long("unpinned")
+                .help("Carga --runtime sin comprobar su huella, para probar un acelerador")
+                .action(ArgAction::SetTrue),
+        )
         .get_matches();
-    let runtime = args
-        .get_one::<PathBuf>("runtime")
-        .expect("runtime requerido");
-    let model = args.get_one::<PathBuf>("model").expect("model requerido");
+    match run(&args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(args: &ArgMatches) -> Result<(), Box<dyn Error>> {
+    let path = |name| std::path::absolute(args.get_one::<PathBuf>(name).expect("ruta requerida"));
     let provider = *args
         .get_one::<Provider>("provider")
         .expect("provider predeterminado");
 
-    // SAFETY: Este comando de desarrollo ejecuta la biblioteca que el operador
-    // selecciona mediante --runtime tras verificar su procedencia e integridad.
-    let report = match unsafe { verify_identity(runtime, model, provider) } {
-        Ok(report) => report,
-        Err(error) => {
-            eprintln!("{error}");
-            return ExitCode::FAILURE;
-        }
+    let (library, threads) = (path("runtime")?, NonZeroU16::MIN);
+    let runtime = if args.get_flag("unpinned") {
+        // SAFETY: con --unpinned, quien ejecuta este comando de desarrollo
+        // responde de la biblioteca y de su carpeta.
+        unsafe { Runtime::load_unpinned(&library, threads) }?
+    } else {
+        Runtime::load(&library, threads)?
     };
-    println!("runtime_onnx={}", report.runtime_version);
-    println!("compilacion_onnx={}", report.runtime_build);
-    println!("proveedor_solicitado={}", report.requested_provider);
-    println!("proveedor_activo={}", report.active_provider);
-    println!("forma={:?}", report.output_shape);
-    println!("salida={:?}", report.output);
-    if let Some(cause) = report.fallback {
+    let model = identity::open(&runtime, &path("model")?, provider)?;
+    let input = TensorView::F32 {
+        shape: &[1, 1, 2, 2],
+        data: &identity::KNOWN_VALUES,
+    };
+    let outputs = model.run(&[("x", input)])?;
+    let output = &outputs[0];
+    let providers = model.providers();
+
+    println!("runtime_onnx={}", runtime.version());
+    println!("compilacion_onnx={}", runtime.build_info());
+    println!("proveedor_solicitado={}", providers.requested);
+    println!("proveedor_activo={}", providers.active);
+    println!("forma={:?}", output.shape);
+    println!("salida={:?}", output.f32().unwrap_or_default());
+    if let Some(cause) = providers.fallback {
         println!("fallback_cpu={cause}");
     }
-    ExitCode::SUCCESS
+    Ok(())
 }
