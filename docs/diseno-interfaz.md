@@ -1,6 +1,6 @@
 # Notas para el diseño de la interfaz
 
-Notas previas al diseño. Las pantallas llegan en S2.3 y el editor completo en el Sprint 7. Si algo de aquí contradice la [especificación](../contexto.md), vale la especificación hasta que el usuario decida cambiarla.
+Notas previas al diseño. El anotador llega en S2.3 y el editor completo en el Sprint 7. Si algo de aquí contradice la [especificación](../contexto.md), vale la especificación hasta que el usuario decida cambiarla.
 
 ## Criterios del usuario (2026-12-23)
 
@@ -17,7 +17,39 @@ Notas previas al diseño. Las pantallas llegan en S2.3 y el editor completo en e
 - Las opciones del texto seleccionado se muestran en el panel derecho.
 - Personalización: mover paneles, elegir herramientas de la barra y guardar espacios de trabajo con nombre.
 
-Los bocetos están aparcados porque les falta pulido (2026-12-24). No se diseñan pantallas en esta entrega.
+Los bocetos del 2026-12-23 quedaron aparcados porque les faltaba pulido (2026-12-24).
+
+## Estilo del editor completo (decisión del usuario del 2026-12-28)
+
+El editor completo del Sprint 7 usa un estilo inmersivo: el arte de cada obra da color a la interfaz. El anotador de S2.3 no cambia.
+
+- **Color de la obra:** la ilustración del capítulo llena el fondo y tiñe la interfaz. Cada obra tiene su paleta.
+- **Paneles translúcidos**, pocos bordes, títulos grandes y formas redondeadas.
+- **Biblioteca:** la obra elegida ocupa la pantalla, con las demás en una fila inferior.
+- **Revisar:** la cola a la izquierda, separada en problemas, pendientes y aprobados, la página en el centro y la ficha del texto a la derecha.
+- **Editar:** la página en el centro, las herramientas en una barra vertical y los paneles a los lados.
+- **Personalizar:** espacios de trabajo con nombre, lado de cada panel u oculto, herramientas de la barra, color de la interfaz, fondo (ilustración, difuminado o neutro) y tema (oscuro, claro o el de Windows).
+
+| Biblioteca | Revisar |
+|---|---|
+| ![Boceto de la biblioteca, con la ilustración de la obra a pantalla completa](imagenes/concepto-biblioteca.webp) | ![Boceto de la revisión, con la cola a la izquierda y la ficha del texto a la derecha](imagenes/concepto-revisar.webp) |
+| **Editar** | **Personalizar** |
+| ![Boceto del editor, con la página en el centro y los paneles a los lados](imagenes/concepto-editar.webp) | ![Boceto del panel para personalizar paneles, herramientas y colores](imagenes/concepto-personalizar.webp) |
+
+Son bocetos con obras de muestra, no pantallas de la aplicación.
+
+Al diseñarlo en el Sprint 7 hay que resolver:
+
+- El contraste de los textos sobre cualquier ilustración, en claro y en oscuro.
+- El fondo y la paleta de un capítulo en blanco y negro sin portada.
+- Si el fondo neutro se activa solo al limpiar tramas o elegir colores, porque un fondo teñido altera cómo se perciben.
+
+## Anotador (decisiones del usuario del 2026-12-28)
+
+- Primera pantalla real, con un aspecto cuidado y una distribución fija: herramientas a la izquierda, página en el centro y propiedades a la derecha.
+- Tema claro u oscuro según Windows. El ajuste para elegirlo llega con el editor completo, igual que mover paneles, elegir herramientas y guardar espacios de trabajo.
+- Contornos punto a punto, con vértices que se mueven, se añaden y se quitan.
+- Las máscaras de texto se pintan con otro programa.
 
 ## Qué se vio en Koharu
 
@@ -81,6 +113,6 @@ Reglas:
 
 ## Por decidir al diseñar
 
-- Color de acento, atajos y color del lienzo.
+- Atajos.
 - Si el modo de novela ligera comparte ventana con el editor de páginas o tiene la suya.
 - Si clonar y lazo entran en el MVP. §6.9 solo pide repintar y restaurar la limpieza.

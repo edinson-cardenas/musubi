@@ -1,0 +1,362 @@
+//! Tipos que cruzan entre Rust y la interfaz. Los del dominio no se exponen.
+//!
+//! TypeScript los recibe generados en `src/generated/types.ts`. Los ID y las
+//! revisiones viajan como texto: una revisión es un entero de 64 bits y un
+//! número de JavaScript no los representa todos.
+
+use std::collections::BTreeMap;
+
+use musubi_pipeline::RegionKind as DomainKind;
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectView {
+    /// Nombre de su carpeta, sin la extensión.
+    pub name: String,
+    /// Etiqueta del idioma de origen, por ejemplo `ja`.
+    pub source_language: String,
+    /// En orden, también las que faltan por importar.
+    pub pages: Vec<PageItem>,
+    /// Está en una carpeta de OneDrive, que puede dañar su base.
+    pub synced: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PageItem {
+    pub id: String,
+    pub number: u32,
+    pub regions: u32,
+    pub panels: u32,
+    /// Por qué no se puede abrir. `null` si está disponible.
+    pub unavailable: Option<Unavailable>,
+}
+
+/// Página que no se llegó a importar.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Unavailable {
+    pub reason: String,
+    pub recovery: Recovery,
+}
+
+/// Cómo se consigue una página que falta.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum Recovery {
+    /// Su archivo no sirve: hay que sustituirlo y repetir la importación.
+    Replace,
+    /// La importación no terminó o no pudo leer el archivo: basta con
+    /// repetirla.
+    Repeat,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PageView {
+    pub id: String,
+    pub number: u32,
+    /// Tamaño de la imagen de trabajo, en píxeles.
+    pub width: u32,
+    pub height: u32,
+    /// Dirección de la imagen original en el protocolo de la aplicación.
+    pub image: String,
+    /// En orden de lectura.
+    pub regions: Vec<RegionView>,
+    pub panels: Vec<PanelView>,
+    pub revisions: SeenRevisions,
+    pub history: HistoryView,
+}
+
+/// Revisiones de lo que muestra una lectura. Cada edición las devuelve.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SeenRevisions {
+    pub chapter: String,
+    /// De la página y de las que comparten alguna nota con ella, por su ID.
+    #[ts(type = "Record<string, string>")]
+    pub pages: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RegionView {
+    pub id: String,
+    pub kind: RegionKind,
+    pub geometry: Geometry,
+    pub source_text: SourceText,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PanelView {
+    pub id: String,
+    pub geometry: Geometry,
+}
+
+/// Texto fuente de una región.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub enum SourceText {
+    /// Nadie lo ha escrito todavía.
+    Unset,
+    Set {
+        text: String,
+    },
+    /// El editor indicó que no hay texto.
+    Cleared,
+}
+
+/// En píxeles de la imagen de trabajo, con origen arriba a la izquierda (§4.2).
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Geometry {
+    pub bbox: Bounds,
+    pub contour: Option<Vec<Point>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Bounds {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Point {
+    pub x: f32,
+    pub y: f32,
+}
+
+macro_rules! region_kinds {
+    ($($name:ident),*) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+        #[serde(rename_all = "camelCase")]
+        pub enum RegionKind {
+            $($name),*
+        }
+
+        impl From<DomainKind> for RegionKind {
+            fn from(kind: DomainKind) -> Self {
+                match kind {
+                    $(DomainKind::$name => Self::$name),*
+                }
+            }
+        }
+
+        impl From<RegionKind> for DomainKind {
+            fn from(kind: RegionKind) -> Self {
+                match kind {
+                    $(RegionKind::$name => Self::$name),*
+                }
+            }
+        }
+    };
+}
+
+region_kinds!(
+    DialogueBubble,
+    ThoughtBubble,
+    NarrationBox,
+    SfxFloating,
+    BackgroundText,
+    Ignore
+);
+
+/// Lo que se puede deshacer y rehacer en el proyecto.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryView {
+    pub undo: Option<HistoryStep>,
+    pub redo: Option<HistoryStep>,
+}
+
+/// Edición que se puede deshacer o rehacer. La interfaz la devuelve tal cual
+/// la recibió.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HistoryStep {
+    pub target: String,
+    /// Revisiones de lo que cambió, en una forma que solo interpreta Rust.
+    pub seen: String,
+    /// Qué hizo, para mostrarlo: «cambiar el tipo».
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EditRequest {
+    pub page: String,
+    pub seen: SeenRevisions,
+    pub edit: PageEdit,
+}
+
+/// Ediciones del anotador. No aprueba, traduce ni ejecuta etapas.
+#[derive(Debug, Clone, PartialEq, Deserialize, TS)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum PageEdit {
+    CreateRegion {
+        kind: RegionKind,
+        shape: Shape,
+    },
+    /// Con una caja, la región se queda sin contorno.
+    SetRegionShape {
+        region: String,
+        shape: Shape,
+    },
+    SetRegionKind {
+        region: String,
+        kind: RegionKind,
+    },
+    /// `null` registra que la región no tiene texto.
+    SetSourceText {
+        region: String,
+        text: Option<String>,
+    },
+    /// Todas las regiones de la página en su orden nuevo.
+    OrderRegions {
+        regions: Vec<String>,
+    },
+    ArchiveRegion {
+        region: String,
+    },
+    CreatePanel {
+        shape: Shape,
+    },
+    SetPanelShape {
+        panel: String,
+        shape: Shape,
+    },
+    OrderPanels {
+        panels: Vec<String>,
+    },
+    ArchivePanel {
+        panel: String,
+    },
+}
+
+/// Forma que fija el editor. La caja de un contorno son sus límites.
+#[derive(Debug, Clone, PartialEq, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+pub enum Shape {
+    Box { bbox: Bounds },
+    Contour { points: Vec<Point> },
+}
+
+/// Resultado de una edición, ya guardada.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EditResult {
+    /// Página que cambió. Deshacer puede cambiar una distinta de la que se ve.
+    pub page_id: String,
+    /// La página leída después de guardar. `null` si no se pudo leer: el
+    /// cambio está guardado, así que hay que leerla y no repetirlo.
+    pub page: Option<PageView>,
+    /// Región o viñeta que creó o recuperó.
+    pub created: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::Path;
+
+    use ts_rs::Config;
+
+    use super::*;
+    use crate::error::{CommandError, ErrorCode};
+
+    /// Con esta variable, la prueba escribe el archivo en vez de compararlo.
+    /// La usa `npm run generate:types`.
+    const UPDATE: &str = "MUSUBI_UPDATE_TYPES";
+
+    fn declarations() -> String {
+        let config = Config::default();
+        let mut text = String::from(
+            "// Generado desde Rust con `npm run generate:types`. No se edita a mano.\n",
+        );
+        macro_rules! declare {
+            ($($name:ty),* $(,)?) => {
+                $(
+                    text.push_str("\nexport ");
+                    text.push_str(&<$name as TS>::decl(&config));
+                    text.push('\n');
+                )*
+            };
+        }
+        declare!(
+            ProjectView,
+            PageItem,
+            Unavailable,
+            Recovery,
+            PageView,
+            SeenRevisions,
+            RegionView,
+            PanelView,
+            SourceText,
+            Geometry,
+            Bounds,
+            Point,
+            RegionKind,
+            HistoryView,
+            HistoryStep,
+            EditRequest,
+            PageEdit,
+            Shape,
+            EditResult,
+            CommandError,
+            ErrorCode,
+        );
+        text
+    }
+
+    #[test]
+    fn generated_types_are_up_to_date() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/generated/types.ts");
+        let expected = declarations();
+        if std::env::var_os(UPDATE).is_some() {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, &expected).unwrap();
+        }
+        let found = fs::read_to_string(&path).unwrap_or_default();
+        assert!(
+            found.replace("\r\n", "\n") == expected,
+            "los tipos de TypeScript no están al día: ejecuta `npm run generate:types`"
+        );
+    }
+
+    #[test]
+    fn an_unknown_edit_or_field_is_rejected() {
+        for text in [
+            r#"{"type":"approveRegion","region":"01ARZ3NDEKTSV4RRFFQ69G5FAV"}"#,
+            r#"{"type":"setTranslation","region":"01ARZ3NDEKTSV4RRFFQ69G5FAV","text":"hola"}"#,
+            r#"{"type":"archiveRegion","region":"01ARZ3NDEKTSV4RRFFQ69G5FAV","force":true}"#,
+            r#"{"type":"setRegionKind","region":"01ARZ3NDEKTSV4RRFFQ69G5FAV","kind":"Approved"}"#,
+            r#"{"type":"createPanel","shape":{"type":"box","bbox":{"x":"0","y":0,"width":1,"height":1}}}"#,
+        ] {
+            assert!(serde_json::from_str::<PageEdit>(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn coordinates_cross_the_boundary_without_changes() {
+        for value in [0.1_f32, 1234.567, 16_383.998, 3.0] {
+            let sent = Point { x: value, y: 0.0 };
+            // JavaScript lee el texto como `f64` y lo vuelve a escribir.
+            let read: serde_json::Value =
+                serde_json::from_str(&serde_json::to_string(&sent).unwrap()).unwrap();
+            let back: Point = serde_json::from_str(&read.to_string()).unwrap();
+            assert_eq!(back, sent);
+        }
+    }
+}

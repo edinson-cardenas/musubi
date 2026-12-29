@@ -634,3 +634,56 @@ fn inspection_and_cleanup_do_not_follow_links_out_of_the_project() {
     common::remove_link(&page_link);
     common::remove_link(&assets_link);
 }
+
+#[test]
+fn a_bounded_read_rejects_a_resource_by_its_registered_size() {
+    let fixture = fixture();
+    let published = fixture.asset("source-1");
+    let source = common::asset_ref(&published, AssetRole::SourceImage);
+    let project = &fixture.project;
+    let bytes = project.read_asset(&source).unwrap();
+    let byte_len = published.byte_len();
+    let too_large = |byte_len, max_bytes| StoreError::AssetTooLarge {
+        byte_len,
+        max_bytes,
+    };
+
+    assert_eq!(project.read_asset_within(&source, byte_len), Ok(bytes));
+    assert_eq!(
+        project.read_asset_within(&source, byte_len - 1),
+        Err(too_large(byte_len, byte_len - 1))
+    );
+
+    // Un archivo mayor que su tamaño registrado no se lee, aunque quepa.
+    let path = asset_path(&fixture.root, &published);
+    make_writable(&path);
+    std::fs::write(&path, [0; 4096]).unwrap();
+    for limit in [byte_len, u64::MAX] {
+        assert_eq!(
+            project.read_asset_within(&source, limit),
+            Err(StoreError::CorruptAsset)
+        );
+    }
+
+    // La base declara un tamaño imposible: reservarlo haría fallar el proceso.
+    let huge = 1_u64 << 50;
+    let raw = rusqlite::Connection::open(fixture.root.join(PROJECT_DATABASE)).unwrap();
+    raw.execute_batch(&format!(
+        "DROP TRIGGER assets_immutable_update; UPDATE assets SET byte_len = {huge};"
+    ))
+    .unwrap();
+    assert_eq!(
+        project.read_asset_within(&source, u64::MAX),
+        Err(StoreError::CorruptAsset)
+    );
+    // El límite se comprueba antes de buscar el archivo.
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(
+        project.read_asset_within(&source, huge - 1),
+        Err(too_large(huge, huge - 1))
+    );
+    assert_eq!(
+        project.read_asset_within(&source, huge),
+        Err(StoreError::MissingAsset)
+    );
+}

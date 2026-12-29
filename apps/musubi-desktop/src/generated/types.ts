@@ -1,0 +1,104 @@
+// Generado desde Rust con `npm run generate:types`. No se edita a mano.
+
+export type ProjectView = { 
+/**
+ * Nombre de su carpeta, sin la extensión.
+ */
+name: string, 
+/**
+ * Etiqueta del idioma de origen, por ejemplo `ja`.
+ */
+sourceLanguage: string, 
+/**
+ * En orden, también las que faltan por importar.
+ */
+pages: Array<PageItem>, 
+/**
+ * Está en una carpeta de OneDrive, que puede dañar su base.
+ */
+synced: boolean, };
+
+export type PageItem = { id: string, number: number, regions: number, panels: number, 
+/**
+ * Por qué no se puede abrir. `null` si está disponible.
+ */
+unavailable: Unavailable | null, };
+
+export type Unavailable = { reason: string, recovery: Recovery, };
+
+export type Recovery = "replace" | "repeat";
+
+export type PageView = { id: string, number: number, 
+/**
+ * Tamaño de la imagen de trabajo, en píxeles.
+ */
+width: number, height: number, 
+/**
+ * Dirección de la imagen original en el protocolo de la aplicación.
+ */
+image: string, 
+/**
+ * En orden de lectura.
+ */
+regions: Array<RegionView>, panels: Array<PanelView>, revisions: SeenRevisions, history: HistoryView, };
+
+export type SeenRevisions = { chapter: string, 
+/**
+ * De la página y de las que comparten alguna nota con ella, por su ID.
+ */
+pages: Record<string, string>, };
+
+export type RegionView = { id: string, kind: RegionKind, geometry: Geometry, sourceText: SourceText, };
+
+export type PanelView = { id: string, geometry: Geometry, };
+
+export type SourceText = { "state": "unset" } | { "state": "set", text: string, } | { "state": "cleared" };
+
+export type Geometry = { bbox: Bounds, contour: Array<Point> | null, };
+
+export type Bounds = { x: number, y: number, width: number, height: number, };
+
+export type Point = { x: number, y: number, };
+
+export type RegionKind = "dialogueBubble" | "thoughtBubble" | "narrationBox" | "sfxFloating" | "backgroundText" | "ignore";
+
+export type HistoryView = { undo: HistoryStep | null, redo: HistoryStep | null, };
+
+export type HistoryStep = { target: string, 
+/**
+ * Revisiones de lo que cambió, en una forma que solo interpreta Rust.
+ */
+seen: string, 
+/**
+ * Qué hizo, para mostrarlo: «cambiar el tipo».
+ */
+label: string, };
+
+export type EditRequest = { page: string, seen: SeenRevisions, edit: PageEdit, };
+
+export type PageEdit = { "type": "createRegion", kind: RegionKind, shape: Shape, } | { "type": "setRegionShape", region: string, shape: Shape, } | { "type": "setRegionKind", region: string, kind: RegionKind, } | { "type": "setSourceText", region: string, text: string | null, } | { "type": "orderRegions", regions: Array<string>, } | { "type": "archiveRegion", region: string, } | { "type": "createPanel", shape: Shape, } | { "type": "setPanelShape", panel: string, shape: Shape, } | { "type": "orderPanels", panels: Array<string>, } | { "type": "archivePanel", panel: string, };
+
+export type Shape = { "type": "box", bbox: Bounds, } | { "type": "contour", points: Array<Point>, };
+
+export type EditResult = { 
+/**
+ * Página que cambió. Deshacer puede cambiar una distinta de la que se ve.
+ */
+pageId: string, 
+/**
+ * La página leída después de guardar. `null` si no se pudo leer: el
+ * cambio está guardado, así que hay que leerla y no repetirlo.
+ */
+page: PageView | null, 
+/**
+ * Región o viñeta que creó o recuperó.
+ */
+created: string | null, };
+
+export type CommandError = { code: ErrorCode, message: string, 
+/**
+ * Qué puede hacer el usuario, si se sabe.
+ */
+hint: string | null, };
+
+export type ErrorCode = "noProject" | "open" | "stale" | "missing" | "rejected" | "busy" | "storage" | "internal";

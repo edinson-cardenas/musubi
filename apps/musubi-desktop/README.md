@@ -1,0 +1,46 @@
+# Musubi Desktop
+
+Aplicación de escritorio con Tauri 2 y React. Por ahora es el anotador del
+Sprint 2: abre un proyecto creado con `musubi run` y marca sus regiones, viñetas
+y textos.
+
+Hace falta Windows con WebView2, Node 24 o posterior y el Rust que fija
+`rust-toolchain.toml`. Las órdenes se ejecutan en esta carpeta.
+
+## Desarrollo
+
+```console
+npm ci --ignore-scripts
+npm run tauri -- dev
+```
+
+En una compilación de depuración, `MUSUBI_DESKTOP_PROJECT` indica la carpeta
+`.musubi` que abre el botón «Abrir un proyecto», sin mostrar el selector.
+
+| Orden | Qué hace |
+| --- | --- |
+| `npm run typecheck` | Comprueba los tipos de TypeScript |
+| `npm test` | Pruebas de la interfaz |
+| `npm run generate:types` | Genera `src/generated/types.ts` a partir de Rust |
+| `cargo test --locked -p musubi-desktop` | Pruebas del backend. No necesita la interfaz compilada |
+
+`npm run test:e2e` crea un proyecto con páginas sintéticas y recorre con él la
+aplicación real. Antes hay que compilar los dos programas en modo de depuración:
+
+```console
+cargo build --locked -p musubi-cli
+npm run tauri -- build --debug --no-bundle
+npm run test:e2e
+```
+
+El proyecto y las capturas quedan en `target/e2e`.
+
+## Compilar
+
+```console
+npm run tauri -- build --debug --no-bundle
+npm run tauri -- build --no-bundle
+```
+
+El ejecutable queda en `target/debug` o `target/release`, en la raíz del
+repositorio. Todavía no hay instalador.

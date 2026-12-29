@@ -1,0 +1,255 @@
+import { type ReactNode, type Ref, useEffect, useRef } from "react";
+import type { Geometry, PageView, RegionKind, RegionView, Shape } from "../generated/types";
+import { boxShape, MIN_SIDE, shapeOf, translate } from "../lib/geometry";
+import { kindInfo, PANEL_COLOR } from "../lib/kinds";
+import { KindPicker, NumberField, TextField, type TextFieldHandle } from "./Fields";
+import { Icon } from "./Icon";
+import { OrderList } from "./OrderList";
+
+export interface InspectorProps {
+  page: PageView;
+  /** La página está cambiando y no se puede empezar nada en ella. */
+  locked: boolean;
+  selected: string | null;
+  language: string;
+  newKind: RegionKind;
+  textField: Ref<TextFieldHandle>;
+  stableKey: (id: string) => string;
+  onSelect: (id: string) => void;
+  onNewKind: (kind: RegionKind) => void;
+  onKind: (region: string, kind: RegionKind) => void;
+  onText: (region: string, text: string | null) => void;
+  onShape: (id: string, shape: Shape) => void;
+  onRemove: (id: string) => void;
+  onOrderRegions: (ids: string[]) => void;
+  onOrderPanels: (ids: string[]) => void;
+  onAnnounce: (message: string) => void;
+}
+
+export function Inspector(props: InspectorProps) {
+  const { page, selected, stableKey, onSelect, onAnnounce } = props;
+  const region = page.regions.findIndex(({ id }) => id === selected);
+  const panel = page.panels.findIndex(({ id }) => id === selected);
+  const aside = useRef<HTMLElement>(null);
+  useEffect(() => {
+    // Al elegir en el lienzo, sus propiedades quedan a la vista.
+    const element = aside.current;
+    if (element && !element.contains(document.activeElement)) element.scrollTop = 0;
+  }, [selected]);
+  return (
+    <aside ref={aside} className="inspector" inert={props.locked} aria-label="Propiedades">
+      {region >= 0 ? (
+        <RegionProperties
+          // Lo que se está escribiendo en un campo es de este elemento.
+          key={stableKey(page.regions[region]!.id)}
+          {...props}
+          region={page.regions[region]!}
+          position={region + 1}
+        />
+      ) : panel >= 0 ? (
+        <Properties
+          key={stableKey(page.panels[panel]!.id)}
+          {...props}
+          id={page.panels[panel]!.id}
+          title={`Viñeta ${panel + 1}`}
+          geometry={page.panels[panel]!.geometry}
+        />
+      ) : (
+        <section className="properties">
+          <header>
+            <h2>Regiones nuevas</h2>
+          </header>
+          <div className="field">
+            <span className="label">Tipo</span>
+            <KindPicker value={props.newKind} onChange={props.onNewKind} />
+          </div>
+        </section>
+      )}
+      <div className="lists">
+        <h2>
+          Regiones <span className="count">{page.regions.length}</span>
+        </h2>
+        {page.regions.length > 0 ? (
+          <OrderList
+            selected={selected}
+            onSelect={onSelect}
+            onOrder={props.onOrderRegions}
+            onAnnounce={onAnnounce}
+            rows={page.regions.map((item, index) => ({
+              id: item.id,
+              key: stableKey(item.id),
+              name: `Región ${index + 1}`,
+              color: kindInfo(item.kind).color,
+              content: <RegionSummary region={item} language={props.language} />,
+            }))}
+          />
+        ) : (
+          <p className="empty">
+            Elige <b>Región</b> (M) y arrastra sobre un globo, o <b>Contorno</b> (P) para seguir su
+            forma.
+          </p>
+        )}
+        <h2>
+          Viñetas <span className="count">{page.panels.length}</span>
+        </h2>
+        {page.panels.length > 0 ? (
+          <OrderList
+            square
+            selected={selected}
+            onSelect={onSelect}
+            onOrder={props.onOrderPanels}
+            onAnnounce={onAnnounce}
+            rows={page.panels.map((item, index) => ({
+              id: item.id,
+              key: stableKey(item.id),
+              name: `Viñeta ${index + 1}`,
+              color: PANEL_COLOR,
+              content: (
+                <span className="summary quiet">
+                  {Math.round(item.geometry.bbox.width)} × {Math.round(item.geometry.bbox.height)}
+                </span>
+              ),
+            }))}
+          />
+        ) : (
+          <p className="empty">
+            Elige <b>Viñeta</b> (K) y arrastra de una esquina a otra.
+          </p>
+        )}
+      </div>
+    </aside>
+  );
+}
+
+function RegionSummary({ region, language }: { region: RegionView; language: string }) {
+  const { sourceText, kind } = region;
+  if (sourceText.state === "set") {
+    return (
+      <span className="summary" lang={language}>
+        {sourceText.text}
+      </span>
+    );
+  }
+  return (
+    <span className="summary quiet">
+      {kindInfo(kind).label} · {sourceText.state === "cleared" ? "sin texto" : "falta el texto"}
+    </span>
+  );
+}
+
+function RegionProperties(props: InspectorProps & { region: RegionView; position: number }) {
+  const { region, position } = props;
+  return (
+    <Properties
+      {...props}
+      id={region.id}
+      title={`Región ${position}`}
+      geometry={region.geometry}
+      actions={
+        region.geometry.contour && (
+          <button
+            type="button"
+            className="link"
+            onClick={() => props.onShape(region.id, boxShape(region.geometry.bbox))}
+          >
+            Quitar contorno
+          </button>
+        )
+      }
+    >
+      <div className="field">
+        <span className="label">Tipo</span>
+        <KindPicker value={region.kind} onChange={(kind) => props.onKind(region.id, kind)} />
+      </div>
+      <TextField
+        ref={props.textField}
+        value={region.sourceText}
+        language={props.language}
+        onSave={(text) => props.onText(region.id, text)}
+      />
+    </Properties>
+  );
+}
+
+function Properties({
+  id,
+  title,
+  geometry,
+  actions,
+  children,
+  page,
+  onShape,
+  onRemove,
+}: InspectorProps & {
+  id: string;
+  title: string;
+  geometry: Geometry;
+  actions?: ReactNode;
+  children?: ReactNode;
+}) {
+  const { bbox, contour } = geometry;
+  const shift = (dx: number, dy: number) => onShape(id, shapeOf(translate(geometry, dx, dy, page)));
+  const measure = (change: Partial<typeof bbox>) => onShape(id, boxShape({ ...bbox, ...change }));
+  return (
+    <section className="properties">
+      <header>
+        <h2>{title}</h2>
+        <button
+          type="button"
+          className="tool small"
+          title={`Quitar ${title.toLowerCase()} (Supr)`}
+          aria-label={`Quitar ${title.toLowerCase()}`}
+          aria-keyshortcuts="Delete"
+          onClick={() => onRemove(id)}
+        >
+          <Icon name="remove" />
+        </button>
+      </header>
+      {children}
+      <div className="field">
+        <div className="label">
+          {contour ? `Contorno de ${contour.length} puntos` : "Caja, en píxeles"}
+          {actions}
+        </div>
+        <div className="measures">
+          <NumberField
+            label="X"
+            name="Distancia al borde izquierdo"
+            value={bbox.x}
+            min={0}
+            max={Math.floor(page.width - bbox.width)}
+            onChange={(x) => shift(x - bbox.x, 0)}
+          />
+          <NumberField
+            label="Y"
+            name="Distancia al borde superior"
+            value={bbox.y}
+            min={0}
+            max={Math.floor(page.height - bbox.height)}
+            onChange={(y) => shift(0, y - bbox.y)}
+          />
+          {!contour && (
+            <>
+              <NumberField
+                label="An"
+                name="Ancho"
+                value={bbox.width}
+                min={MIN_SIDE}
+                max={Math.floor(page.width - bbox.x)}
+                onChange={(width) => measure({ width })}
+              />
+              <NumberField
+                label="Al"
+                name="Alto"
+                value={bbox.height}
+                min={MIN_SIDE}
+                max={Math.floor(page.height - bbox.y)}
+                onChange={(height) => measure({ height })}
+              />
+            </>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}

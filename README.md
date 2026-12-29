@@ -1,49 +1,85 @@
+<div align="center">
+
+<img src="apps/musubi-desktop/src-tauri/icons/icon.svg" width="88" alt="Logo de Musubi">
+
 # Musubi
 
-Musubi traduce y rotula manga del japonés o del inglés al español. Ofrece una CLI y prepara un editor para Windows. El recorrido previsto importa un capítulo y pasa por OCR, limpieza, traducción, maquetación y revisión humana hasta un PDF web aprobado. El arte original se conserva y una etapa automática nunca sobrescribe una edición humana.
+**Traduce y rotula manga al español sin perder el arte original**
 
-## Estado
+<img alt="Estado de la CI" src="https://img.shields.io/github/actions/workflow/status/edinson-cardenas/musubi/ci.yml?branch=main&label=CI&style=for-the-badge">
+<img alt="Avance: 15 de 47 tareas" src="https://img.shields.io/badge/avance-15%20de%2047-ff8a3c?style=for-the-badge">
+<img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-10668c?style=for-the-badge">
+<img alt="Licencia MIT o Apache 2.0" src="https://img.shields.io/badge/licencia-MIT%20%7C%20Apache--2.0-5a1a5c?style=for-the-badge">
 
-El Sprint 1 está completo. La CLI crea un proyecto desde una carpeta de imágenes PNG, JPG, JPEG o WEBP o desde un PDF, lo reanuda tras una interrupción, lo inspecciona por página, guarda informes y exporta un borrador. También instala y verifica los modelos y PDFium. Los proyectos se guardan en SQLite. El orquestador reanuda ejecuciones y admite ediciones con historial, deshacer y aprobación.
+[Funciones](#funciones) · [Anotador](#anotador) · [Primeros pasos](#primeros-pasos) · [Estado](#estado) · [Documentación](#documentación)
 
-El Sprint 2 está en curso. La importación de carpetas y de PDF está verificada: convierte las páginas a sRGB, aplica su orientación y su resolución, y una página dañada no detiene las demás. De un PDF se extrae la imagen original cuando reproduce la página; si no, la página se renderiza.
+</div>
 
-La detección, el OCR, la limpieza y la traducción todavía no están implementados. El recorrido completo se prueba con etapas sintéticas.
+> [!IMPORTANT]
+> Musubi está en desarrollo. Hoy importa capítulos y permite anotarlos a mano. La detección, el OCR, la limpieza y la traducción todavía no están implementados.
 
-| Tarea | Estado |
-|-------|--------|
-| S0.1 Workspace y CI de Windows | Verificada |
-| S0.2 Manifiesto e instalación de modelos | Verificada |
-| S0.3 Recorrido sintético de CLI a PDF | Verificada |
-| S0.4 Inferencia CPU y variantes Windows | Verificada |
-| S0.5 Escena, PDF y segmentación preliminar | Verificada |
-| S0.6 Revisión de Koharu | Verificada |
-| S1.1 Dominio y contratos de etapa | Verificada |
-| S1.2 Bases SQLite y recursos inmutables | Verificada |
-| S1.3 Reconciliación y orden editorial | Verificada |
-| S1.4 Orquestación, caché y reanudación | Verificada |
-| S1.5 Comandos editoriales e historial | Verificada |
-| S1.6 Creación, reanudación e inspección en CLI | Verificada |
-| S2.1 Ingesta de carpetas | Verificada |
-| S2.2 Ingesta de PDF | Verificada |
+![Tres capturas del anotador de Musubi: la página completa en tema oscuro, la misma en tema claro y un contorno ampliado](docs/imagenes/portada.webp)
 
-La evidencia de cada tarea está en los registros del [Sprint 0](docs/validacion/sprint-0.md), del [Sprint 1](docs/validacion/sprint-1.md) y del [Sprint 2](docs/validacion/sprint-2.md).
+<h2 align="center" id="funciones">Funciones</h2>
 
-## Documentación
+<table>
+<tr>
+<td width="50%" valign="top">
 
-- [Especificación técnica](contexto.md), versión 2.3: alcance, reglas editoriales, arquitectura y modelo de datos.
-- [Plan de trabajo](plan-de-trabajo.md): tareas por sprint, dependencias y criterios de cierre.
-- [Desarrollo](docs/desarrollo.md): entorno de Windows, comprobaciones locales y flujo de ramas y pull requests.
+**Importar**
 
-## Estructura
+- **Carpetas y PDF:** PNG, JPG y WEBP con su color, orientación y resolución.
+- **Páginas dañadas:** no detienen las demás. Al sustituir el archivo, solo se reintenta esa página.
+- **Original intacto:** la imagen importada no se modifica nunca.
 
-| Ruta | Contenido |
-|------|-----------|
-| `crates/` | Workspace de Rust. Sus miembros incluyen `musubi-cli`, `musubi-domain`, `musubi-store`, `musubi-ingest`, `musubi-vision`, `musubi-typeset` y `musubi-pipeline`. `musubi-agents` está reservado para el Sprint 5 |
-| `apps/musubi-desktop/` | Reservado para el editor Tauri con React y TypeScript |
-| `models/` | Manifiesto de modelos y bibliotecas nativas. Se descargan con `musubi init-models` y no se versionan |
-| `experiments/` | Ensayos y scripts de evidencia del Sprint 0 |
-| `docs/` | Guía de desarrollo y registros de validación |
+**Anotar**
+
+- **Viñetas, globos y onomatopeyas**, con su orden de lectura.
+- **Contornos punto a punto** que siguen la forma del globo.
+- **Texto original** y tipo de cada región.
+
+</td>
+<td width="50%" valign="top">
+
+**Proyecto**
+
+- **Reanudación:** continúa donde se quedó tras una interrupción.
+- **Historial:** deshacer y rehacer, también después de cerrar.
+- **Ediciones protegidas:** una etapa automática nunca sobrescribe lo que cambias a mano.
+- **Inspección:** estado de cada página y lo que falta por revisar.
+
+**Interfaz y privacidad**
+
+- **Tema claro u oscuro**, según Windows.
+- **Trabajo local:** Musubi importa y anota en tu equipo, sin enviar el capítulo a ningún servicio.
+- **Borrador en PDF** marcado como tal, por ahora con el arte original.
+
+</td>
+</tr>
+</table>
+
+**Lo que viene:** detección de globos, OCR, limpieza del texto, traducción con contexto del capítulo, rotulación con estilo sugerido y revisión humana hasta un PDF aprobado.
+
+<h2 align="center" id="anotador">Anotador</h2>
+
+<table>
+<tr>
+<td width="50%"><img src="docs/imagenes/anotador-claro.webp" alt="El anotador en tema claro, con viñetas y globos numerados y el texto japonés en el panel derecho"></td>
+<td width="50%"><img src="docs/imagenes/anotador-oscuro.webp" alt="El mismo anotador en tema oscuro"></td>
+</tr>
+<tr>
+<td align="center">Tema claro</td>
+<td align="center">Tema oscuro</td>
+</tr>
+</table>
+
+<div align="center">
+<img src="docs/imagenes/contorno.webp" width="70%" alt="Contorno de un globo ampliado, con sus vértices, y el panel con el tipo y el texto de la región">
+
+Contorno de un globo, con vértices que se mueven, se añaden y se quitan
+</div>
+
+Las capturas son de la aplicación real, con páginas de muestra dibujadas para el proyecto. La [guía de anotación](docs/desarrollo.md#anotar-páginas-en-desktop) explica cómo usarlo.
 
 ## Primeros pasos
 
@@ -63,7 +99,66 @@ cargo run --locked -p musubi-cli -- init-models
 cargo test --locked --workspace
 ```
 
+Para abrir el anotador hace falta además Node 24:
+
+```powershell
+cd apps/musubi-desktop
+npm ci --ignore-scripts
+npm run tauri -- dev
+```
+
 Las comprobaciones completas y la preparación del entorno se describen en [docs/desarrollo.md](docs/desarrollo.md).
+
+## Estado
+
+| Sprint | Contenido | Tareas verificadas |
+|--------|-----------|--------------------|
+| 0 | Base técnica y pruebas de riesgo | 6 de 6 |
+| 1 | Proyectos, historial, reanudación y CLI | 6 de 6 |
+| 2 | Importación, anotador y corpus de prueba | 3 de 4 |
+
+El recorrido completo se prueba con etapas sintéticas hasta que lleguen la detección, el OCR, la limpieza y la traducción.
+
+<details>
+<summary>Detalle por tarea</summary>
+
+| Tarea | Estado |
+|-------|--------|
+| S0.1 Workspace y CI de Windows | Verificada |
+| S0.2 Manifiesto e instalación de modelos | Verificada |
+| S0.3 Recorrido sintético de CLI a PDF | Verificada |
+| S0.4 Inferencia CPU y variantes Windows | Verificada |
+| S0.5 Escena, PDF y segmentación preliminar | Verificada |
+| S0.6 Revisión de Koharu | Verificada |
+| S1.1 Dominio y contratos de etapa | Verificada |
+| S1.2 Bases SQLite y recursos inmutables | Verificada |
+| S1.3 Reconciliación y orden editorial | Verificada |
+| S1.4 Orquestación, caché y reanudación | Verificada |
+| S1.5 Comandos editoriales e historial | Verificada |
+| S1.6 Creación, reanudación e inspección en CLI | Verificada |
+| S2.1 Ingesta de carpetas | Verificada |
+| S2.2 Ingesta de PDF | Verificada |
+| S2.3 Anotador Desktop mínimo | Verificada |
+
+</details>
+
+La evidencia de cada tarea está en los registros del [Sprint 0](docs/validacion/sprint-0.md), del [Sprint 1](docs/validacion/sprint-1.md) y del [Sprint 2](docs/validacion/sprint-2.md).
+
+## Documentación
+
+- [Especificación técnica](contexto.md), versión 2.3: alcance, reglas editoriales, arquitectura y modelo de datos.
+- [Plan de trabajo](plan-de-trabajo.md): tareas por sprint, dependencias y criterios de cierre.
+- [Desarrollo](docs/desarrollo.md): entorno de Windows, comprobaciones locales y flujo de ramas y pull requests.
+
+## Estructura
+
+| Ruta | Contenido |
+|------|-----------|
+| `crates/` | Workspace de Rust. Sus miembros incluyen `musubi-cli`, `musubi-domain`, `musubi-store`, `musubi-ingest`, `musubi-vision`, `musubi-typeset` y `musubi-pipeline`. `musubi-agents` está reservado para el Sprint 5 |
+| `apps/musubi-desktop/` | Editor de escritorio con Tauri, React y TypeScript |
+| `models/` | Manifiesto de modelos y bibliotecas nativas. Se descargan con `musubi init-models` y no se versionan |
+| `experiments/` | Ensayos y scripts de evidencia del Sprint 0 |
+| `docs/` | Guía de desarrollo, registros de validación e imágenes |
 
 ## Licencia
 

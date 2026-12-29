@@ -10,8 +10,10 @@ on:
 permissions:
   contents: read
 
+# La protección de `main` exige `rust`, que solo se aprueba si lo hacen los
+# demás trabajos.
 jobs:
-  rust:
+  crates:
     runs-on: windows-2025
     timeout-minutes: 20
     defaults:
@@ -27,21 +29,17 @@ jobs:
       - name: Comprobar formato
         run: cargo fmt --all -- --check
       - name: Comprobar compilación
-        run: cargo check --locked --workspace
+        run: cargo check --locked --workspace --exclude musubi-desktop
       - name: Ejecutar Clippy
-        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+        run: cargo clippy --locked --workspace --exclude musubi-desktop --all-targets --all-features -- -D warnings
       - name: Instalar los recursos del manifiesto
         run: cargo run --locked --quiet -p musubi-cli -- init-models
       - name: Ejecutar pruebas
         env:
           MUSUBI_S0_DRAFT_ARTIFACT_DIR: ${{ runner.temp }}/musubi-s0-draft
-        run: cargo test --locked --workspace
+        run: cargo test --locked --workspace --exclude musubi-desktop
       - name: Comprobar inferencia CPU con ONNX Runtime
         run: ./scripts/test-s0-inference.ps1
-      - name: Instalar cargo-deny
-        run: cargo install --locked --version 0.22.2 cargo-deny
-      - name: Comprobar dependencias
-        run: cargo deny --locked check
       - name: Conservar el borrador sintético y su evidencia
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -50,3 +48,80 @@ jobs:
           path: |
             ${{ runner.temp }}/musubi-s0-draft/s0-draft-BORRADOR.pdf
             ${{ runner.temp }}/musubi-s0-draft/s0-draft-evidence.json
+
+  dependencias:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Obtener el código
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Instalar cargo-deny
+        run: cargo install --locked --version 0.22.2 cargo-deny
+      - name: Comprobar dependencias
+        run: cargo deny --locked check
+
+  escritorio:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: apps/musubi-desktop
+    steps:
+      - name: Obtener el código
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Instalar Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.22.1
+      - name: Instalar los paquetes de npm
+        run: npm ci --ignore-scripts
+      - name: Comprobar que los tipos generados están al día
+        run: |
+          npm run generate:types
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git add --intent-to-add .
+          git diff --exit-code -- .
+      - name: Comprobar los tipos
+        run: npm run typecheck
+      - name: Probar la interfaz
+        run: npm test
+      - name: Ejecutar Clippy
+        run: cargo clippy --locked -p musubi-desktop --all-targets -- -D warnings
+      - name: Probar el backend
+        run: cargo test --locked -p musubi-desktop
+      - name: Compilar la aplicación
+        run: npm run tauri -- build --debug --no-bundle
+      - name: Compilar la CLI que crea el proyecto del recorrido
+        run: cargo build --locked -p musubi-cli
+      - name: Anotar, cerrar y reabrir una página en la aplicación
+        run: npm run test:e2e -- "${{ runner.temp }}/musubi-e2e"
+      - name: Conservar las capturas del recorrido
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: recorrido-escritorio
+          if-no-files-found: ignore
+          path: ${{ runner.temp }}/musubi-e2e
+
+  rust:
+    if: always()
+    needs: [crates, dependencias, escritorio]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Exigir que todos los trabajos se aprueben
+        env:
+          RESULTADOS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTADOS"
+          for resultado in $RESULTADOS; do
+            [ "$resultado" = success ] || exit 1
+          done

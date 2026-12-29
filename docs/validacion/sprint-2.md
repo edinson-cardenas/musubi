@@ -173,3 +173,79 @@ La salida está en `target/s2-2/comprobaciones-final.txt`.
 - Tras completar un proyecto con una copia reparada, volver al PDF dañado da error. Se puede seguir sin `--input`.
 - El bloqueo del PDF y de la biblioteca mientras se leen solo existe en Windows, la única plataforma con PDFium fijada.
 - Las pruebas no se han ejecutado en Linux ni macOS.
+
+## S2.3 Anotador Desktop
+
+Verificación del 2026-12-29 en Windows x64 con Rust 1.100.0 y Node 24.22.1. El SHA-256 del lockfile probado es `800D0E2B22A320D86625F6DBF8AED0542FD52A7DC8E9983EFDC19755CA7C4B6B`. Implementaron `desktop-ui` (aplicación), `pipeline-cli` (lectura acotada de la imagen y regla de ubicación) y `domain-store` (lectura acotada de recursos).
+
+**Decisiones del usuario (2026-12-28).** Están en [contexto.md](../../contexto.md) §6.9 y §8.
+
+| Asunto | Decisión |
+|--------|----------|
+| Dependencias | Tauri 2, React, Konva, TypeScript y Vite con versiones fijas. MPL-2.0 se admite solo para los paquetes de Tauri que la usan |
+| Aspecto | Cuidado, con distribución fija y tema claro u oscuro según Windows. La personalización llega con el editor completo |
+| Contornos | Punto a punto, con vértices que se mueven, se añaden y se quitan |
+| Máscaras de texto | Se pintan con otro programa. S2.4 define su formato |
+
+**Criterios técnicos del coordinador y de los responsables.**
+- Una región nueva entra en el orden provisional del dominio (de arriba abajo y de derecha a izquierda), no al final.
+- Las cajas y los puntos se ajustan a píxeles enteros.
+- La herramienta de contorno no sustituye uno que ya existe.
+- Deshacer un cambio de otra página lleva a esa página.
+- Desktop aplica la regla de ubicación de la CLI (§4.5): rechaza las rutas de red y avisa en OneDrive. La regla está ahora en `musubi-pipeline`.
+- La CI se reparte en `crates`, `dependencias` y `escritorio`. `rust`, la comprobación que exige `main`, se aprueba solo si se aprueban los tres.
+
+**Diseño.**
+- **Guardado.** La interfaz envía las ediciones de una en una, cada una con su página y las revisiones que vio. Un cambio cuenta como guardado cuando lo confirma la base. Mientras se deshace o se cambia de página no se admiten ediciones. Si falla, el cambio se conserva y se puede repetir o descartar.
+- **Relectura.** Un cambio guardado cuya página no se puede volver a leer no se repite: se ofrece leerla otra vez, y lo que se escriba mientras tanto espera en la cola.
+- **Cierre.** La ventana espera al guardado. Si tarda más de 5 segundos, deja elegir entre esperar y cerrar. Solo se cierra sin esperar si la interfaz no responde.
+- **Imágenes.** Llegan por un protocolo propio que solo sirve páginas del proyecto abierto. Antes de leerlas se comprueban el tamaño registrado, la cabecera, las dimensiones y el límite de 128 MiB ya decodificadas, porque el proyecto puede ser de otra persona.
+- **Aislamiento.** Política de contenido estricta, solo los permisos que usa la ventana, modo privado y sin autorrelleno. WebView2 arranca sin resolución de nombres: rechazar una navegación no evitaba que la petición saliera.
+- **Trazas.** Solo operación y código de error. El aviso de pánico no muestra su mensaje.
+
+**Criterio de cierre.**
+- `npm run test:e2e` recorre la aplicación real: anota una página, cambia el zoom, la guarda, cierra y reabre. Resultado: «Reabierta igual: 8 regiones y 4 viñetas, con el mismo orden e ID». Se ejecuta también en la CI.
+- La comprobación de tipos y la compilación de Desktop se aprueban en Windows.
+
+**Comprobaciones sobre el código definitivo.**
+
+| Comprobación | Resultado |
+|--------------|-----------|
+| `cargo fmt --all -- --check` | Aprobada |
+| `cargo clippy` de todo el workspace, con `--all-targets` y `-D warnings` (`--all-features` salvo en Desktop) | Aprobada |
+| `cargo test --locked` de todo el workspace | Aprobada. 1010 pruebas superadas (981 de los crates y 29 de Desktop) y 12 ignoradas (procesos hijos y mediciones manuales) |
+| `npm run typecheck`, `npm test` y `npm run build` | Aprobadas. 94 pruebas |
+| `npm run generate:types` | Sin diferencias |
+| `npm run tauri -- build --debug --no-bundle` y `npm run test:e2e` | Aprobadas |
+| `cargo deny --locked check` | Aprobada |
+| Licencias de npm, leídas de `package-lock.json` | MIT, Apache-2.0, ISC y BSD-3-Clause |
+| `cargo metadata --locked --format-version 1 --no-deps` | Desktop solo depende de `musubi-pipeline`, conforme a §3.1 |
+
+La salida está en `target/s2-3/comprobaciones/`.
+
+**Medida.** En un capítulo de 40 páginas y 480 regiones, con la compilación de depuración, guardar una edición tarda 58 ms de mediana y 73 ms como máximo, y leer una página, 2,6 ms. Es una medición de una versión anterior a las últimas correcciones, que no cambian ese camino.
+
+**Errores introducidos a propósito.** En una copia aparte, sobre la versión que aprobaron los revisores.
+- Interfaz: 31, de los que se detectan 30. El otro es equivalente: usa la página a la vista en lugar de la de la edición, y siempre coinciden cuando se envía.
+- Backend, pipeline y ubicación: 23, todos detectados. Cuatro pasaban inadvertidos hasta la segunda ronda.
+- Aplicación real, con `npm run test:e2e`: 7, todos detectados. Son no guardar un texto borrado, no entregar el texto al cerrar, sustituir mal un contorno, quitar el permiso de editar, admitir `http:` en la política de contenido, arrancar con red y conservar el perfil de WebView2.
+- El primero de esos siete falló al principio por otro motivo: el recorrido no esperaba a que la aplicación conociera la nueva densidad de pantalla. Se repitió tres veces, y las tres falló en su propia comprobación. La espera se corrigió después.
+
+**Revisiones.** `spec-conformance`, `rust-quality`, `test-qa` y `security-privacy`.
+- **Primera ronda.** No aprobó ninguna. Bloqueaban un cambio que podía guardarse en otra página al editar mientras se deshacía, cambios de la cola que se perdían o se reordenaban, y la imagen de un proyecto ajeno sin límite de tamaño.
+- **Segunda ronda.** Aprobaron todas menos `rust-quality`: al quitar algo recién dibujado mientras fallaba otro guardado, «Descartar» dejaba de funcionar.
+- **Confirmación.** Aprobaron `rust-quality`, `spec-conformance` y `test-qa` sobre la versión corregida. `security-privacy` había aprobado en la segunda ronda, con la condición de que las pruebas del workspace terminaran sin fallos, ya cumplida. Los retoques posteriores (las esperas del recorrido y el texto de un aviso) los comprobó el coordinador.
+
+**Pendiente.**
+- S2.4: una forma de saber qué carpeta corresponde a cada página. Hasta entonces, para pintar una máscara hay que abrir las imágenes y reconocerla.
+- S7.4: avisos de licencia de los paquetes MPL-2.0, de los de npm y del cargador de WebView2; comprobación de las licencias de npm en la CI; decidir sobre los informes de fallo de WebView2. Si Windows lo permite, los envía a Microsoft y podrían contener texto o imágenes del capítulo. Tauri no ofrece un ajuste para desactivarlos.
+- S7.2: mientras falta releer una página guardada, «Deshacer» puede nombrar un paso anterior al que se deshará, y la pregunta al salir puede hablar de «un cambio sin guardar» cuando solo espera un deshacer.
+- En una de las primeras ejecuciones del recorrido, una viñeta arrastrada no quedó donde se esperaba. No se conservaron los datos y no se ha repetido.
+- Al mover una viñeta por debajo de su vecina, el dominio la reordena si nadie ha fijado el orden a mano.
+- Una página en gris cerca del límite de 128 MiB podría ocupar unas cuatro veces más al mostrarse. No se ha medido.
+- Un proyecto anterior a S2.1 con una página RGBA o de 16 bits muy grande podría no mostrarla.
+- Pruebas por ampliar: la aleatoria no sigue los cambios de tipo ni de orden; la de lectura concurrente puede no comprobar nada si ninguna lectura coincide con la escritura; faltan la respuesta tardía al pedir dos páginas seguidas, rehacer cuando falla la relectura y que un cambio rechazado oculte «Reintentar».
+- La imagen de la página se lee con el cerrojo del proyecto tomado.
+- `workspace.rs` repite qué ediciones dependen del capítulo, y el aviso de pánico está copiado de la CLI.
+- Sin comprobar: el selector de carpetas nativo, la compilación de publicación, `tauri dev`, dos monitores con distinta escala, un lector de pantalla, un método de entrada japonés y el contraste AA.
+- Desktop no se ha compilado en Linux ni macOS.

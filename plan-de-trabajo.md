@@ -206,7 +206,7 @@ Los estados de las tareas son **Pendiente**, **En curso**, **Bloqueada** y **Ver
 **Depende de** S2.2 y S2.3, y de acceso a un capítulo de 25 páginas autorizado para uso local.
 
 1. Importar el capítulo por una ruta habitual de usuario. Registrar orden, tiempo, pico de memoria y máximo de páginas en vuelo. Comprobar que la escala física y la orientación se mantienen de principio a fin.
-2. Redactar `docs/anotacion.md` con el formato de referencia que consumirá `musubi bench`. Identificar versión y capítulos de la muestra, páginas y tamaños, regiones, viñetas, orden, clases, texto de referencia y coordenadas de máscaras. Incluir reglas para anotar casos ambiguos y distinguir una máscara ausente de una anotación incompleta.
+2. Redactar `docs/anotacion.md` con el formato de referencia que consumirá `musubi bench`. Identificar versión y capítulos de la muestra, páginas y tamaños, regiones, viñetas, orden, clases, texto de referencia y coordenadas de máscaras. Incluir reglas para anotar casos ambiguos y distinguir una máscara ausente de una anotación incompleta. Dar una forma de saber qué carpeta del proyecto corresponde a cada página, porque las máscaras se pintan sobre su imagen.
 3. Preparar capítulos separados para calibración y evaluación bajo `MUSUBI_GOLDEN_DIR`, fuera del repositorio. Verificar que hay ejemplos de fondos lisos, tramas, globos abiertos y unidos, SFX, fondo integrado y orden de lectura ambiguo. Revisar las clases aplicadas y las máscaras de texto del subconjunto que evaluará D7.
 4. Identificar con edición quién puede revisar el piloto y qué muestra se puede enviar opcionalmente a un proveedor en S5.6. La autorización de uso local y la autorización de texto o imágenes remotos se registran por separado.
 
@@ -518,7 +518,7 @@ Los estados de las tareas son **Pendiente**, **En curso**, **Bloqueada** y **Ver
 
 **Depende de** S0.2, S2.3, S4.6 y S6.4.
 
-1. Completar creación, apertura y reanudación de proyecto desde Desktop. Usar el instalador y verificador de modelos de S0.2 mediante el mismo servicio, con acción visible cuando falte un recurso. Antes de importar PDF desde Desktop, ejecutar PDFium en un proceso aparte con límite de memoria: un PDF malicioso no debe cerrar el editor (§6.3).
+1. Aplicar el estilo elegido para el editor completo en [las notas de interfaz](docs/diseno-interfaz.md#estilo-del-editor-completo-decisión-del-usuario-del-2026-12-28). Completar creación, apertura y reanudación de proyecto desde Desktop. Usar el instalador y verificador de modelos de S0.2 mediante el mismo servicio, con acción visible cuando falte un recurso. Antes de importar PDF desde Desktop, ejecutar PDFium en un proceso aparte con límite de memoria: un PDF malicioso no debe cerrar el editor (§6.3).
 2. Mostrar miniaturas, estado de páginas, avance, cancelación y contador de pendientes. Recuperar trabajos confirmados al reabrir. Cargar imágenes según navegación y conservar el límite de páginas en memoria de la ruta compartida.
 3. Mostrar capas de original, limpio, diálogos, SFX, notas y viñetas u orden. Enlazar la selección de canvas y guion en ambos sentidos. Consumir la escena de Rust mediante los recursos y tipos generados en S2.3.
 
@@ -549,10 +549,10 @@ Los estados de las tareas son **Pendiente**, **En curso**, **Bloqueada** y **Ver
 
 **Depende de** S0.1, S0.4, S2.2, S6.6, S7.1, S7.2 y S7.3.
 
-1. Empaquetar Desktop y sus dependencias nativas de Windows con la ruta CPU. Incluir y verificar PDFium, las fuentes y los avisos que correspondan, incluidos los de los componentes de PDFium. Comprobar si la versión fijada de PDFium tiene fallos de seguridad corregidos después y actualizarla. Documentar qué modelos se instalan tras el arranque y cómo verificar sus huellas. Incluir aceleradores solo en las variantes validadas con la combinación registrada.
+1. Empaquetar Desktop y sus dependencias nativas de Windows con la ruta CPU. Incluir y verificar PDFium, las fuentes y los avisos que correspondan, incluidos los de los componentes de PDFium, los paquetes MPL-2.0 de Tauri, los de npm que forman la interfaz y el cargador de WebView2. Comprobar si la versión fijada de PDFium tiene fallos de seguridad corregidos después y actualizarla. Documentar qué modelos se instalan tras el arranque y cómo verificar sus huellas. Incluir aceleradores solo en las variantes validadas con la combinación registrada.
 2. Probar instalación, primer arranque, creación de proyecto, ingesta y salida de borrador en entornos limpios de Windows 10 y 11 x64. Registrar versión y resultados por entorno. Probar reapertura de un proyecto de la migración vigente. Documentar errores por dependencias faltantes y recuperación.
 3. Ampliar CI de los crates a `x86_64-pc-windows-msvc`, `aarch64-apple-darwin` y `x86_64-unknown-linux-gnu` con la ruta CPU. Verificar el grafo de crates y sus dependencias sin exigir distribución de Desktop para macOS ni Linux.
-4. Preparar instrucciones de instalación, preparación de modelos, primer proyecto y recuperación de un procesamiento interrumpido. Revisar dependencias de Rust y frontend, bibliotecas nativas y licencias de fuentes y modelos para los artefactos incluidos.
+4. Preparar instrucciones de instalación, preparación de modelos, primer proyecto y recuperación de un procesamiento interrumpido. Revisar dependencias de Rust y frontend, bibliotecas nativas y licencias de fuentes y modelos para los artefactos incluidos. Comprobar en la CI las licencias de npm. Decidir si se desactivan los informes de fallo que WebView2 envía a Microsoft cuando Windows lo permite: podrían contener texto o imágenes del capítulo.
 
 **Se cierra cuando** hay un paquete Windows que supera las pruebas de instalación y borrador y CI confirma los crates en los tres destinos indicados. Guardar identificadores de jobs, versiones y evidencias de instalación.
 
@@ -584,7 +584,7 @@ cargo test --locked --workspace
 cargo deny check
 ```
 
-Desde S2.3, añadir `npm ci`, `npm run generate:types`, `npm run typecheck` y `npm run build` en `apps/musubi-desktop`. Documentar las órdenes equivalentes si se usa el gestor ya fijado por el proyecto. S7.4 añade el empaquetado Windows con el comando documentado y una matriz para los paquetes de `crates/*`. Conservar un comando para reproducir por separado cada prueba de integración y el benchmark.
+Desde S2.3, añadir `npm ci --ignore-scripts`, `npm run generate:types`, `npm run typecheck` y `npm run build` en `apps/musubi-desktop`. Documentar las órdenes equivalentes si se usa el gestor ya fijado por el proyecto. S7.4 añade el empaquetado Windows con el comando documentado y una matriz para los paquetes de `crates/*`. Conservar un comando para reproducir por separado cada prueba de integración y el benchmark.
 
 La CI usa páginas sintéticas, anotaciones reproducibles y respuestas simuladas o grabadas para los contratos LLM. Los modelos de producción, claves, bases de proyectos reales y resultados con contenido editorial privado permanecen fuera del repositorio y de sus artefactos de CI. Los informes operativos registran medidas y diagnósticos sin guion, traducciones, imágenes ni cuerpos de peticiones.
 

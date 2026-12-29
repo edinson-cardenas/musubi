@@ -103,6 +103,46 @@ cargo test --locked -p musubi-cli --test run -- --exact a_killed_process_is_resu
 
 Para conservar el resultado sintético de la primera, define `MUSUBI_S0_DRAFT_ARTIFACT_DIR` con una ruta de salida. La CI publica el PDF y su informe JSON como artefacto `s0-draft`.
 
+## Anotar páginas en Desktop
+
+El anotador abre un proyecto ya creado con `run` y marca regiones, viñetas y textos. No crea proyectos, traduce ni aprueba. Hace falta WebView2, que Windows 11 ya incluye, y Node 24. Las órdenes de desarrollo están en el [README de la aplicación](../apps/musubi-desktop/README.md).
+
+```powershell
+cd apps/musubi-desktop
+npm ci --ignore-scripts
+npm run tauri -- dev
+```
+
+### Anotar una página
+
+1. Pulsa «Abrir un proyecto» y elige la carpeta que termina en `.musubi`. Una página que no se pudo importar aparece en la lista con su motivo.
+2. Marca las viñetas con `K` y ordénalas en el panel derecho.
+3. Marca cada texto con una caja (`M`) o un contorno punto a punto (`P`). El contorno se cierra en el primer punto o con Intro, y `Retroceso` quita el último. Si hay una región elegida sin contorno, `P` se lo añade.
+4. Elige el tipo con las teclas `1` a `6`: diálogo, pensamiento, narración, onomatopeya, texto de fondo o descartada. Sin nada elegido, fijan el tipo de las regiones nuevas.
+5. Pulsa Intro y escribe el texto original. Se guarda al salir del campo o con Ctrl+Intro. «No tiene texto» registra que falta a propósito, que no es lo mismo que dejarlo sin escribir.
+6. Comprueba el orden de lectura. Los números del lienzo son los de la lista, que se reordena arrastrando o con el teclado.
+
+Con `V` se eligen, mueven y redimensionan los elementos. En un contorno se arrastran los puntos, se añade uno desde el centro de un lado y se quita con `Supr`. Para dibujarlo de nuevo, «Quitar contorno» lo deja en su caja. `RePág` y `AvPág` cambian de página. `H` o la barra espaciadora desplazan la página, Ctrl y la rueda cambian el zoom, `Ctrl+0` la ajusta y `Ctrl+1` la muestra al 100 %.
+
+### Guardar y recuperar
+
+- Cada cambio se guarda solo. «Guardado» aparece cuando la base de datos lo ha confirmado. No hace falta guardar antes de cerrar.
+- `Ctrl+Z` y `Ctrl+Mayús+Z` deshacen y rehacen, también después de cerrar y volver a abrir el proyecto. Quitar un elemento se puede deshacer.
+- Si otro programa cambió la página, aparece «Sin guardar». La página se actualiza y el cambio pendiente se conserva: se puede guardar encima, copiar si es un texto, o descartar.
+- Si Musubi se cierra de golpe, se pierden los cambios que no habían llegado a «Guardado», el texto que se estaba escribiendo y el contorno sin cerrar.
+- Si una página no se pudo importar porque su archivo está dañado, sustituye solo ese archivo, o el PDF por otra copia, y repite la orden `run` con la que se creó el proyecto. Si la importación se interrumpió, basta con repetir la orden. Después vuelve a abrir el proyecto.
+- Para tener una copia de seguridad, cierra Musubi y copia juntas la carpeta `.musubi` y su archivo `.series.sqlite`.
+
+### Máscaras de texto por píxel
+
+El anotador no pinta máscaras. Se preparan con otro programa, como Krita o Photoshop, sobre la imagen exacta que usa Musubi, que puede no coincidir en tamaño u orientación con el archivo importado.
+
+1. Copia fuera del proyecto la imagen de la página. Está en `pages/<ID de página>/assets/`, sin extensión, y es un PNG: añade `.png` a la copia. Mientras no se procese el capítulo, cada carpeta contiene solo esa imagen. Comprueba al abrirla que es la página que buscas.
+2. Pinta en una capa nueva, sin recortar, girar ni cambiar el tamaño del lienzo. Así cada píxel de la máscara conserva las coordenadas de la página.
+3. Exporta la máscara como PNG aparte. No modifiques ni guardes nada dentro de `pages/`: Musubi comprueba la huella de sus imágenes y rechaza las que cambian.
+
+La carpeta de cada página lleva su ID, que el anotador no muestra: por ahora hay que abrir las imágenes para reconocerla. S2.4 lo resuelve y define en `docs/anotacion.md` los valores de la máscara, su nombre y cómo se asocia a la página.
+
 ## Comprobaciones locales
 
 ```powershell
@@ -112,6 +152,22 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
 ```
 
+En `apps/musubi-desktop`, comprobar la interfaz. `generate:types` no debe dejar cambios en `src/generated/types.ts`.
+
+```powershell
+npm ci --ignore-scripts
+npm run generate:types
+npm run typecheck
+npm test
+npm run tauri -- build --debug --no-bundle
+cargo build --locked -p musubi-cli
+npm run test:e2e
+```
+
+`test:e2e` abre la aplicación con un proyecto sintético, anota una página, la cierra y comprueba que al reabrirla no cambió nada. Mueve ventanas en pantalla durante un minuto. Lo que genera queda en `target/e2e`, que se vacía al empezar.
+
+Para añadir una dependencia de npm, fijar su versión exacta y comprobar su licencia y las de sus dependencias en `package-lock.json`.
+
 Instalar la versión de `cargo-deny` que usa la CI y ejecutar la comprobación desde la raíz. La instalación de ejemplo queda dentro de `target/`.
 
 ```powershell
@@ -119,8 +175,8 @@ cargo install --locked --version 0.22.2 --root target/musubi-tools cargo-deny
 & .\target\musubi-tools\bin\cargo-deny.exe --locked check
 ```
 
-La comprobación usa `deny.toml` y el lockfile compartido. La CI de GitHub ejecuta la misma línea base en Windows. [Flujo de CI](../.github/workflows/ci.yml) y [registro del Sprint 0](validacion/sprint-0.md).
+La comprobación usa `deny.toml` y el lockfile compartido. La CI de GitHub ejecuta la misma línea base en Windows, repartida en los trabajos `crates`, `dependencias` y `escritorio`. El trabajo `rust`, que exige la protección de `main`, se aprueba solo si se aprueban los tres. [Flujo de CI](../.github/workflows/ci.yml) y [registro del Sprint 0](validacion/sprint-0.md).
 
 ## Errores y trazas
 
-En las librerías usar errores tipados con `thiserror`. En los binarios usar `anyhow` para añadir el contexto de la operación. La CLI escribe las trazas de `tracing` en stderr y admite `RUST_LOG`. Al implementar el pipeline, asociar los eventos a IDs de ejecución, capítulo, página y etapa según corresponda. Las trazas operativas se limitan a IDs, estados, medidas y diagnósticos sin contenido editorial ni secretos.
+En las librerías usar errores tipados con `thiserror`. En los binarios usar `anyhow` para añadir el contexto de la operación. La CLI y Desktop escriben las trazas de `tracing` en stderr y admiten `RUST_LOG`. Al implementar el pipeline, asociar los eventos a IDs de ejecución, capítulo, página y etapa según corresponda. Las trazas operativas se limitan a IDs, estados, medidas y diagnósticos sin contenido editorial ni secretos.

@@ -1,0 +1,19 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "Lo único que puede pedir la ventana principal",
+  "windows": ["main"],
+  "permissions": [
+    "allow-choose-project",
+    "allow-close-project",
+    "allow-read-page",
+    "allow-explain-image",
+    "allow-edit-page",
+    "allow-undo-edit",
+    "allow-redo-edit",
+    "allow-finish-closing",
+    "allow-keep-open",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten"
+  ]
+}

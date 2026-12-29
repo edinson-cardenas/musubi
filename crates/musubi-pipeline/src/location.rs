@@ -3,7 +3,7 @@
 //! SQLite en modo WAL no funciona sobre una red, y un programa que sincroniza
 //! una carpeta puede copiar la base a medio escribir. Una ruta de red se
 //! rechaza y una carpeta de OneDrive solo se avisa (decisión del usuario del
-//! 2026-12-23).
+//! 2026-12-23). La CLI y Desktop aplican esta misma regla.
 //!
 //! En Windows se reconoce lo que se admite, y no lo que está en una red: hay
 //! demasiadas formas de escribir la misma ruta (`\\?\GLOBALROOT\...`,
@@ -17,11 +17,13 @@ use std::path::{self, Component, Path, PathBuf, Prefix};
 const ONEDRIVE_VARIABLES: [&str; 3] = ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Location {
+pub enum Location {
+    /// En un disco de este equipo.
     Local,
     /// En una red, o en una ruta de dispositivo, que también puede llevar a
     /// una. Ninguna se admite.
     Network,
+    /// En una carpeta de OneDrive. Se admite, pero hay que avisarlo.
     Synced,
 }
 
@@ -32,6 +34,7 @@ pub struct Locations {
 }
 
 impl Locations {
+    /// Los de este equipo.
     pub fn system() -> Self {
         let synced = ONEDRIVE_VARIABLES
             .iter()
@@ -52,7 +55,7 @@ impl Locations {
 
     /// Ruta absoluta y dónde está. Hay que usar esa misma ruta después: si
     /// se vuelve a interpretar `path`, podría ser otra.
-    pub(crate) fn classify(&self, path: &Path) -> (PathBuf, Location) {
+    pub fn classify(&self, path: &Path) -> (PathBuf, Location) {
         let (absolute, namespace) = absolute(path);
         // Primero la ruta tal como se escribió: resolver una de red esperaría
         // a un servidor.
@@ -75,13 +78,13 @@ impl Locations {
     }
 
     /// Las dos rutas llevan al mismo archivo.
-    pub(crate) fn same_file(&self, left: &Path, right: &Path) -> bool {
+    pub fn same_file(&self, left: &Path, right: &Path) -> bool {
         let [left, right] = [left, right].map(|path| self.resolve(path));
         is_within(&left, &right) && is_within(&right, &left)
     }
 
     /// `path` es `folder` o está dentro de ella.
-    pub(crate) fn contains(&self, folder: &Path, path: &Path) -> bool {
+    pub fn contains(&self, folder: &Path, path: &Path) -> bool {
         is_within(&self.resolve(path), &self.resolve(folder))
     }
 
@@ -121,7 +124,7 @@ enum Namespace {
 
 /// La ruta no es de un disco ni de una carpeta compartida. Como no se puede
 /// comparar con otras sin consultarla, tampoco sirve para guardar un archivo.
-pub(crate) fn is_device(path: &Path) -> bool {
+pub fn is_device_path(path: &Path) -> bool {
     absolute(path).1 == Namespace::Device
 }
 

@@ -1,0 +1,143 @@
+//! Comandos que puede llamar la interfaz.
+//!
+//! Todos comparten un cerrojo, así que se ejecutan de uno en uno, y trabajan
+//! fuera de los hilos de la interfaz (§3.2).
+
+use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use tauri::{AppHandle, Manager, WebviewWindow};
+use tauri_plugin_dialog::DialogExt;
+
+use crate::closing::Closing;
+use crate::dto::{EditRequest, EditResult, HistoryStep, PageView, ProjectView};
+use crate::error::{CommandError, ErrorCode};
+use crate::workspace::{Travel, Workspace};
+
+type Result<T> = std::result::Result<T, CommandError>;
+
+/// En una compilación de depuración, carpeta que se abre sin mostrar el
+/// selector. La usan las pruebas de extremo a extremo.
+#[cfg(debug_assertions)]
+const DEBUG_PROJECT: &str = "MUSUBI_DESKTOP_PROJECT";
+
+#[derive(Default)]
+pub struct Shared(Mutex<Workspace>);
+
+impl Shared {
+    /// Un pánico a mitad de una edición revierte su transacción, así que el
+    /// proyecto sigue siendo coherente.
+    pub fn lock(&self) -> MutexGuard<'_, Workspace> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Ejecuta `work` con el proyecto en un hilo que puede bloquearse. Del error
+/// solo deja una traza con la operación y su código.
+async fn with_workspace<T: Send + 'static>(
+    app: AppHandle,
+    operation: &'static str,
+    work: impl FnOnce(&mut Workspace) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    tauri::async_runtime::spawn_blocking(move || work(&mut app.state::<Shared>().lock()))
+        .await
+        .unwrap_or_else(|_| Err(CommandError::internal()))
+        .inspect_err(|error| tracing::warn!(operation, code = ?error.code, "falló una operación"))
+}
+
+/// Pregunta qué proyecto abrir y lo abre. `None` si se cancela.
+#[tauri::command]
+pub async fn choose_project(app: AppHandle, window: WebviewWindow) -> Result<Option<ProjectView>> {
+    let chosen = {
+        let window = window.clone();
+        tauri::async_runtime::spawn_blocking(move || ask_directory(&window))
+            .await
+            .map_err(|_| CommandError::internal())??
+    };
+    let Some(directory) = chosen else {
+        return Ok(None);
+    };
+    let project = with_workspace(app, "open", move |workspace| workspace.open(&directory)).await?;
+    // El título es informativo: si falla, el proyecto está abierto igual.
+    let _ = window.set_title(&format!("{} — Musubi", project.name));
+    Ok(Some(project))
+}
+
+fn ask_directory(window: &WebviewWindow) -> Result<Option<PathBuf>> {
+    #[cfg(debug_assertions)]
+    if let Some(directory) = std::env::var_os(DEBUG_PROJECT) {
+        return Ok(Some(directory.into()));
+    }
+    let chosen = window
+        .dialog()
+        .file()
+        .set_parent(window)
+        .set_title("Abrir un proyecto de Musubi")
+        .blocking_pick_folder();
+    chosen
+        .map(|directory| {
+            directory
+                .into_path()
+                .map_err(|_| CommandError::new(ErrorCode::Open, "Esa carpeta no está en un disco."))
+        })
+        .transpose()
+}
+
+#[tauri::command]
+pub async fn close_project(app: AppHandle, window: WebviewWindow) -> Result<()> {
+    with_workspace(app, "close", |workspace| {
+        workspace.close();
+        Ok(())
+    })
+    .await?;
+    let _ = window.set_title("Musubi");
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn read_page(app: AppHandle, page: String) -> Result<PageView> {
+    with_workspace(app, "read", move |workspace| workspace.read_page(&page)).await
+}
+
+/// Por qué no se pudo cargar la imagen de una página.
+#[tauri::command]
+pub async fn explain_image(app: AppHandle, page: String) -> Result<()> {
+    with_workspace(app, "image", move |workspace| {
+        workspace.explain_image(&page)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn edit_page(app: AppHandle, request: EditRequest) -> Result<EditResult> {
+    with_workspace(app, "edit", move |workspace| workspace.edit(request)).await
+}
+
+#[tauri::command]
+pub async fn undo_edit(app: AppHandle, step: HistoryStep, page: String) -> Result<EditResult> {
+    with_workspace(app, "undo", move |workspace| {
+        workspace.travel(Travel::Undo, &step, &page)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn redo_edit(app: AppHandle, step: HistoryStep, page: String) -> Result<EditResult> {
+    with_workspace(app, "redo", move |workspace| {
+        workspace.travel(Travel::Redo, &step, &page)
+    })
+    .await
+}
+
+/// La interfaz ya guardó lo que tenía en curso, o el usuario prefiere
+/// perderlo.
+#[tauri::command]
+pub fn finish_closing(window: WebviewWindow) {
+    let _ = window.destroy();
+}
+
+/// La interfaz responde: sigue guardando, o ha preguntado al usuario.
+#[tauri::command]
+pub fn keep_open(app: AppHandle) {
+    app.state::<Closing>().cancel();
+}
