@@ -1,3 +1,7 @@
+use flate2::Compression;
+use flate2::write::GzEncoder;
+use sha2::{Digest, Sha256};
+use std::env::consts::{ARCH, OS};
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -18,6 +22,38 @@ license_url = "https://example.invalid/license"
 optional = {optional}
 "#
     )
+}
+
+/// Biblioteca de esta plataforma cuyo archivo comprimido y contenido tienen
+/// las huellas de `tgz` y de `abc`.
+fn library(id: &str, file: &str) -> String {
+    let archive_sha256 = format!("{:x}", Sha256::digest(tgz()));
+    format!(
+        r#"
+[[library]]
+id = "{id}"
+platform = "{OS}-{ARCH}"
+url = "https://example.invalid/library.tgz"
+sha256 = "{archive_sha256}"
+entry = "bin/lib.dll"
+entry_sha256 = "{GOOD_SHA256}"
+file = "{file}"
+version = "test"
+license = "BSD-3-Clause"
+license_url = "https://example.invalid/license"
+"#
+    )
+}
+
+fn tgz() -> Vec<u8> {
+    let mut header = tar::Header::new_gnu();
+    header.set_mode(0o644);
+    header.set_size(3);
+    let mut builder = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+    builder
+        .append_data(&mut header, "bin/lib.dll", &b"abc"[..])
+        .unwrap();
+    builder.into_inner().unwrap().finish().unwrap()
 }
 
 fn manifest_in(directory: &Path, contents: &str) {
@@ -77,6 +113,34 @@ fn verify_reports_all_local_states_and_only_missing_optional_does_not_fail() {
 }
 
 #[test]
+fn a_deleted_library_is_restored_from_its_archive_by_the_binary() {
+    let workspace = tempfile::tempdir().unwrap();
+    manifest_in(
+        workspace.path(),
+        &[entry("model", false), library("lib", "lib.dll")].concat(),
+    );
+    let downloads = workspace.path().join("models/downloads");
+    fs::create_dir(&downloads).unwrap();
+    fs::write(downloads.join("model"), b"abc").unwrap();
+    fs::write(downloads.join("lib"), tgz()).unwrap();
+
+    let output = musubi(workspace.path(), &["--verify"]);
+    assert!(!output.status.success(), "{output:?}");
+    let status = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        status.contains("lib (archivo comprimido): verificado"),
+        "{status}"
+    );
+    assert!(status.contains("lib (lib.dll): ausente"), "{status}");
+
+    let output = musubi(workspace.path(), &[]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(fs::read(downloads.join("lib.dll")).unwrap(), b"abc");
+    let output = musubi(workspace.path(), &["--verify"]);
+    assert!(output.status.success(), "{output:?}");
+}
+
+#[test]
 fn verify_never_creates_model_download_directory() {
     for optional in [true, false] {
         let workspace = tempfile::tempdir().unwrap();
@@ -102,6 +166,39 @@ fn install_rejects_invalid_manifest_before_touching_downloads() {
         (
             entry("insecure", false).replace("https:", "http:"),
             "URL HTTPS absoluta",
+        ),
+        (
+            [entry("same", false), library("same", "a.dll")].concat(),
+            "ID duplicado",
+        ),
+        (
+            [
+                entry("model", false),
+                library("one", "same.dll"),
+                library("two", "same.dll"),
+            ]
+            .concat(),
+            "file está repetido",
+        ),
+        (
+            [entry("model", false), library("lib", "../lib.dll")].concat(),
+            "nombre de archivo con extensión",
+        ),
+        (
+            [
+                entry("model", false),
+                library("lib", "lib.dll").replace("bin/lib", "../lib"),
+            ]
+            .concat(),
+            "ruta relativa",
+        ),
+        (
+            [
+                entry("model", false),
+                library("lib", "lib.dll").replace(ARCH, "typo"),
+            ]
+            .concat(),
+            "plataforma conocida",
         ),
     ] {
         let workspace = tempfile::tempdir().unwrap();

@@ -15,14 +15,15 @@ use std::time::Duration;
 
 use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
 use musubi_domain::stages::ingest::{
-    IngestError, IngestRequest, IngestedPage, Ingestor, SourcePage,
+    IngestError, IngestRequest, IngestedPage, Ingestor, OpenedSource, SourcePage,
 };
-use musubi_domain::{SourceLanguage, TargetLanguage};
+use musubi_domain::{Fingerprint, SourceLanguage, TargetLanguage};
 use musubi_pipeline::{
-    CancellationToken, ConcurrencyLimits, FolderIngestor, ImportRequest, Orchestrator,
-    PipelineConfig,
+    CancellationToken, ConcurrencyLimits, ImportOutcome, ImportRequest, LocalIngestor,
+    Orchestrator, PipelineConfig,
 };
 use support::Rendezvous;
+use support::pdf::{FakePdf, Sheet};
 
 struct Counting;
 
@@ -74,17 +75,30 @@ const IMAGE: usize = WIDTH as usize * HEIGHT as usize * 3;
 /// Retiene cada página leída hasta que se han leído tantas como hilos.
 struct Together(Arc<Rendezvous>);
 
-impl Ingestor for Together {
-    fn enumerate(&self, request: &IngestRequest) -> Result<Vec<SourcePage>, IngestError> {
-        FolderIngestor.enumerate(request)
-    }
+struct TogetherSource(Arc<Rendezvous>, Box<dyn OpenedSource>);
 
-    fn load(
+impl Ingestor for Together {
+    fn open(
         &self,
         request: &IngestRequest,
-        page: &SourcePage,
-    ) -> Result<IngestedPage, IngestError> {
-        let loaded = FolderIngestor.load(request, page);
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Box<dyn OpenedSource>, IngestError> {
+        let folder = LocalIngestor::default().open(request, cancelled)?;
+        Ok(Box::new(TogetherSource(Arc::clone(&self.0), folder)))
+    }
+}
+
+impl OpenedSource for TogetherSource {
+    fn pages(&self) -> &[SourcePage] {
+        self.1.pages()
+    }
+
+    fn document_fingerprint(&self) -> Option<Fingerprint> {
+        self.1.document_fingerprint()
+    }
+
+    fn load(&self, page: &SourcePage) -> Result<IngestedPage, IngestError> {
+        let loaded = self.1.load(page);
         assert!(self.0.arrive(Duration::from_secs(30)));
         loaded
     }
@@ -126,11 +140,47 @@ fn peak(pages: usize, limit: usize) -> usize {
     let start = CURRENT.load(Relaxed);
     PEAK.store(start, Relaxed);
     let imported = orchestrator
-        .import_project(&request, &CancellationToken::new())
+        .import_project(&request, &CancellationToken::new(), || {})
         .unwrap();
     assert!(imported.failed.is_empty());
     let slots = imported.project.import_slots().unwrap();
     assert_eq!(slots.len(), pages);
+    PEAK.load(Relaxed) - start
+}
+
+/// Máximo reservado al comparar un proyecto de `pages` páginas con otra copia
+/// de su PDF, con varios hilos disponibles.
+fn peak_of_a_comparison(pages: usize) -> usize {
+    let folder = tempfile::tempdir().unwrap();
+    let request = ImportRequest {
+        project: folder.path().join("cap.musubi"),
+        input: folder.path().join("cap.pdf"),
+        series: None,
+        source_language: SourceLanguage::Japanese,
+        target_language: TargetLanguage::LatinAmericanSpanish,
+        from: None,
+    };
+    let limits = ConcurrencyLimits::new(4, 8).unwrap();
+    let mut orchestrator = Orchestrator::new(PipelineConfig::new(limits));
+    let pdf = FakePdf::default();
+    orchestrator.register_ingestor(Arc::new(pdf.clone()));
+    let sheet = Sheet {
+        width: WIDTH,
+        height: HEIGHT,
+        color: true,
+        ..Sheet::numbered(1)
+    };
+    let import = |mark| {
+        pdf.save(&request.input, mark, Ok(vec![sheet; pages]));
+        orchestrator
+            .import_project(&request, &CancellationToken::new(), || {})
+            .unwrap()
+            .outcome
+    };
+    assert_eq!(import("original"), ImportOutcome::Created);
+    let start = CURRENT.load(Relaxed);
+    PEAK.store(start, Relaxed);
+    assert_eq!(import("copia"), ImportOutcome::Resumed);
     PEAK.load(Relaxed) - start
 }
 
@@ -148,5 +198,15 @@ fn memory_is_bounded_by_the_pages_in_flight() {
         three <= 3 * one + margin,
         "de tres en tres: {three} frente a {one}"
     );
+
+    // Comparar otra copia de un PDF tampoco retiene más de una página, ni una
+    // segunda imagen con lo guardado. Lo demás son búferes del decodificador.
+    let compared = peak_of_a_comparison(6);
+    assert!(compared > IMAGE, "no se leyó ninguna página: {compared}");
+    assert!(
+        compared < IMAGE + IMAGE / 2,
+        "más de una imagen a la vez: {compared}"
+    );
+    println!("al comparar seis: {compared}");
     println!("una: {one}; seis de una en una: {many}; de tres en tres: {three}");
 }

@@ -23,9 +23,11 @@ const MIB: usize = 1024 * 1024;
 /// [`PageFailure::TooLarge`] y no se lee.
 pub const MAX_FILE_BYTES: u64 = 128 * 1024 * 1024;
 
-/// Límites de una página. Se comprueban antes de reservar lo que miden, con una
-/// excepción: `png` ya ha copiado el bloque EXIF cuando se compara, y lo acota
-/// su propio presupuesto de metadatos (`png_page`).
+/// Límites de una página. Se comprueban antes de reservar lo que miden, con dos
+/// excepciones: `png` ya ha copiado el bloque EXIF cuando se compara, y lo acota
+/// su propio presupuesto de metadatos (`png_page`); y el archivo de una imagen
+/// incrustada en un PDF se copia antes de poder medirlo, así que solo lo acota
+/// el tamaño del PDF (`pdf::embedded`).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Limits {
     /// Bytes del archivo.
@@ -93,7 +95,7 @@ impl Limits {
 const MIN_DECLARED_DPI: f64 = 20.0;
 const MAX_DECLARED_DPI: f64 = 10_000.0;
 
-const POINTS_PER_INCH: f64 = 72.0;
+pub(crate) const POINTS_PER_INCH: f64 = 72.0;
 
 /// Imagen decodificada, con el color normalizado y sin orientar.
 pub(crate) struct Decoded {
@@ -115,7 +117,7 @@ impl Decoded {
     ///
     /// Es exacto, salvo por el nivel de redondeo de una página que ya era
     /// neutra antes de aplicar su perfil. Compacta sobre el mismo búfer.
-    fn reduce_to_gray(&mut self) {
+    pub(crate) fn reduce_to_gray(&mut self) {
         if self.channels != Channels::Rgb {
             return;
         }
@@ -209,7 +211,7 @@ pub(crate) fn normalize(
         physical,
         resolution,
         source_fingerprint,
-        pdf_extraction: None,
+        pdf: None,
     })
 }
 
@@ -262,7 +264,7 @@ const fn swaps_axes(orientation: Orientation) -> bool {
 }
 
 /// Aplica la orientación. Los giros de 90° reservan una segunda imagen.
-fn oriented(decoded: Decoded) -> Result<NormalizedImage, PageFailure> {
+pub(crate) fn oriented(decoded: Decoded) -> Result<NormalizedImage, PageFailure> {
     let (width, height) = (decoded.size.width(), decoded.size.height());
     let mut image = match decoded.channels {
         Channels::Gray => {

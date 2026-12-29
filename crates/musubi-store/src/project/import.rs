@@ -14,7 +14,7 @@
 use std::num::NonZeroU32;
 
 use musubi_domain::stages::AdapterFailure;
-use musubi_domain::stages::ingest::{PageFailure, UnsupportedVariant};
+use musubi_domain::stages::ingest::{PageFailure, PageNotices, UnsupportedVariant};
 use musubi_domain::{Fingerprint, PageId};
 use rusqlite::{Connection, OptionalExtension};
 
@@ -39,12 +39,11 @@ pub enum ImportState {
     /// El último intento falló. La página no existe y se puede reintentar.
     Failed(PageFailure),
     /// La página existe. `original` es la huella del archivo del que salió, no
-    /// la del recurso normalizado. Dos plazas pueden tener la misma.
-    /// `damaged_profile` indica que ese archivo traía un perfil de color que no
-    /// se pudo usar y se trató como sRGB: hay que avisar (§6.3).
+    /// la del recurso normalizado. Dos plazas pueden tener la misma, y las de
+    /// un PDF la comparten. `notices` son los avisos de esa importación (§6.3).
     Confirmed {
         original: Fingerprint,
-        damaged_profile: bool,
+        notices: PageNotices,
     },
 }
 
@@ -89,7 +88,8 @@ fn decode_failure(failure: &str, cause: Option<&str>) -> Option<PageFailure> {
     }
 }
 
-const SLOT_COLUMNS: &str = "page_id, number, original_fp, failure, failure_cause, damaged_profile";
+const SLOT_COLUMNS: &str = "page_id, number, original_fp, failure, failure_cause, \
+                            damaged_profile, reduced_dpi, annotations";
 
 type SlotRow = (
     String,
@@ -97,6 +97,8 @@ type SlotRow = (
     Option<Vec<u8>>,
     Option<String>,
     Option<String>,
+    bool,
+    Option<i64>,
     bool,
 );
 
@@ -108,24 +110,34 @@ fn slot_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SlotRow> {
         row.get(3)?,
         row.get(4)?,
         row.get(5)?,
+        row.get(6)?,
+        row.get(7)?,
     ))
 }
 
 fn decode_slot(
-    (page, number, original, failure, cause, damaged_profile): SlotRow,
+    (page, number, original, failure, cause, damaged_profile, reduced_dpi, annotations): SlotRow,
 ) -> Option<ImportSlot> {
+    let positive = |value: i64| u32::try_from(value).ok().and_then(NonZeroU32::new);
     let state = match (original, failure) {
         (None, None) => ImportState::Pending,
         (None, Some(failure)) => ImportState::Failed(decode_failure(&failure, cause.as_deref())?),
         (Some(original), None) => ImportState::Confirmed {
             original: Fingerprint::from_bytes(original.try_into().ok()?),
-            damaged_profile,
+            notices: PageNotices {
+                damaged_profile,
+                reduced_dpi: match reduced_dpi {
+                    Some(dpi) => Some(positive(dpi)?),
+                    None => None,
+                },
+                annotations,
+            },
         },
         (Some(_), Some(_)) => return None,
     };
     Some(ImportSlot {
         page_id: page.parse().ok()?,
-        number: u32::try_from(number).ok().and_then(NonZeroU32::new)?,
+        number: positive(number)?,
         state,
     })
 }

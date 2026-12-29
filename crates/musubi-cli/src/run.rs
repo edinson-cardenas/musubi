@@ -2,25 +2,35 @@
 //! un borrador y un informe (§6.8).
 
 use std::fs::{self, File};
-use std::io::{self, ErrorKind, Read};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use clap::ArgMatches;
 use musubi_pipeline::{
-    FailedPage, ImportOutcome, ImportRequest, ImportedProject, InputPage, OptionsError,
-    PipelineError, Project, RunOptions, RunReport, SourceLanguage, StageKind, TargetLanguage,
-    check_draft_output, default_series_path, draft_output_path, export_draft, resume_project,
-    stage_name,
+    FailedPage, ImportOutcome, ImportRequest, ImportedProject, NoticedPage, OptionsError,
+    PageNotices, PipelineError, Project, RunOptions, RunReport, SourceLanguage, StageKind,
+    TargetLanguage, check_draft_output, default_series_path, draft_output_path, export_draft,
+    resume_project, stage_name,
 };
 
 use crate::Session;
 use crate::error::{CommandError, Exit};
-use crate::labels::{OUTCOMES, count, input_page, page_failure};
+use crate::labels::{OUTCOMES, count, input_page, page_failure, pdf_page_advice};
 use crate::location::{Location, is_device};
 use crate::report::{self, Progress};
 
 /// Primeros bytes de cualquier base de SQLite 3.
-const SQLITE_SIGNATURE: &[u8; 16] = b"SQLite format 3\0";
+const SQLITE_SIGNATURE: &[u8] = b"SQLite format 3\0";
+const PDF_SIGNATURE: &[u8] = b"%PDF-";
+/// Primeros bytes de un PNG, un JPEG y un WEBP.
+const IMAGE_SIGNATURES: [&[u8]; 3] = [b"\x89PNG\r\n\x1a\n", b"\xFF\xD8\xFF", b"RIFF"];
+/// Donde se busca la cabecera de un PDF, que puede ir precedida de otros datos.
+const START_BYTES: u64 = 1024;
+/// Título que lleva todo borrador entre sus metadatos.
+const DRAFT_TITLE: &[u8] = b"(Musubi - BORRADOR)";
+/// Donde se busca ese título. Detrás solo va la tabla de objetos, que con
+/// 10 000 páginas ocupa menos.
+const DRAFT_END_BYTES: u64 = 1024 * 1024;
 
 struct Request {
     project: PathBuf,
@@ -183,8 +193,8 @@ impl Request {
     }
 
     /// Un archivo que se va a guardar no puede sustituir la base ni los
-    /// recursos del proyecto, salvo en `exports`, ni la serie, ni una página de
-    /// la entrada. `exports` solo exime de estar dentro del proyecto.
+    /// recursos del proyecto, salvo en `exports`, ni la serie, ni el PDF o una
+    /// página de la entrada. `exports` solo exime de estar dentro del proyecto.
     fn check_destination(
         &self,
         option: &'static str,
@@ -209,7 +219,12 @@ impl Request {
         if let Some(import) = &self.import
             && locations.contains(&import.input, path)
         {
-            return Err(CommandError::InsideInput { option });
+            // Sin consultar si la entrada es una carpeta: puede estar en una red.
+            return Err(if locations.same_file(&import.input, path) {
+                CommandError::ReplacesInput { option }
+            } else {
+                CommandError::InsideInput { option }
+            });
         }
         Ok(())
     }
@@ -273,30 +288,34 @@ impl Request {
         let ImportedProject {
             project,
             outcome,
-            reused_default_series,
             failed,
-            damaged_profiles,
+            noticed,
         } = match &self.import {
-            Some(import) => session
-                .orchestrator
-                .import_project(import, &session.cancel)?,
+            Some(import) => {
+                let Session {
+                    orchestrator,
+                    cancel,
+                    err,
+                    ..
+                } = &mut *session;
+                orchestrator.import_project(import, cancel, || {
+                    let _ = writeln!(
+                        err,
+                        "Aviso: se reutiliza la serie que ya existía junto al proyecto con su \
+                         mismo nombre. Para usar otra, indícala con --series al crear el proyecto."
+                    );
+                })?
+            }
             None => ImportedProject {
                 project: resume_project(&self.project)?,
                 outcome: ImportOutcome::Resumed,
-                reused_default_series: false,
                 failed: Vec::new(),
-                damaged_profiles: Vec::new(),
+                noticed: Vec::new(),
             },
         };
-        if reused_default_series {
-            session.warn(format_args!(
-                "Aviso: se reutiliza la serie que ya existía junto al proyecto con su mismo \
-                 nombre. Para usar otra, indícala con --series al crear el proyecto."
-            ));
-        }
         // Ya se avisó al importarlas; `inspect` lo sigue mostrando.
         if outcome != ImportOutcome::Resumed {
-            warn_damaged_profiles(session, &damaged_profiles);
+            warn_notices(session, &noticed);
         }
         let pages = progress.pages.insert(project.import_slots()?).len();
         let total = count(pages, "página", "páginas");
@@ -324,41 +343,76 @@ impl Request {
     }
 }
 
-fn warn_damaged_profiles(session: &mut Session<'_>, pages: &[InputPage]) {
-    if pages.is_empty() {
-        return;
-    }
-    session.warn(format_args!(
-        "Aviso: páginas con un perfil de color dañado, importadas como sRGB. Comprueba sus \
-         colores:"
-    ));
-    for page in pages {
-        session.warn(format_args!("  {}", input_page(page)));
+/// Un aviso por cada clase de cambio, con sus páginas.
+fn warn_notices(session: &mut Session<'_>, noticed: &[NoticedPage]) {
+    /// Lo que se añade a cada página, si el aviso le afecta.
+    type Detail = fn(&PageNotices) -> Option<String>;
+    let kinds: [(&str, Detail); 3] = [
+        (
+            "páginas con un perfil de color dañado, importadas como sRGB. Comprueba sus colores",
+            |notices| notices.damaged_profile.then(String::new),
+        ),
+        (
+            "páginas muy grandes, importadas con menos resolución para que quepan en el límite de \
+             cada página",
+            |notices| notices.reduced_dpi.map(|dpi| format!(", a {dpi} DPI")),
+        ),
+        (
+            "páginas con anotaciones o campos de formulario, que no se importan",
+            |notices| notices.annotations.then(String::new),
+        ),
+    ];
+    for (warning, detail) in kinds {
+        let mut pages = noticed
+            .iter()
+            .filter_map(|noticed| Some((&noticed.page, detail(&noticed.notices)?)))
+            .peekable();
+        if pages.peek().is_some() {
+            session.warn(format_args!("Aviso: {warning}:"));
+        }
+        for (page, detail) in pages {
+            session.warn(format_args!("  {}{detail}", input_page(page)));
+        }
     }
 }
 
 fn show_failed_pages(session: &mut Session<'_>, failed: &[FailedPage]) {
+    let one = failed.len() == 1;
     session.warn(format_args!(
         "Error: {} no se {} importar:",
         count(failed.len(), "página", "páginas"),
-        if failed.len() == 1 {
-            "pudo"
-        } else {
-            "pudieron"
-        }
+        if one { "pudo" } else { "pudieron" }
     ));
     for FailedPage { page, failure } in failed {
-        let (_, advice) = page_failure(*failure);
-        session.warn(format_args!("  {}: {failure}. {advice}", input_page(page)));
-    }
-    session.warn(format_args!(
-        "Lo demás quedó guardado y no se ejecutó ninguna etapa. Corrige o sustituye {} en la \
-         carpeta, sin cambiar los otros, y repite la orden.",
-        if failed.len() == 1 {
-            "ese archivo"
+        let advice = if page.in_pdf {
+            pdf_page_advice(*failure)
         } else {
-            "esos archivos"
+            page_failure(*failure).1
+        };
+        session.warn(format_args!(
+            "  {}: {}. {advice}",
+            input_page(page),
+            page.reason(*failure)
+        ));
+    }
+    let retry = match (failed.iter().any(|failed| failed.page.in_pdf), one) {
+        (true, true) => {
+            "Repite la orden con una copia del PDF que tenga esa página bien y las demás iguales."
         }
+        (true, false) => {
+            "Repite la orden con una copia del PDF que tenga esas páginas bien y las demás iguales."
+        }
+        (false, true) => {
+            "Corrige o sustituye ese archivo en la carpeta, sin cambiar los otros, y repite la \
+             orden."
+        }
+        (false, false) => {
+            "Corrige o sustituye esos archivos en la carpeta, sin cambiar los otros, y repite la \
+             orden."
+        }
+    };
+    session.warn(format_args!(
+        "Lo demás quedó guardado y no se ejecutó ninguna etapa. {retry}"
     ));
 }
 
@@ -371,31 +425,61 @@ fn is_real_folder(path: &Path) -> bool {
     }
 }
 
-/// Un archivo que ya existe no se sustituye si es una base de SQLite: podría
-/// ser la serie, que al reanudar no se conoce. Si no se puede leer, tampoco:
-/// es mejor avisar ahora que perderla o fallar al guardar, con todo ya
-/// procesado.
+/// Un archivo que ya existe no se sustituye si es una base de SQLite, un PDF que
+/// no es un borrador o una imagen: podría ser la serie, que al reanudar no se
+/// conoce, o el original, escrito de otra forma que [`Locations`] no reconoce.
+/// Si no se puede leer, tampoco: es mejor avisar ahora que perderlo o fallar al
+/// guardar, con todo ya procesado.
+///
+/// [`Locations`]: crate::Locations
 fn check_replaced(option: &'static str, path: &Path) -> Result<(), CommandError> {
-    match first_bytes(path) {
-        Ok(start) if start == SQLITE_SIGNATURE => Err(CommandError::DatabaseFile { option }),
-        Err(error) if error.kind() != ErrorKind::NotFound => {
-            Err(CommandError::UnreadableFile { option })
-        }
-        _ => Ok(()),
+    match recognise(path) {
+        Ok(Existing::Other) => Ok(()),
+        Ok(Existing::Database) => Err(CommandError::DatabaseFile { option }),
+        Ok(Existing::Original) => Err(CommandError::OriginalFile { option }),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(CommandError::UnreadableFile { option }),
     }
 }
 
-/// Lee como mucho lo que ocupa la firma.
-fn first_bytes(path: &Path) -> io::Result<Vec<u8>> {
+enum Existing {
+    Database,
+    /// Se podría importar y no lo guardó Musubi.
+    Original,
+    Other,
+}
+
+fn recognise(path: &Path) -> io::Result<Existing> {
     // Abrir otra cosa que un archivo podría esperar sin fin.
     if !fs::metadata(path)?.is_file() {
         return Err(ErrorKind::InvalidInput.into());
     }
-    let mut start = Vec::with_capacity(SQLITE_SIGNATURE.len());
-    File::open(path)?
-        .take(SQLITE_SIGNATURE.len() as u64)
-        .read_to_end(&mut start)?;
-    Ok(start)
+    let mut file = File::open(path)?;
+    let mut start = Vec::new();
+    (&mut file).take(START_BYTES).read_to_end(&mut start)?;
+    if start.starts_with(SQLITE_SIGNATURE) {
+        return Ok(Existing::Database);
+    }
+    let is_image = IMAGE_SIGNATURES
+        .iter()
+        .any(|signature| start.starts_with(signature));
+    if is_image || (contains(&start, PDF_SIGNATURE) && !is_draft(&mut file)?) {
+        Ok(Existing::Original)
+    } else {
+        Ok(Existing::Other)
+    }
+}
+
+fn is_draft(file: &mut File) -> io::Result<bool> {
+    let length = file.metadata()?.len();
+    file.seek(SeekFrom::Start(length.saturating_sub(DRAFT_END_BYTES)))?;
+    let mut end = Vec::new();
+    file.read_to_end(&mut end)?;
+    Ok(contains(&end, DRAFT_TITLE))
+}
+
+fn contains(data: &[u8], text: &[u8]) -> bool {
+    data.windows(text.len()).any(|window| window == text)
 }
 
 /// Una línea por etapa con sus contadores distintos de cero.

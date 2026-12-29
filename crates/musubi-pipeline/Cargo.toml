@@ -11,6 +11,7 @@ musubi-domain.workspace = true
 musubi-ingest.workspace = true
 musubi-store.workspace = true
 musubi-typeset.workspace = true
+png.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "sync"] }
 tracing.workspace = true

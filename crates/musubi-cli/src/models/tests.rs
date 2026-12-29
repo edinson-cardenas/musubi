@@ -1,5 +1,7 @@
+mod library;
+
 use super::install;
-use super::manifest::{self, Artifact};
+use super::manifest::{self, Manifest};
 use std::cell::Cell;
 use std::fs;
 use std::io::{self, Cursor, Read};
@@ -7,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 const GOOD_SHA256: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 
-fn sample_assets(workspace: &Path) -> (Vec<Artifact>, PathBuf) {
+fn sample_assets(workspace: &Path) -> (Manifest, PathBuf) {
     let downloads = workspace.join("downloads");
     let data = format!(
         r#"
@@ -30,13 +32,13 @@ optional = false
 #[test]
 fn mocked_install_checks_hash_replaces_old_resource_and_reuses_verified_file() {
     let workspace = tempfile::tempdir().unwrap();
-    let (artifacts, downloads) = sample_assets(workspace.path());
+    let (manifest, downloads) = sample_assets(workspace.path());
     fs::create_dir(&downloads).unwrap();
     let active = downloads.join("sample");
     fs::write(&active, b"old resource").unwrap();
 
     let mut output = Vec::new();
-    install(&artifacts, &downloads, &mut output, |_| {
+    install(&manifest, &downloads, &mut output, |_| {
         Ok(Cursor::new(b"abc"))
     })
     .unwrap();
@@ -45,7 +47,7 @@ fn mocked_install_checks_hash_replaces_old_resource_and_reuses_verified_file() {
     assert!(String::from_utf8_lossy(&output).contains("licencia: Apache-2.0"));
 
     let mut output = Vec::new();
-    install::<Cursor<&[u8]>>(&artifacts, &downloads, &mut output, |_| {
+    install::<Cursor<&[u8]>>(&manifest, &downloads, &mut output, |_| {
         panic!("a file with a verified digest must not be downloaded again");
     })
     .unwrap();
@@ -55,13 +57,13 @@ fn mocked_install_checks_hash_replaces_old_resource_and_reuses_verified_file() {
 #[test]
 fn wrong_digest_keeps_previous_resource_and_cleans_temporary_file() {
     let workspace = tempfile::tempdir().unwrap();
-    let (artifacts, downloads) = sample_assets(workspace.path());
+    let (manifest, downloads) = sample_assets(workspace.path());
     fs::create_dir(&downloads).unwrap();
     let active = downloads.join("sample");
     let previous = b"existing resource from the previous manifest revision";
     fs::write(&active, previous).unwrap();
 
-    let error = install(&artifacts, &downloads, &mut Vec::new(), |_| {
+    let error = install(&manifest, &downloads, &mut Vec::new(), |_| {
         Ok(Cursor::new(b"bad"))
     })
     .unwrap_err();
@@ -89,13 +91,13 @@ fn interrupted_transfer_never_activates_partial_data_or_discloses_source_error()
     }
 
     let workspace = tempfile::tempdir().unwrap();
-    let (artifacts, downloads) = sample_assets(workspace.path());
+    let (manifest, downloads) = sample_assets(workspace.path());
     fs::create_dir(&downloads).unwrap();
     let active = downloads.join("sample");
     fs::write(&active, b"previous-good-value").unwrap();
     let observed = Cell::new(false);
 
-    let error = install(&artifacts, &downloads, &mut Vec::new(), |_| {
+    let error = install(&manifest, &downloads, &mut Vec::new(), |_| {
         Ok(Cursor::new(b"ab").chain(InterruptedSource {
             active: &active,
             observed: &observed,

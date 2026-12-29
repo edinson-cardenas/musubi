@@ -6,8 +6,8 @@ use std::path::PathBuf;
 
 use clap::ArgMatches;
 use musubi_pipeline::{
-    CheckDepth, ElementRef, Overview, PageSummary, ProjectSummary, QueueItem, QueueTarget,
-    ReviewTarget, open_project, stage_name,
+    CheckDepth, ElementRef, Overview, PageFailure, PageSummary, ProjectSummary, QueueItem,
+    QueueTarget, ReviewTarget, UnsupportedVariant, open_project, stage_name,
 };
 
 use crate::Session;
@@ -16,8 +16,6 @@ use crate::labels::{self, count};
 
 /// Elementos de la cola que se muestran en el resumen del capítulo.
 const QUEUE_PREVIEW: usize = 10;
-
-const DAMAGED_PROFILE: &str = "su perfil de color está dañado y se trató como sRGB";
 
 pub(crate) fn inspect(
     matches: &ArgMatches,
@@ -38,8 +36,8 @@ pub(crate) fn inspect(
                 show_missing_page(session, page)?;
                 return Ok(Exit::Success);
             }
-            if page.damaged_profile {
-                writeln!(session.out, "Aviso: {DAMAGED_PROFILE}")?;
+            for notice in labels::notices(page.notices) {
+                writeln!(session.out, "Aviso: {notice}")?;
             }
             show_overview(session, &page.overview)?;
             let queue: Vec<_> = summary
@@ -110,11 +108,10 @@ fn show_chapter(session: &mut Session<'_>, summary: &ProjectSummary) -> Result<(
             elements(overview),
             count(units, "unidad", "unidades"),
             queued.count(),
-            if page.damaged_profile {
-                format!("; {DAMAGED_PROFILE}")
-            } else {
-                String::new()
-            }
+            labels::notices(page.notices)
+                .iter()
+                .map(|notice| format!("; {notice}"))
+                .collect::<String>()
         )?;
     }
     Ok(())
@@ -126,6 +123,15 @@ fn show_missing_page(session: &mut Session<'_>, page: &PageSummary) -> Result<()
     writeln!(session.out, "Sin importar: {}", missing_reason(page))?;
     if let Some(failure) = page.import_failure {
         writeln!(session.out, "{}", labels::page_failure(failure).1)?;
+        // El proyecto no guarda de qué clase de entrada salió. Una imagen
+        // animada o CMYK solo puede ser un archivo suelto.
+        if !matches!(
+            failure,
+            PageFailure::Unsupported(UnsupportedVariant::Animated | UnsupportedVariant::Cmyk)
+        ) {
+            let advice = labels::pdf_page_advice(failure);
+            writeln!(session.out, "Si es de un PDF: {advice}")?;
+        }
     }
     writeln!(
         session.out,

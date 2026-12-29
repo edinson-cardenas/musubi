@@ -17,7 +17,8 @@ use common::{chapter_fixture, ids, rect};
 use musubi_domain::stages::AdapterFailure;
 use musubi_domain::stages::ingest::{
     IngestError, IngestOptions, IngestRequest, IngestSource, IngestedPage, Ingestor,
-    NormalizedImage, PageFailure, ProfileOutcome, SourceLocator, SourcePage, UnsupportedVariant,
+    NormalizedImage, OpenedSource, PageFailure, ProfileOutcome, SourceLocator, SourcePage,
+    UnsupportedVariant,
 };
 use musubi_domain::stages::translation::{
     BatchRegion, BibleCharacter, BibleRegion, BibleRequest, BibleTerm, ChapterBible,
@@ -46,6 +47,7 @@ fn assert_send_sync<T: ?Sized + Send + Sync>() {}
 #[test]
 fn stage_traits_are_send_and_sync() {
     assert_send_sync::<dyn Ingestor>();
+    assert_send_sync::<dyn OpenedSource>();
     assert_send_sync::<dyn Detector>();
     assert_send_sync::<dyn BubbleSegmenter>();
     assert_send_sync::<dyn OcrEngine>();
@@ -57,15 +59,34 @@ fn stage_traits_are_send_and_sync() {
 
 struct OnePageIngestor;
 
+struct OnePageSource([SourcePage; 1]);
+
 impl Ingestor for OnePageIngestor {
-    fn enumerate(&self, _: &IngestRequest) -> Result<Vec<SourcePage>, IngestError> {
-        Ok(vec![SourcePage {
+    fn open(
+        &self,
+        _: &IngestRequest,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Box<dyn OpenedSource>, IngestError> {
+        if cancelled() {
+            return Err(IngestError::Cancelled);
+        }
+        Ok(Box::new(OnePageSource([SourcePage {
             index: 0,
             locator: SourceLocator::File("privado/página 1.png".into()),
-        }])
+        }])))
+    }
+}
+
+impl OpenedSource for OnePageSource {
+    fn pages(&self) -> &[SourcePage] {
+        &self.0
     }
 
-    fn load(&self, _: &IngestRequest, page: &SourcePage) -> Result<IngestedPage, IngestError> {
+    fn document_fingerprint(&self) -> Option<Fingerprint> {
+        None
+    }
+
+    fn load(&self, page: &SourcePage) -> Result<IngestedPage, IngestError> {
         if page.index != 0 {
             return Err(IngestError::Page {
                 index: page.index,
@@ -78,28 +99,33 @@ impl Ingestor for OnePageIngestor {
             resolution: ResolutionOrigin::Assumed,
             source_fingerprint: Fingerprint::from_bytes([7; 32]),
             profile: ProfileOutcome::None,
-            pdf_extraction: None,
+            pdf: None,
         })
     }
 }
 
 #[test]
-fn ingest_enumerates_then_loads_each_page_without_leaking_paths() {
+fn ingest_opens_a_source_then_loads_each_page_without_leaking_paths() {
     let request = IngestRequest {
         source: IngestSource::ImageFolder("privado".into()),
         options: IngestOptions::default(),
     };
     assert_eq!(request.options.dpi.get(), 300);
-    let ingestor = OnePageIngestor;
-    let pages = ingestor.enumerate(&request).unwrap();
-    let page = ingestor.load(&request, &pages[0]).unwrap();
+    let ingestor: &dyn Ingestor = &OnePageIngestor;
+    assert_eq!(
+        ingestor.open(&request, &|| true).err(),
+        Some(IngestError::Cancelled)
+    );
+    let source = ingestor.open(&request, &|| false).unwrap();
+    let pages = source.pages();
+    let page = source.load(&pages[0]).unwrap();
     assert_eq!(page.image.as_image().size(), PixelSize::new(2, 3).unwrap());
 
     let missing = SourcePage {
         index: 9,
         locator: SourceLocator::PdfPage(9),
     };
-    let error = ingestor.load(&request, &missing).unwrap_err();
+    let error = source.load(&missing).unwrap_err();
     assert_eq!(
         error.to_string(),
         "no se pudo importar la página de índice 9"

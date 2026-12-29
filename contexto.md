@@ -427,8 +427,14 @@ Sin dependencias de E/S. El dominio contiene las reglas puras de edición, recon
 ### 6.3 `musubi-ingest`
 * **PDF (`pdfium-render`):**
   * Se extrae una imagen a resolución nativa si es el único contenido visual y se puede reproducir su encuadre y orientación. Si hay capas, superposiciones o una transformación que el importador no pueda preservar, se renderiza la página visible.
-  * El renderizado usa 300 DPI por defecto. Las dimensiones físicas provienen del área visible y la rotación del PDF (§4.2).
-  * El paquete instala una versión de PDFium fijada y validada por plataforma de distribución.
+  * El renderizado usa 300 DPI por defecto. Las dimensiones físicas provienen del área visible y la rotación del PDF (§4.2). Si a esa resolución la página supera el límite de imagen, se usa la mayor que quepa y la importación avisa de cuál fue. Por debajo de 150 DPI es una página demasiado grande. Una página que es una sola imagen de más de 300 DPI conserva su resolución aunque no se pueda extraer, por ejemplo una plantilla de tinta (`ImageMask`), una imagen con máscara, con margen alrededor o algo inclinada: se renderiza a la suya. Para que un logotipo suelto no dispare la resolución, la imagen debe ocupar al menos la mitad del área visible. Si no cabe a su resolución nativa, se usa la mayor que quepa, aunque supere los 300 DPI, con aviso. Decisiones del usuario del 2026-12-28.
+  * No se importan las anotaciones añadidas al PDF: comentarios, subrayados, sellos ni campos de formulario. La importación avisa de qué páginas las tenían. Decisión del usuario del 2026-12-28.
+  * Cada página se confirma por separado, con las mismas reglas de fallo y reintento que en una carpeta. Si al repetir la importación el PDF es otro archivo, se vuelven a leer las páginas confirmadas y se comparan con las guardadas: si son idénticas se importan solo las que faltan, y si alguna cambió se rechaza sin cambiar nada y se indica cuál. Decisión del usuario del 2026-12-28. Píxeles y dimensiones se comparan exactos; el tamaño físico admite 0,05 mm por lado, porque algunos programas lo redondean al guardar. Si una página confirmada no se puede leer en la copia nueva, no se puede comprobar: se rechaza con su propio mensaje, sin cambiar nada.
+  * Un PDF que pide contraseña para abrirse, un documento ilegible o la falta de PDFium se diagnostican antes de crear nada. Musubi no pide contraseñas.
+  * Un PDF admite hasta 2 GiB y 10 000 páginas, y cada imagen incrustada, hasta 256 MiB sin comprimir. Una página con una imagen que no se puede decodificar o está cortada es una página dañada, para no importarla incompleta sin avisar. Un JPEG aritmético, de 12 bits o sin pérdida, o con otra compresión delante que no sea Flate, ASCIIHex o ASCII85, es un formato no admitido. Con Flate y predictor puede darse por dañado, porque PDFium no informa del predictor. También un JPEG 2000 con otra compresión delante que no sea ASCIIHex o ASCII85. Excepciones, porque PDFium no permite comprobarlas: si faltan datos en una imagen CCITT o JBIG2 (decisión del usuario del 2026-12-28), las máscaras, los patrones de relleno y las fuentes que contienen imágenes, y algunos casos poco comunes en los que PDFium no da la profundidad de color ni el espacio exactos, descritos en `pdf/samples.rs`. Si no se puede saber si faltan datos, o falta menos de una fila de píxeles, la imagen se acepta. Que falte menos de una fila no se admite si la compresión Flate está cortada o dañada, ni con RunLength, que PDFium no decodifica si falta un solo byte. Una imagen dañada por dentro no se detecta si conserva todos sus bytes o, con predictor PNG, si le falta como mucho uno por fila.
+  * El color es el que muestra PDFium, también en CMYK, que en un PDF se acepta. PDFium no informa de un perfil ICC dañado, así que en un PDF no hay aviso. Decisiones del usuario del 2026-12-28.
+  * PDFium se ejecuta dentro del proceso y su memoria interna no se puede limitar: un PDF malicioso puede cerrar Musubi, sin perder las páginas confirmadas. Se acepta en la CLI. Antes de importar PDF desde Desktop, PDFium pasará a un proceso aparte con límite de memoria. Decisión del usuario del 2026-12-28.
+  * `init-models` instala una versión de PDFium fijada y validada por plataforma (decisión del usuario del 2026-12-28), y el paquete de distribución la incluirá. Solo se carga si su SHA-256 es el que lleva fijado el programa, nunca el que indique un archivo externo.
 * **Carpetas:** `PNG`/`JPG`/`JPEG`/`WEBP`, y las extensiones `jfif` y `jpe` de JPEG. Se ordenan por nombre en orden natural: cada número se compara por su valor, tenga o no ceros delante, con un desempate estable por el nombre completo (decisión del usuario del 2026-12-25). Si la imagen no trae resolución utilizable, se aplica el DPI de ingesta y se registra como asumido.
   * Si la carpeta contiene imágenes que no se pueden importar (enlaces a imágenes, TIFF, GIF, BMP, APNG, AVIF, HEIC, HEIF, JXL o JPEG 2000), no se crea ni se cambia nada y el error indica cuántas son. Los demás archivos se ignoran, incluidos los PSD, que son archivos de trabajo. Decisión del usuario del 2026-12-25. El formato de cada página se reconoce por su contenido.
   * Cada página se lee, se normaliza y se confirma por separado, con concurrencia acotada. Una página dañada, demasiado grande, ilegible o de una variante no admitida no impide importar las demás: el proyecto se crea, esa página conserva su número y su ID como unidad `ingest` fallida, y la importación termina con error e indica el archivo. Decisión del usuario del 2026-12-24.
@@ -436,10 +442,10 @@ Sin dependencias de E/S. El dominio contiene las reglas puras de edición, recon
   * Mientras falte una página por confirmar, el capítulo no se procesa ni se exporta: la biblia y la traducción necesitan el guion completo. `inspect` sí lo muestra. La cantidad de páginas se fija al empezar a importar; para prescindir de una página o importar otra cantidad se crea otro proyecto. Decisiones del usuario del 2026-12-25.
 * **Normalización de imágenes:**
   * El recurso de origen es la imagen normalizada: PNG de 8 bits en gris o RGB, sin metadatos, con la orientación ya aplicada. Se guarda además la huella del archivo original, para compararlo al reanudar. Decisión del usuario del 2026-12-24. Los proyectos anteriores a S2.1 conservan como origen la copia exacta de su PNG.
-  * Una página admite hasta 128 MiB de archivo y 128 MiB de imagen sin comprimir, y la memoria que ocupa al leerla también está limitada. Lo que supere un límite es una página demasiado grande.
-  * La transparencia se compone sobre blanco y los canales de 16 bits pasan a 8. Una imagen animada o un JPEG CMYK se rechazan con un diagnóstico propio. Decisión del usuario del 2026-12-24.
+  * Una página admite hasta 128 MiB de archivo y 128 MiB de imagen sin comprimir, y la memoria que ocupa al leerla también está limitada, con las excepciones de los PDF. Lo que supere un límite es una página demasiado grande.
+  * La transparencia se compone sobre blanco y los canales de 16 bits pasan a 8. En una carpeta, una imagen animada o un JPEG CMYK se rechazan con un diagnóstico propio. Decisión del usuario del 2026-12-24.
 * **Color:**
-  * Se convierte al espacio de trabajo (sRGB) respetando el perfil ICC si existe. Un perfil dañado se trata como sRGB y la importación avisa (decisión del usuario del 2026-12-24).
+  * Se convierte al espacio de trabajo (sRGB) respetando el perfil ICC si existe. En una carpeta, un perfil dañado se trata como sRGB y la importación avisa (decisión del usuario del 2026-12-24).
   * Una página en escala de grises se mantiene en escala de grises para no inflar la exportación. También se guarda en gris una imagen en color sin ningún píxel de color.
 * **Manhwa (Fase 2) — *Smart-Slicer*:** corta solo en franjas horizontales de varianza de luminancia casi nula, con alto mínimo y máximo por tira. Nunca corta dentro de una caja detectada.
 
@@ -627,10 +633,11 @@ musubi glossary import|export <serie> <archivo.csv>
 musubi bench --dataset <dir_privado>               # métricas del §9
 ```
 
-* `init-models` instala los recursos del manifiesto y verifica su SHA-256 antes de activarlos. Con `--verify` solo comprueba los recursos locales.
+* `init-models` instala los modelos y las bibliotecas nativas del manifiesto y verifica su SHA-256 antes de activarlos. Con `--verify` solo comprueba los recursos locales.
+* `--input` admite una carpeta de imágenes o un archivo PDF (§6.3).
 * `run` crea un proyecto con `--input` o reanuda el proyecto existente. Al crear, `--series` indica el archivo de la serie, que se crea si no existe y pueden compartir varios capítulos. Sin esa opción se crea una serie nueva junto al proyecto, con su mismo nombre. Si ya existe ese archivo, se reutiliza y la CLI avisa de ello. Decisiones del usuario del 2026-12-23.
 * `--from` fija la primera etapa que se puede ejecutar y comprueba que estén vigentes las salidas previas que necesitan todas las unidades de esa primera etapa. No repite lo que está vigente: solo se rehace lo pendiente u obsoleto. Decisión del usuario del 2026-12-23.
-* El proyecto y la serie deben estar en un disco local (§4.5). `--input`, `--out` y `--report` admiten rutas de red. Ni el informe ni el borrador pueden sustituir la entrada, la serie ni archivos internos del proyecto, salvo dentro de su carpeta `exports`. Tampoco un archivo que ya sea una base de SQLite o que no se pueda leer. Las rutas de dispositivo de Windows (`\\.\...`) se rechazan en todas las opciones.
+* El proyecto y la serie deben estar en un disco local (§4.5). `--input`, `--out` y `--report` admiten rutas de red. Ni el informe ni el borrador pueden sustituir la entrada, la serie ni archivos internos del proyecto, salvo dentro de su carpeta `exports`. Tampoco un archivo que ya sea una base de SQLite, un PDF que no sea un borrador de Musubi, un PNG, un JPEG o un WEBP, ni uno que no se pueda leer. Las rutas de dispositivo de Windows (`\\.\...`) se rechazan en todas las opciones.
 * `--local-only` limita la ejecución al trabajo local y es incompatible con las opciones de envío remoto. Para detenerse tras limpiar de forma local se usa `--local-only --until clean`. Con `--draft` publica un borrador posterior al procesamiento y exige `--out`.
 * Las unidades remotas obsoletas solo se relanzan si se pide expresamente (§5.1). S5.4 añade la opción de `run` para pedirlo.
 * `--allow-remote-llm` da consentimiento de texto para esa ejecución del proyecto y el destino resuelto en su configuración. La CLI muestra el destino efectivo antes del primer envío. Habilitar imágenes en la configuración requiere también `--allow-remote-images` para enviarlas.
@@ -852,4 +859,20 @@ version  = "rtdetr-v2-r50vd"
 license  = "Apache-2.0"
 license_url = "https://huggingface.co/<org>/<repo>/blob/<commit>/LICENSE"
 optional = false
+```
+
+Una biblioteca nativa se declara por plataforma. Se conserva el archivo comprimido original, que contiene los avisos de licencia, y de él se extrae solo la biblioteca, con su propia huella.
+
+```toml
+[[library]]
+id       = "pdfium-win-x64"
+platform = "windows-x86_64"
+url      = "https://github.com/<org>/<repo>/releases/download/<versión>/pdfium-win-x64.tgz"
+sha256   = "<hash del archivo comprimido>"
+entry    = "bin/pdfium.dll"
+entry_sha256 = "<hash de la biblioteca>"
+file     = "pdfium.dll"
+version  = "<versión>"
+license  = "BSD-3-Clause AND Apache-2.0, con avisos de terceros en licenses/"
+license_url = "https://<enlace por commit a la licencia de la versión exacta>"
 ```

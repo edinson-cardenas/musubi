@@ -1,8 +1,8 @@
 //! Textos con los que se muestran los estados y contadores.
 
 use musubi_pipeline::{
-    AssetProblemKind, EffectiveReview, InputPage, Issue, LlmFlag, PageFailure, PlanState,
-    UnitOutcome, UnsupportedVariant,
+    AssetProblemKind, EffectiveReview, InputPage, Issue, LlmFlag, PageFailure, PageNotices,
+    PlanState, UnitOutcome, UnsupportedVariant,
 };
 
 /// Texto de un estado de unidad para una y para varias.
@@ -118,11 +118,52 @@ pub(crate) const fn issue(issue: Issue) -> &'static str {
 /// encuentre. El nombre se escapa: podría contener secuencias de control de la
 /// terminal.
 pub(crate) fn input_page(page: &InputPage) -> String {
-    format!("página {}, {:?}", page.number, page.file.to_string_lossy())
+    let file = page.file.to_string_lossy();
+    if page.in_pdf {
+        format!("página {} de {file:?}", page.number)
+    } else {
+        format!("página {}, {file:?}", page.number)
+    }
+}
+
+/// Lo que cambió al importar una página respecto del original.
+pub(crate) fn notices(notices: PageNotices) -> Vec<String> {
+    let PageNotices {
+        damaged_profile,
+        reduced_dpi,
+        annotations,
+    } = notices;
+    [
+        damaged_profile.then(|| "su perfil de color está dañado y se trató como sRGB".to_owned()),
+        reduced_dpi.map(|dpi| format!("es muy grande y se redujo su resolución a {dpi} DPI")),
+        annotations
+            .then(|| "tenía anotaciones o campos de formulario que no se importaron".to_owned()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// Qué hacer con una página de un PDF que no se pudo importar.
+pub(crate) const fn pdf_page_advice(failure: PageFailure) -> &'static str {
+    match failure {
+        PageFailure::Unreadable(_) => {
+            "Comprueba que su disco siga conectado y que puedas leer el archivo."
+        }
+        PageFailure::TooLarge => {
+            "Vuelve a exportar el PDF tras reducir la resolución de sus imágenes o el tamaño de la \
+             página."
+        }
+        // Sin pérdida, las demás páginas siguen siendo iguales.
+        PageFailure::Unsupported(_) => {
+            "Vuelve a exportar el PDF con las imágenes en compresión ZIP, que no pierde calidad."
+        }
+        PageFailure::Damaged(_) => "Vuelve a exportar el PDF o consigue otra copia.",
+    }
 }
 
 /// Clave del informe JSON de un fallo al importar una página y qué hacer con
-/// su archivo.
+/// su archivo, si es una imagen suelta.
 pub(crate) const fn page_failure(failure: PageFailure) -> (&'static str, &'static str) {
     match failure {
         PageFailure::Unreadable(_) => (

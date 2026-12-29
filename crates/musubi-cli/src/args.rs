@@ -43,7 +43,9 @@ pub fn command() -> Command {
 
 fn run() -> Command {
     Command::new("run")
-        .about("Crea un proyecto desde una carpeta de imágenes o reanuda uno que ya existe")
+        .about(
+            "Crea un proyecto desde una carpeta de imágenes o un PDF, o reanuda uno que ya existe",
+        )
         .after_help(
             "Repetir la orden continúa donde se quedó: lo que sigue vigente no se vuelve a hacer. \
              Si una página no se pudo importar, corrige o sustituye su archivo y repite la misma \
@@ -55,12 +57,13 @@ fn run() -> Command {
                 .help("Carpeta del proyecto, por ejemplo cap01.musubi"),
         )
         .arg(
-            path("input", "CARPETA")
+            path("input", "ENTRADA")
                 .requires("lang")
                 .requires("target")
                 .help(
-                    "Carpeta de páginas PNG, JPG (también .jpeg, .jfif y .jpe) o WEBP con la que \
-                     se crea el proyecto; se rechaza si tiene imágenes de otros formatos",
+                    "Páginas con las que se crea el proyecto: un archivo PDF o una carpeta de PNG, \
+                     JPG (también .jpeg, .jfif y .jpe) o WEBP, que se rechaza si tiene imágenes de \
+                     otros formatos",
                 ),
         )
         .arg(
@@ -100,7 +103,8 @@ fn run() -> Command {
         .arg(path("report", "ARCHIVO").help(
             "Guarda un informe JSON con los contadores de la ejecución. Un contador sin \
              datos es null. Sustituye el archivo si ya existe, salvo que sea una base SQLite, \
-             como la de una serie",
+             como la de una serie, o un PDF o una imagen que no guardó Musubi. Un borrador \
+             anterior sí se sustituye",
         ))
         .arg(
             Arg::new("draft")
@@ -111,7 +115,8 @@ fn run() -> Command {
         )
         .arg(path("out", "ARCHIVO").requires("draft").help(
             "Ruta solicitada para el PDF, que se guarda con -BORRADOR en su nombre. \
-                     Sustituye ese archivo si ya existe, salvo que sea una base SQLite",
+                     Sustituye ese archivo si ya existe, como un borrador anterior, salvo que sea una \
+                     base SQLite, o un PDF o una imagen que no guardó Musubi",
         ))
 }
 

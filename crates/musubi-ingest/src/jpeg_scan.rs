@@ -273,10 +273,12 @@ pub(crate) struct Scans {
     mcu_rows: usize,
     progress: Vec<Progress>,
     count: usize,
+    /// Lo que ocupa cada coeficiente en el decodificador.
+    coefficient_bytes: usize,
 }
 
 impl Scans {
-    pub(crate) fn new(frame: Frame) -> Self {
+    pub(crate) fn new(frame: Frame, coefficient_bytes: usize) -> Self {
         let components = &frame.components;
         let largest_horizontal = components.iter().map(|c| c.horizontal).max().unwrap_or(1);
         let largest_vertical = components.iter().map(|c| c.vertical).max().unwrap_or(1);
@@ -301,6 +303,7 @@ impl Scans {
             mcu_rows,
             progress,
             count: 0,
+            coefficient_bytes,
             frame,
         }
     }
@@ -393,7 +396,7 @@ impl Scans {
     }
 
     /// Bytes de coeficientes que retiene el decodificador si la imagen no
-    /// llega en una sola pasada: 16 bits cada uno si es progresiva y 32 si no.
+    /// llega en una sola pasada.
     fn retained_bytes(&self) -> usize {
         let blocks_per_mcu: usize = self
             .frame
@@ -402,7 +405,7 @@ impl Scans {
             .map(|component| component.horizontal * component.vertical)
             .sum();
         let coefficients = self.mcus_per_row * self.mcu_rows * blocks_per_mcu * COEFFICIENTS;
-        coefficients * if self.frame.is_progressive { 2 } else { 4 }
+        coefficients * self.coefficient_bytes
     }
 
     /// Lee la cabecera de una pasada, comprueba que sigue a las anteriores y

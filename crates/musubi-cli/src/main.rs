@@ -3,11 +3,16 @@ mod models;
 use anyhow::{Context, Result};
 use clap::{ArgMatches, Command};
 use musubi_cli::{Exit, Locations, Session, command, execute, hide_panic_messages};
-use musubi_pipeline::{CancellationToken, Orchestrator, PipelineConfig};
+use musubi_pipeline::{CancellationToken, LocalIngestor, Orchestrator, PipelineConfig};
+use std::env::consts::{DLL_PREFIX, DLL_SUFFIX};
 use std::io::{self, Read, Write};
-use std::path::Path;
+use std::path::{self, Path};
 use std::process::ExitCode;
+use std::sync::Arc;
 use tracing_subscriber::EnvFilter;
+
+/// Carpeta de los recursos que instala `init-models`.
+const MODELS: &str = "models";
 
 fn main() -> Result<ExitCode> {
     hide_panic_messages();
@@ -22,7 +27,7 @@ fn main() -> Result<ExitCode> {
     dispatch(
         &mut cli,
         &matches,
-        Path::new("models"),
+        Path::new(MODELS),
         &mut io::stdout().lock(),
         models::https_source,
     )?;
@@ -37,11 +42,15 @@ fn run_project_command(matches: &ArgMatches) -> Option<Exit> {
         // Ctrl+C terminará el proceso, y eso tampoco pierde lo confirmado.
         tracing::warn!(kind = ?error.kind(), "no se pudo preparar la cancelación con Ctrl+C");
     }
+    // Las etapas de visión se registran a partir de S3.
+    let mut orchestrator = Orchestrator::new(PipelineConfig::default());
+    if let Some(ingestor) = pdf_ingestor() {
+        orchestrator.register_ingestor(Arc::new(ingestor));
+    }
     execute(
         matches,
         &mut Session {
-            // Las etapas de visión se registran a partir de S3.
-            orchestrator: Orchestrator::new(PipelineConfig::default()),
+            orchestrator,
             labels: &|_| Vec::new(),
             cancel,
             locations: Locations::system(),
@@ -49,6 +58,19 @@ fn run_project_command(matches: &ArgMatches) -> Option<Exit> {
             err: &mut io::stderr(),
         },
     )
+}
+
+/// Adaptador que lee también los PDF, con la biblioteca que instala
+/// `init-models`. No comprueba si está: solo hace falta al abrir uno.
+fn pdf_ingestor() -> Option<LocalIngestor> {
+    let library = Path::new(MODELS).join("downloads").join(pdfium_file());
+    // Una ruta relativa dependería de la carpeta actual al cargarla.
+    path::absolute(library).ok().map(LocalIngestor::with_pdfium)
+}
+
+/// Nombre con el que el manifiesto instala PDFium en esta plataforma.
+fn pdfium_file() -> String {
+    format!("{DLL_PREFIX}pdfium{DLL_SUFFIX}")
 }
 
 fn dispatch<R: Read, S: FnMut(&str) -> Result<R>>(

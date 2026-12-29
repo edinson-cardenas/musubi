@@ -12,7 +12,7 @@ use std::sync::Barrier;
 
 use common::{asset_path, asset_ref, command, hash};
 use musubi_domain::stages::AdapterFailure;
-use musubi_domain::stages::ingest::{PageFailure, ProfileOutcome, UnsupportedVariant};
+use musubi_domain::stages::ingest::{PageFailure, PageNotices, UnsupportedVariant};
 use musubi_domain::{
     AssetRole, ChapterId, EditorialText, Fingerprint, Page, PageContent, PageId, Proposal,
     RegionGeometry, RegionId, RegionKind, ResolutionOrigin, SequentialIdGenerator, StageKind,
@@ -20,10 +20,13 @@ use musubi_domain::{
 };
 use musubi_store::{
     AssetPublisher, ChapterWriter, CheckDepth, Committed, ConstraintKind, DatabaseFailure,
-    ErrorOrigin, ImportSlot, ImportState, PROJECT_DATABASE, Precondition, Project, ProjectRevision,
-    PublishedAsset, RevisionScope, StoreError, StoredUnit,
+    DatabaseKind, ErrorOrigin, ImportSlot, ImportState, PROJECT_DATABASE, Precondition, Project,
+    ProjectRevision, PublishedAsset, RevisionScope, StoreError, StoredUnit,
 };
 use rusqlite::Connection;
+
+/// Versión que deja la apertura de cualquier proyecto anterior.
+const LATEST: i64 = DatabaseKind::Project.schema_version();
 
 const DAMAGED: PageFailure = PageFailure::Damaged(AdapterFailure::InvalidData);
 
@@ -126,10 +129,22 @@ fn confirm(
     bytes: &[u8],
     original: Fingerprint,
 ) -> Result<Committed<ProjectRevision, ()>, StoreError> {
+    let notices = PageNotices::default();
+    confirm_with(project, chapter, (id, index), bytes, original, notices)
+}
+
+fn confirm_with(
+    project: &mut Project,
+    chapter: ChapterId,
+    (id, index): (PageId, usize),
+    bytes: &[u8],
+    original: Fingerprint,
+    notices: PageNotices,
+) -> Result<Committed<ProjectRevision, ()>, StoreError> {
     let source = project.assets().publish(id, bytes).unwrap();
     let page = page(chapter, id, u32::try_from(index).unwrap() + 1, &source);
     import(project, |writer| {
-        writer.confirm_import(&source, &page, original, ProfileOutcome::None)
+        writer.confirm_import(&source, &page, original, notices)
     })
 }
 
@@ -147,7 +162,7 @@ fn ingest_unit(project: &Project, page: PageId) -> Option<StoredUnit> {
 fn confirmed(byte: u8) -> ImportState {
     ImportState::Confirmed {
         original: hash(byte),
-        damaged_profile: false,
+        notices: PageNotices::default(),
     }
 }
 
@@ -369,42 +384,58 @@ fn a_confirmed_page_is_never_replaced_or_failed() {
 }
 
 #[test]
-fn a_damaged_profile_is_remembered_with_its_page() {
-    let mut scene = reserved(3);
-    let outcomes = [
-        ProfileOutcome::None,
-        ProfileOutcome::Converted,
-        ProfileOutcome::Damaged,
+fn the_notices_of_a_page_are_remembered_and_never_replaced() {
+    let none = PageNotices::default();
+    let notices = [
+        none,
+        PageNotices {
+            damaged_profile: true,
+            ..none
+        },
+        PageNotices {
+            reduced_dpi: NonZeroU32::new(212),
+            ..none
+        },
+        PageNotices {
+            reduced_dpi: Some(NonZeroU32::MAX),
+            ..none
+        },
+        PageNotices {
+            annotations: true,
+            ..none
+        },
+        PageNotices {
+            damaged_profile: true,
+            reduced_dpi: Some(NonZeroU32::MIN),
+            annotations: true,
+        },
     ];
-    let mut confirm = |index: usize, profile| {
-        let id = scene.pages[index];
-        let source = scene.project.assets().publish(id, b"uno").unwrap();
-        let page = page(
-            scene.chapter,
-            id,
-            u32::try_from(index).unwrap() + 1,
-            &source,
-        );
-        import(&mut scene.project, |writer| {
-            writer.confirm_import(&source, &page, hash(1), profile)
-        })
-        .unwrap()
-        .changed
+    let mut scene = reserved(notices.len());
+    // Un aviso no depende del intento anterior.
+    scene.fail(2, PageFailure::TooLarge).unwrap();
+    let mut confirm = |index, notices| {
+        let page = (scene.pages[index], index);
+        let project = &mut scene.project;
+        confirm_with(project, scene.chapter, page, b"uno", hash(1), notices)
+            .unwrap()
+            .changed
     };
-    for (index, profile) in outcomes.into_iter().enumerate() {
-        assert!(confirm(index, profile));
+    for (index, notices) in notices.into_iter().enumerate() {
+        assert!(confirm(index, notices));
     }
-    // El perfil depende del archivo: al repetir se conserva el primero.
-    assert!(!confirm(0, ProfileOutcome::Damaged));
-    assert!(!confirm(2, ProfileOutcome::None));
+    // Son los de la imagen guardada: al repetir se conservan los primeros.
+    for (index, other) in notices.into_iter().rev().enumerate() {
+        assert!(!confirm(index, other));
+    }
 
+    let expected = notices.map(|notices| ImportState::Confirmed {
+        original: hash(1),
+        notices,
+    });
+    assert_eq!(scene.states(), expected);
     drop(scene.project);
     let (project, _) = Project::open(&scene.root).unwrap();
-    let damaged = [false, false, true].map(|damaged_profile| ImportState::Confirmed {
-        original: hash(1),
-        damaged_profile,
-    });
-    assert_eq!(states(&project), damaged);
+    assert_eq!(states(&project), expected);
 }
 
 #[test]
@@ -478,7 +509,7 @@ fn a_page_must_match_its_slot_and_its_published_image() {
     for (index, (source, page, expected)) in cases.into_iter().enumerate() {
         // Aunque el cierre ignore el error, no queda nada escrito.
         let ignored = import(&mut scene.project, |writer| {
-            Ok(writer.confirm_import(&source, &page, hash(1), ProfileOutcome::None))
+            Ok(writer.confirm_import(&source, &page, hash(1), PageNotices::default()))
         })
         .unwrap();
         assert!(!ignored.changed, "{index}");
@@ -504,7 +535,7 @@ fn a_rejected_confirmation_leaves_the_failure_in_place() {
     let units = scene.project.unit_states().unwrap();
     // La cancelación llega después de escribir la página.
     let error = import(&mut scene.project, |writer| -> Result<(), StoreError> {
-        writer.confirm_import(&source, &new_page, hash(1), ProfileOutcome::None)?;
+        writer.confirm_import(&source, &new_page, hash(1), PageNotices::default())?;
         assert_eq!(writer.import_slots()?[0].state, confirmed(1));
         Err(StoreError::Abandoned)
     })
@@ -515,7 +546,7 @@ fn a_rejected_confirmation_leaves_the_failure_in_place() {
     common::make_writable(&file);
     std::fs::remove_file(&file).unwrap();
     let ignored = import(&mut scene.project, |writer| {
-        Ok(writer.confirm_import(&source, &new_page, hash(1), ProfileOutcome::None))
+        Ok(writer.confirm_import(&source, &new_page, hash(1), PageNotices::default()))
     })
     .unwrap();
     assert_eq!(ignored.value, Err(StoreError::MissingAsset));
@@ -536,7 +567,7 @@ fn the_import_is_a_pipeline_write_that_cannot_be_undone() {
     let new_page = page(scene.chapter, id, 1, &source);
     let writes: [&ImportWrite<'_>; 3] = [
         &|writer| writer.reserve_import(&[id]),
-        &|writer| writer.confirm_import(&source, &new_page, hash(1), ProfileOutcome::None),
+        &|writer| writer.confirm_import(&source, &new_page, hash(1), PageNotices::default()),
         &|writer| writer.fail_import(id, DAMAGED),
     ];
     let base = scene.project.revisions().unwrap().expect_all();
@@ -696,7 +727,7 @@ fn a_page_created_directly_claims_a_slot_only_without_a_reservation() {
             slot.state,
             ImportState::Confirmed {
                 original,
-                damaged_profile: false
+                notices: PageNotices::default()
             }
         );
         let unit = ingest_unit(&fixture.project, page.id()).unwrap();
@@ -776,6 +807,8 @@ fn the_database_itself_protects_the_slots() {
         "failure = 'too_large'",
         "number = 9",
         "damaged_profile = 1",
+        "reduced_dpi = 200",
+        "annotations = 1",
     ] {
         reject(&format!(
             "UPDATE import_slots SET {assignment} {}",
@@ -800,18 +833,34 @@ fn the_database_itself_protects_the_slots() {
         "UPDATE import_slots SET failure = NULL, failure_cause = NULL {}",
         of(failed)
     ));
-    // Solo una página confirmada puede tener el perfil dañado.
+    // Solo una página confirmada puede tener avisos.
     for id in [failed, pending] {
-        reject(&format!(
-            "UPDATE import_slots SET damaged_profile = 1 {}",
-            of(id)
-        ));
+        for notice in [
+            "damaged_profile = 1",
+            "reduced_dpi = 200",
+            "annotations = 1",
+        ] {
+            reject(&format!("UPDATE import_slots SET {notice} {}", of(id)));
+        }
     }
-    reject(&format!(
-        "{}; {}",
-        confirm_slot(pending).replace("failure = NULL,", "damaged_profile = 2, failure = NULL,"),
-        copy_page(pending, 3)
-    ));
+    let confirm_noticed = |notice: &str| {
+        let assignment = format!("{notice}, failure = NULL,");
+        format!(
+            "{}; {}",
+            confirm_slot(pending).replace("failure = NULL,", &assignment),
+            copy_page(pending, 3)
+        )
+    };
+    for notice in [
+        "damaged_profile = 2",
+        "reduced_dpi = 0",
+        "reduced_dpi = -1",
+        "reduced_dpi = 4294967296",
+        "annotations = 2",
+        "annotations = NULL",
+    ] {
+        reject(&confirm_noticed(notice));
+    }
     for id in [first, failed, pending] {
         reject(&format!("DELETE FROM import_slots {}", of(id)));
     }
@@ -928,8 +977,9 @@ fn the_database_itself_protects_the_slots() {
     ] {
         reject(&format!("{created}; {unit_of_pending}; {wrong}"));
     }
+    let noticed = confirm_noticed("damaged_profile = 1, reduced_dpi = 200, annotations = 1");
     raw.execute_batch(&format!(
-        "BEGIN; {created}; {unit_of_pending}; {}; COMMIT;",
+        "BEGIN; {noticed}; {unit_of_pending}; {}; COMMIT;",
         output(pending, "source_image", 0)
     ))
     .unwrap();
@@ -1013,7 +1063,7 @@ fn the_cleanup_never_removes_what_a_live_import_published() {
     assert_blocked(&mut scene.project);
     let new_page = page(chapter, id, 1, &source);
     import(&mut other, |writer| {
-        writer.confirm_import(&source, &new_page, hash(1), ProfileOutcome::None)
+        writer.confirm_import(&source, &new_page, hash(1), PageNotices::default())
     })
     .unwrap();
     drop(other);
@@ -1033,7 +1083,7 @@ fn the_cleanup_never_removes_what_a_live_import_published() {
     assert_blocked(&mut scene.project);
     let new_page = page(chapter, second, 2, &source);
     import(&mut scene.project, |writer| {
-        writer.confirm_import(&source, &new_page, hash(2), ProfileOutcome::None)
+        writer.confirm_import(&source, &new_page, hash(2), PageNotices::default())
     })
     .unwrap();
     drop(publisher);
@@ -1053,7 +1103,7 @@ fn a_publisher_can_be_shared_between_threads() {
 }
 
 // ---------------------------------------------------------------------------
-// Migración desde la versión 3, la última publicada en `main`
+// Migración desde las versiones 3 y 4
 
 fn schema_version(root: &Path) -> i64 {
     Connection::open(root.join(PROJECT_DATABASE))
@@ -1089,7 +1139,7 @@ fn a_version_3_project_gets_a_confirmed_slot_per_page() {
     assert_eq!(schema_version(&fixture.root), 3);
 
     let (_directory, root, mut project, report, _) = fixture.reopen();
-    assert_eq!(schema_version(&root), 4);
+    assert_eq!(schema_version(&root), LATEST);
     assert!(report.is_clean(), "{report:?}");
     assert_eq!(project.load().unwrap(), before);
     assert_eq!(project.history().unwrap(), history);
@@ -1103,7 +1153,7 @@ fn a_version_3_project_gets_a_confirmed_slot_per_page() {
             slot.state,
             ImportState::Confirmed {
                 original,
-                damaged_profile: false
+                notices: PageNotices::default()
             }
         );
         let unit = ingest_unit(&project, slot.page_id).unwrap();
@@ -1152,7 +1202,7 @@ fn a_version_3_project_without_pages_can_reserve_its_import() {
 
     let (mut project, report) = Project::open(&root).unwrap();
     assert!(report.is_clean(), "{report:?}");
-    assert_eq!(schema_version(&root), 4);
+    assert_eq!(schema_version(&root), LATEST);
     assert!(project.import_slots().unwrap().is_empty());
     assert!(project.unit_states().unwrap().is_empty());
     assert_eq!(project.history().unwrap(), history);
@@ -1187,6 +1237,123 @@ fn a_version_3_project_with_an_impossible_page_number_is_damaged() {
         )
         .unwrap();
     assert_eq!(numbers, 2);
+}
+
+/// Proyecto de la versión 4 con una plaza de cada clase: confirmada, con el
+/// perfil dañado, fallida con y sin causa, y pendiente. Devuelve sus estados.
+fn version_4() -> (Import, [ImportState; 5]) {
+    let mut scene = reserved(5);
+    let notices = PageNotices {
+        damaged_profile: true,
+        ..PageNotices::default()
+    };
+    scene.confirm(0, b"uno", hash(1)).unwrap();
+    let second = (scene.pages[1], 1);
+    let project = &mut scene.project;
+    confirm_with(project, scene.chapter, second, b"dos", hash(2), notices).unwrap();
+    scene.fail(2, DAMAGED).unwrap();
+    scene.fail(3, PageFailure::TooLarge).unwrap();
+    let states = [
+        confirmed(1),
+        ImportState::Confirmed {
+            original: hash(2),
+            notices,
+        },
+        ImportState::Failed(DAMAGED),
+        ImportState::Failed(PageFailure::TooLarge),
+        ImportState::Pending,
+    ];
+    assert_eq!(scene.states(), states);
+    common::downgrade(&scene.root, 4);
+    assert_eq!(schema_version(&scene.root), 4);
+    (scene, states)
+}
+
+/// Todas las filas de todas las tablas, sin las columnas de la versión 5.
+fn rows(root: &Path) -> BTreeMap<String, Vec<String>> {
+    let raw = Connection::open(root.join(PROJECT_DATABASE)).unwrap();
+    let list = |sql: &str| -> Vec<String> {
+        raw.prepare(sql)
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    let tables = list("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name");
+    let dump = |table: String| {
+        let columns = list(&format!(
+            "SELECT 'quote(' || name || ')' FROM pragma_table_info('{table}')
+             WHERE name NOT IN ('reduced_dpi', 'annotations')"
+        ));
+        let values = columns.join(" || ',' || ");
+        let rows = list(&format!("SELECT {values} AS row FROM {table} ORDER BY row"));
+        (table, rows)
+    };
+    tables.into_iter().map(dump).collect()
+}
+
+#[test]
+fn a_version_4_project_keeps_everything_and_stays_immutable() {
+    let (mut scene, expected) = version_4();
+    let before = rows(&scene.root);
+    assert_eq!(before["import_slots"].len(), 5);
+
+    let (project, report) = Project::open(&scene.root).unwrap();
+    scene.project = project;
+    assert!(report.is_clean(), "{report:?}");
+    assert_eq!(schema_version(&scene.root), LATEST);
+    assert_eq!(scene.states(), expected);
+    assert_eq!(rows(&scene.root), before);
+
+    // Ninguna plaza admite los avisos nuevos, y las confirmadas, ningún cambio.
+    let raw = scene.raw();
+    let update = |assignment: &str, number: u32| {
+        raw.execute_batch(&format!(
+            "UPDATE import_slots SET {assignment} WHERE number = {number}"
+        ))
+    };
+    for number in 1..=5 {
+        for assignment in ["reduced_dpi = 200", "annotations = 1", "number = 9"] {
+            assert!(update(assignment, number).is_err(), "{assignment} {number}");
+        }
+    }
+    for number in 1..=2 {
+        for assignment in ["original_fp = zeroblob(32)", "damaged_profile = 0"] {
+            assert!(update(assignment, number).is_err(), "{assignment} {number}");
+        }
+    }
+    assert!(raw.execute_batch("DELETE FROM import_slots").is_err());
+    drop(raw);
+    let imported = StoreError::PageAlreadyImported { number: 1 };
+    assert_eq!(
+        scene.confirm(0, b"uno", hash(9)).unwrap_err(),
+        imported,
+        "otra copia del PDF no sustituye la huella original"
+    );
+    assert_eq!(rows(&scene.root), before);
+
+    // La importación sigue donde estaba, ya con los avisos nuevos.
+    let notices = PageNotices {
+        damaged_profile: false,
+        reduced_dpi: NonZeroU32::new(200),
+        annotations: true,
+    };
+    for index in 2..5 {
+        let page = (scene.pages[index], index);
+        let project = &mut scene.project;
+        confirm_with(project, scene.chapter, page, b"mas", hash(3), notices).unwrap();
+    }
+    let imported = ImportState::Confirmed {
+        original: hash(3),
+        notices,
+    };
+    drop(scene.project);
+    let (project, report) = Project::open(&scene.root).unwrap();
+    assert!(report.is_clean(), "{report:?}");
+    assert_eq!(states(&project)[..2], expected[..2]);
+    assert_eq!(states(&project)[2..], [imported; 3]);
+    assert_eq!(project.load().unwrap().0.pages.len(), 5);
 }
 
 /// Cambia la base sin sus protecciones y las restaura, como haría otro
@@ -1282,12 +1449,58 @@ fn migration_child_process() {
     println!("\n{CHILD_READY}");
     std::io::stdin().read_line(&mut String::new()).unwrap();
     let (project, _) = Project::open(&root).unwrap();
-    let states = states(&project);
-    assert!(states.iter().all(|state| state.is_confirmed()));
-    println!("\n{CHILD_DONE}{}", states.len());
+    println!("\n{CHILD_DONE}{}", states(&project).len());
 }
 
-/// Dos procesos abren a la vez por primera vez una base de la versión 3.
+/// Dos procesos abren a la vez por primera vez una base anterior, y los dos la
+/// abren bien.
+fn open_from_two_processes(root: &Path, slots: usize) {
+    let spawn = || {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "migration_child_process",
+                "--exact",
+                "--ignored",
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .env(CHILD_ROOT, root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let output = BufReader::new(child.stdout.take().unwrap()).lines();
+        (child, output)
+    };
+    let mut children: Vec<(Child, _)> = (0..2).map(|_| spawn()).collect();
+    for (_, output) in &mut children {
+        assert!(output.any(|line| line.unwrap() == CHILD_READY));
+    }
+    for (child, _) in &mut children {
+        child.stdin.take().unwrap().write_all(b"\n").unwrap();
+    }
+    for (mut child, mut output) in children {
+        let done = format!("{CHILD_DONE}{slots}");
+        let opened = output.any(|line| line.unwrap() == done);
+        assert!(child.wait().unwrap().success() && opened);
+    }
+    assert_eq!(schema_version(root), LATEST);
+}
+
+#[test]
+fn two_processes_migrate_a_version_4_project_once() {
+    for _ in 0..5 {
+        let (scene, expected) = version_4();
+        let before = rows(&scene.root);
+        drop(scene.project);
+        open_from_two_processes(&scene.root, expected.len());
+        assert_eq!(rows(&scene.root), before);
+        let (project, report) = Project::open(&scene.root).unwrap();
+        assert!(report.is_clean(), "{report:?}");
+        assert_eq!(states(&project), expected);
+    }
+}
+
 #[test]
 fn two_processes_migrate_a_version_3_project_once() {
     for _ in 0..5 {
@@ -1302,36 +1515,7 @@ fn two_processes_migrate_a_version_3_project_once() {
         drop(project);
         common::downgrade(&root, 3);
 
-        let spawn = || {
-            let mut child = Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "migration_child_process",
-                    "--exact",
-                    "--ignored",
-                    "--test-threads=1",
-                    "--nocapture",
-                ])
-                .env(CHILD_ROOT, &root)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()
-                .unwrap();
-            let output = BufReader::new(child.stdout.take().unwrap()).lines();
-            (child, output)
-        };
-        let mut children: Vec<(Child, _)> = (0..2).map(|_| spawn()).collect();
-        for (_, output) in &mut children {
-            assert!(output.any(|line| line.unwrap() == CHILD_READY));
-        }
-        for (child, _) in &mut children {
-            child.stdin.take().unwrap().write_all(b"\n").unwrap();
-        }
-        for (mut child, mut output) in children {
-            let done = format!("{CHILD_DONE}2");
-            let opened = output.any(|line| line.unwrap() == done);
-            assert!(child.wait().unwrap().success() && opened);
-        }
-        assert_eq!(schema_version(&root), 4);
+        open_from_two_processes(&root, slots.len());
         let (project, report) = Project::open(&root).unwrap();
         assert!(report.is_clean(), "{report:?}");
         assert_eq!(project.load().unwrap(), before);

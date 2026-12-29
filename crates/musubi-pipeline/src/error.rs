@@ -4,7 +4,7 @@
 use std::fmt;
 use std::io::ErrorKind;
 
-use musubi_domain::stages::ingest::{IngestError, PageFailure};
+use musubi_domain::stages::ingest::{IngestError, PageFailure, PdfFailure};
 use musubi_domain::{ElementRef, StageKind};
 use musubi_store::StoreError;
 use musubi_typeset::DraftError;
@@ -19,32 +19,38 @@ use crate::stages::stage_name;
 /// página al importarla están en [`crate::ImportedProject::failed`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum IngestFailure {
-    #[error("no se pudo leer la carpeta de entrada")]
-    ReadFolder,
-    #[error("la carpeta no contiene páginas PNG, JPG ni WEBP")]
+    /// No existe o no se puede leer.
+    #[error("no se pudo leer la entrada")]
+    ReadInput,
+    #[error("la entrada no contiene páginas")]
     NoPages,
+    #[error(transparent)]
+    Pdf(PdfFailure),
     /// `formats` cuenta los archivos de formatos de imagen que no se admiten;
     /// `links`, los enlaces con nombre de imagen.
     #[error("la carpeta contiene imágenes que no se pueden importar: {}", unsupported_images(*formats, *links))]
     UnsupportedImages { formats: usize, links: usize },
-    /// No se pudo comprobar una página ya importada.
-    #[error("no se pudo comprobar la página {} de la entrada: {failure}", page.number)]
+    /// No se pudo comprobar si una página ya importada sigue siendo la misma.
+    #[error("no se pudo comprobar la página {} de la entrada: {}", page.number, page.reason(*failure))]
     Page {
         page: InputPage,
         failure: PageFailure,
     },
 }
 
-impl From<IngestError> for IngestFailure {
+/// Un error del origen completo.
+impl From<IngestError> for PipelineError {
     fn from(error: IngestError) -> Self {
-        match error {
-            IngestError::NoPages => Self::NoPages,
-            // Enumerar nunca devuelve el fallo de una sola página.
-            IngestError::UnreadableSource(_) | IngestError::Page { .. } => Self::ReadFolder,
+        Self::Ingest(match error {
+            IngestError::Cancelled => return Self::Cancelled,
+            IngestError::NoPages => IngestFailure::NoPages,
+            // El fallo de una sola página se trata al cargarla.
+            IngestError::UnreadableSource(_) | IngestError::Page { .. } => IngestFailure::ReadInput,
             IngestError::UnsupportedImages { formats, links } => {
-                Self::UnsupportedImages { formats, links }
+                IngestFailure::UnsupportedImages { formats, links }
             }
-        }
+            IngestError::Pdf(failure) => IngestFailure::Pdf(failure),
+        })
     }
 }
 

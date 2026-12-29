@@ -3,7 +3,7 @@
 use std::io::ErrorKind;
 
 use musubi_pipeline::{
-    ExportFailure, IngestFailure, InputPage, OpenFailure, OptionsError, PipelineError,
+    ExportFailure, IngestFailure, InputPage, OpenFailure, OptionsError, PdfFailure, PipelineError,
     ProjectMismatch, StoreError,
 };
 
@@ -47,10 +47,14 @@ pub(crate) enum CommandError {
     InternalFile { option: &'static str },
     #[error("--{option} sustituiría una base de datos SQLite")]
     DatabaseFile { option: &'static str },
+    #[error("--{option} sustituiría un PDF o una imagen que no guardó Musubi")]
+    OriginalFile { option: &'static str },
     #[error("no se puede leer lo que ya existe en la ruta de --{option}")]
     UnreadableFile { option: &'static str },
     #[error("--{option} está dentro de la carpeta de --input")]
     InsideInput { option: &'static str },
+    #[error("--{option} sustituiría la entrada de --input")]
+    ReplacesInput { option: &'static str },
     #[error("--report y --out guardarían el mismo archivo")]
     SameFile,
     #[error("no se pudo guardar el informe ({kind:?})")]
@@ -85,8 +89,10 @@ impl CommandError {
             | Self::ReportFolder
             | Self::InternalFile { .. }
             | Self::DatabaseFile { .. }
+            | Self::OriginalFile { .. }
             | Self::UnreadableFile { .. }
             | Self::InsideInput { .. }
+            | Self::ReplacesInput { .. }
             | Self::SameFile => Exit::Usage,
             Self::Pipeline(_) | Self::SaveReport { .. } | Self::Output { .. } => Exit::Failure,
         }
@@ -124,12 +130,18 @@ impl CommandError {
             Self::DatabaseFile { .. } => {
                 Some("Elige otro nombre: ese archivo puede ser la serie de un proyecto.")
             }
+            Self::OriginalFile { .. } => {
+                Some("Elige otro nombre: ese archivo puede ser el original de un capítulo.")
+            }
             Self::UnreadableFile { .. } => Some(
                 "Elige otro nombre o cierra el programa que lo usa: sin leerlo no se sabe si es \
-                 una base que se perdería.",
+                 una serie o un original que se perdería.",
             ),
             Self::InsideInput { .. } => {
                 Some("Elige otra carpeta: la de --input solo se lee y podría perder una página.")
+            }
+            Self::ReplacesInput { .. } => {
+                Some("Elige otra ruta: lo que hay en la de --input solo se lee.")
             }
             Self::SameFile => {
                 Some("Usa otro nombre en --report. El borrador se guarda con -BORRADOR en el suyo.")
@@ -145,13 +157,22 @@ impl CommandError {
 fn pipeline_hint(error: &PipelineError) -> Option<&'static str> {
     Some(match error {
         PipelineError::Ingest(failure) => match failure {
-            IngestFailure::NoPages => "Comprueba que --input sea la carpeta de las páginas.",
+            IngestFailure::NoPages => {
+                "Comprueba que --input sea la carpeta de las páginas, en PNG, JPG o WEBP, o un PDF \
+                 que las tenga."
+            }
+            IngestFailure::Pdf(failure) => pdf_hint(*failure),
             IngestFailure::UnsupportedImages { .. } => {
                 "Convierte esas imágenes a PNG, JPG o WEBP, sustituye los enlaces por copias o \
                  saca de la carpeta lo que no sea una página."
             }
-            IngestFailure::ReadFolder => {
-                "Comprueba que la carpeta de --input exista y que puedas leerla."
+            IngestFailure::ReadInput => {
+                "Comprueba que la carpeta o el PDF de --input exista y que puedas leerlo."
+            }
+            IngestFailure::Page { page, .. } if page.in_pdf => {
+                "No se cambió nada. Esa página ya está importada, pero hay que leerla para saber \
+                 si es la misma en este PDF. Usa otra copia en la que se lea. Si el proyecto ya \
+                 tiene todas sus páginas, repite la orden sin --input para seguir con él."
             }
             IngestFailure::Page { .. } => {
                 "No se cambió nada. Comprueba que ningún programa tenga abierto ese archivo y que \
@@ -177,8 +198,8 @@ fn pipeline_hint(error: &PipelineError) -> Option<&'static str> {
         PipelineError::Mismatch(mismatch) => match mismatch {
             ProjectMismatch::PageCount { .. } | ProjectMismatch::Page { .. } => {
                 "No se cambió nada. Si el proyecto ya tiene todas sus páginas, repite la orden sin \
-                 --input para seguir con él. Si le falta alguna, sustituye solo su archivo y deja \
-                 los demás como estaban. Para importar otras páginas, usa otro --project."
+                 --input para seguir con él. Si le falta alguna, corrige solo esa y deja las demás \
+                 como estaban. Para importar otras páginas, usa otro --project."
             }
             _ => {
                 "No se cambió nada. Para seguir con el proyecto, repite la orden sin --input, \
@@ -228,14 +249,37 @@ fn pipeline_hint(error: &PipelineError) -> Option<&'static str> {
             _ => return None,
         },
         PipelineError::Store(StoreError::PageAlreadyImported { .. }) => {
-            "Otra importación guardó antes esa página y no coincide con la de esta carpeta. Se \
-             conserva la guardada: repite la orden para comparar la carpeta con el proyecto."
+            "Otra importación guardó antes esa página y no coincide con la de esta entrada. Se \
+             conserva la guardada: repite la orden para comparar la entrada con el proyecto."
         }
         PipelineError::Store(StoreError::ProjectInUse | StoreError::RemoteRunInProgress) => {
             open_hint(OpenFailure::InUse)
         }
         _ => return None,
     })
+}
+
+const fn pdf_hint(failure: PdfFailure) -> &'static str {
+    match failure {
+        PdfFailure::LibraryMissing => {
+            "Ejecuta musubi init-models en esta misma carpeta para instalarla y repite la orden."
+        }
+        PdfFailure::LibraryInvalid => {
+            "Ejecuta musubi init-models en esta misma carpeta para reponerla y repite la orden. Si \
+             la carpeta está en una unidad de red, copia antes Musubi y su carpeta models a un disco \
+             de este equipo."
+        }
+        PdfFailure::UnsupportedPlatform => {
+            "En este sistema Musubi no puede leer PDF. Exporta sus páginas a PNG, JPG o WEBP e \
+             indica su carpeta en --input."
+        }
+        PdfFailure::NotPdf => {
+            "Indica en --input un PDF o la carpeta de las páginas PNG, JPG o WEBP."
+        }
+        PdfFailure::Encrypted => "Guarda una copia sin contraseña e indícala en --input.",
+        PdfFailure::Damaged => "Vuelve a exportarlo o consigue otra copia.",
+        PdfFailure::TooLarge => "Divídelo en varios PDF y crea un proyecto con cada uno.",
+    }
 }
 
 fn open_hint(failure: OpenFailure) -> &'static str {

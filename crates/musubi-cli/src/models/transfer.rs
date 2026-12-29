@@ -5,9 +5,13 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::time::Duration;
-use tempfile::Builder;
+use tempfile::{Builder, NamedTempFile};
 use ureq::Agent;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+
+/// Lo que puede ocupar un recurso, para que un servidor no llene el disco.
+pub(super) const MAX_RESOURCE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+const TOO_LARGE: &str = "El recurso supera el máximo de 4 GiB";
 
 #[derive(PartialEq, Eq)]
 pub(super) enum LocalState {
@@ -34,19 +38,24 @@ pub(super) fn inspect(path: &Path, expected: &str) -> Result<LocalState> {
     }
 }
 
-pub(super) fn activate(
+/// Escribe el recurso, de `limit` bytes como máximo, en un temporal de
+/// `downloads` y verifica su huella. Se borra solo si no llega a [`activate`].
+pub(super) fn stage(
     body: impl Read,
+    limit: u64,
     downloads: &Path,
-    destination: &Path,
     expected: &str,
-) -> Result<()> {
+) -> Result<NamedTempFile> {
     let mut temporary = Builder::new()
         .prefix(".musubi-model-")
         .tempfile_in(downloads)
         .context("No se pudo crear el archivo temporal en models/downloads")?;
-    let digest = copy_digest(body, temporary.as_file_mut())
+    // Un byte más, para saber si se pasa.
+    let mut body = body.take(limit + 1);
+    let digest = copy_digest(&mut body, temporary.as_file_mut())
         .map_err(|error| io::Error::from(error.kind()))
         .context("La transferencia del recurso no se completó")?;
+    ensure!(body.limit() > 0, TOO_LARGE);
     ensure!(
         digest.eq_ignore_ascii_case(expected),
         "SHA-256 distinto al manifiesto"
@@ -55,11 +64,20 @@ pub(super) fn activate(
         .as_file()
         .sync_all()
         .context("No se pudo sincronizar el recurso temporal")?;
+    Ok(temporary)
+}
+
+/// Sustituye `destination` por un recurso ya verificado, de forma atómica.
+pub(super) fn activate(
+    verified: NamedTempFile,
+    downloads: &Path,
+    destination: &Path,
+) -> Result<()> {
     ensure!(
         download_directory_exists(downloads)?,
         "El directorio models/downloads no está disponible"
     );
-    temporary
+    verified
         .persist(destination)
         .map_err(|error| error.error)
         .context("No se pudo activar el recurso verificado")?;
@@ -113,5 +131,71 @@ fn open(agent: &Agent, url: &str) -> Result<ureq::BodyReader<'static>> {
         "El servidor devolvió HTTP {}",
         response.status().as_u16()
     );
-    Ok(response.into_body().into_reader())
+    let body = response.into_body();
+    ensure!(
+        body.content_length()
+            .is_none_or(|length| length <= MAX_RESOURCE_BYTES),
+        TOO_LARGE
+    );
+    Ok(body.into_reader())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+    use std::thread;
+
+    /// Pide un recurso a un servidor de este equipo que declara ese tamaño.
+    fn declaring(length: u64) -> Result<ureq::BodyReader<'static>> {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/recurso", server.local_addr().unwrap());
+        let answer = thread::spawn(move || {
+            let (mut client, _) = server.accept().unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                client.read_exact(&mut byte).unwrap();
+                request.push(byte[0]);
+            }
+            write!(
+                client,
+                "HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\nabc"
+            )
+            .unwrap();
+        });
+        let agent = Agent::config_builder().proxy(None).build().new_agent();
+        let opened = open(&agent, &url);
+        answer.join().unwrap();
+        opened
+    }
+
+    /// Sin declararlo: se deja de leer nada más pasar del límite.
+    #[test]
+    fn a_resource_that_never_ends_is_cut_at_the_limit() {
+        let downloads = tempfile::tempdir().unwrap();
+        let sha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let stage = |body: &mut dyn Read, limit| {
+            let staged = stage(body, limit, downloads.path(), sha256);
+            staged.map(|file| file.as_file().metadata().unwrap().len())
+        };
+        assert_eq!(stage(&mut b"abc".as_slice(), 3).unwrap(), 3);
+        for body in [&mut b"abc".as_slice() as &mut dyn Read, &mut io::repeat(0)] {
+            let error = stage(body, 2).unwrap_err().to_string();
+            assert!(error.contains("supera el máximo"), "{error}");
+        }
+        assert_eq!(downloads.path().read_dir().unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_resource_that_declares_too_many_bytes_is_not_read() {
+        let limit = 4 * 1024 * 1024 * 1024;
+        assert!(declaring(3).is_ok());
+        assert!(declaring(limit).is_ok());
+        let error = declaring(limit + 1).err().expect("se acepta").to_string();
+        assert!(
+            error.contains("4 GiB") && !error.contains("127.0.0.1"),
+            "{error}"
+        );
+    }
 }

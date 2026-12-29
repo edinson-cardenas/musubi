@@ -30,6 +30,8 @@ jobs:
         run: cargo check --locked --workspace
       - name: Ejecutar Clippy
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - name: Instalar los recursos del manifiesto
+        run: cargo run --locked --quiet -p musubi-cli -- init-models
       - name: Ejecutar pruebas
         env:
           MUSUBI_S0_DRAFT_ARTIFACT_DIR: ${{ runner.temp }}/musubi-s0-draft

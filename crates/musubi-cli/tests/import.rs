@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 
 use image::{DynamicImage, GrayImage, ImageFormat, Luma, Rgb, RgbImage};
 use musubi_pipeline::{
-    CancellationToken, FolderIngestor, ImportState, IngestError, IngestRequest, IngestedPage,
-    Ingestor, PageFailure, PageId, ProfileOutcome, SourcePage, StageKind, UnsupportedVariant,
-    open_project,
+    CancellationToken, Fingerprint, ImportState, IngestError, IngestRequest, IngestedPage,
+    Ingestor, LocalIngestor, OpenedSource, PageFailure, PageId, ProfileOutcome, SourcePage,
+    StageKind, UnsupportedVariant, open_project,
 };
 use serde_json::{Value, json};
 use support::*;
@@ -27,19 +27,32 @@ type Load = dyn Fn(u32, Result<IngestedPage, IngestError>) -> Result<IngestedPag
 
 /// Adaptador de carpetas que permite actuar tras leer cada página, por su
 /// índice, y cambiar el resultado.
-struct Edited(Box<Load>);
+struct Edited(Arc<Load>);
+
+struct EditedSource(Arc<Load>, Box<dyn OpenedSource>);
 
 impl Ingestor for Edited {
-    fn enumerate(&self, request: &IngestRequest) -> Result<Vec<SourcePage>, IngestError> {
-        FolderIngestor.enumerate(request)
-    }
-
-    fn load(
+    fn open(
         &self,
         request: &IngestRequest,
-        page: &SourcePage,
-    ) -> Result<IngestedPage, IngestError> {
-        (self.0)(page.index, FolderIngestor.load(request, page))
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Box<dyn OpenedSource>, IngestError> {
+        let folder = LocalIngestor::default().open(request, cancelled)?;
+        Ok(Box::new(EditedSource(Arc::clone(&self.0), folder)))
+    }
+}
+
+impl OpenedSource for EditedSource {
+    fn pages(&self) -> &[SourcePage] {
+        self.1.pages()
+    }
+
+    fn document_fingerprint(&self) -> Option<Fingerprint> {
+        self.1.document_fingerprint()
+    }
+
+    fn load(&self, page: &SourcePage) -> Result<IngestedPage, IngestError> {
+        (self.0)(page.index, self.1.load(page))
     }
 }
 
@@ -49,7 +62,7 @@ fn edited(
     + Sync
     + 'static,
 ) -> Option<Arc<dyn Ingestor>> {
-    Some(Arc::new(Edited(Box::new(load))))
+    Some(Arc::new(Edited(Arc::new(load))))
 }
 
 fn file(workspace: &Workspace, page: usize) -> PathBuf {
@@ -91,7 +104,14 @@ fn with_report(workspace: &Workspace, arguments: Vec<OsString>) -> Vec<OsString>
 }
 
 fn page(number: u32, state: &str, failure: Option<&str>) -> Value {
-    json!({ "page": number, "state": state, "failure": failure, "damaged_profile": false })
+    json!({
+        "page": number,
+        "state": state,
+        "failure": failure,
+        "damaged_profile": false,
+        "reduced_dpi": null,
+        "annotations": false
+    })
 }
 
 fn encoded(width: u32, color: bool, format: ImageFormat) -> Vec<u8> {
@@ -467,6 +487,31 @@ fn cancelling_between_pages_exits_with_130_and_is_resumed() {
     let after = slots(&workspace.project());
     assert_eq!(after[..2], before[..2]);
     assert_eq!(after[2], (before[2].0, true));
+}
+
+/// El aviso no puede esperar al final: al repetir la orden ya no sale.
+#[test]
+fn a_reused_series_is_announced_before_importing_the_pages() {
+    let notice = "Aviso: se reutiliza la serie que ya existía";
+    let mut workspace = Workspace::new();
+    assert_eq!(workspace.musubi(&workspace.create()).code, 0);
+    remove_project(&workspace.project());
+
+    let cancel = workspace.cancel.clone();
+    workspace.ingestor = edited(move |_, page| {
+        cancel.cancel();
+        page
+    });
+    let output = workspace.musubi(&workspace.create());
+    assert_eq!(output.code, 130, "{output:?}");
+    assert!(output.err.starts_with(notice), "{output:?}");
+    assert_eq!(output.err.matches(notice).count(), 1, "{output:?}");
+
+    workspace.cancel = CancellationToken::new();
+    workspace.ingestor = None;
+    let output = workspace.musubi(&workspace.create());
+    assert_eq!(output.code, 0, "{output:?}");
+    assert!(!output.err.contains(notice), "{output:?}");
 }
 
 fn create_in(folder: &Path) -> Vec<OsString> {

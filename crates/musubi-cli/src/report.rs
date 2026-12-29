@@ -7,9 +7,12 @@
 
 use std::collections::BTreeMap;
 use std::io::Write;
+use std::num::NonZeroU32;
 use std::path::Path;
 
-use musubi_pipeline::{ImportSlot, ImportState, RunReport, StageKind, UnitReport, stage_name};
+use musubi_pipeline::{
+    ImportSlot, ImportState, PageNotices, RunReport, StageKind, UnitReport, stage_name,
+};
 use serde::Serialize;
 use tempfile::NamedTempFile;
 
@@ -52,22 +55,27 @@ struct Import {
     failure: Option<&'static str>,
     /// Su perfil de color no se pudo usar y se trató como sRGB.
     damaged_profile: bool,
+    /// Resolución a la que se importó, si hubo que reducirla para que cupiera.
+    reduced_dpi: Option<NonZeroU32>,
+    /// Tenía anotaciones o campos de formulario, que no se importan.
+    annotations: bool,
 }
 
 impl From<&ImportSlot> for Import {
     fn from(slot: &ImportSlot) -> Self {
-        let (state, failure, damaged_profile) = match slot.state {
-            ImportState::Pending => ("pending", None, false),
-            ImportState::Failed(failure) => ("failed", Some(page_failure(failure).0), false),
-            ImportState::Confirmed {
-                damaged_profile, ..
-            } => ("imported", None, damaged_profile),
+        let none = PageNotices::default();
+        let (state, failure, notices) = match slot.state {
+            ImportState::Pending => ("pending", None, none),
+            ImportState::Failed(failure) => ("failed", Some(page_failure(failure).0), none),
+            ImportState::Confirmed { notices, .. } => ("imported", None, notices),
         };
         Self {
             page: slot.number.get(),
             state,
             failure,
-            damaged_profile,
+            damaged_profile: notices.damaged_profile,
+            reduced_dpi: notices.reduced_dpi,
+            annotations: notices.annotations,
         }
     }
 }

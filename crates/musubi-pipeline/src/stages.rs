@@ -32,7 +32,7 @@ use musubi_domain::stages::translation::RemoteAuthorization;
 use musubi_domain::{
     AssetRef, AssetRole, ChapterContent, Fingerprint, PageId, StageKind, UnitResult,
 };
-use musubi_ingest::FolderIngestor;
+use musubi_ingest::LocalIngestor;
 use musubi_store::{ChapterWriter, PageConflicts, PublishedAsset, SeriesSnapshot, StoreError};
 
 use crate::cancel::CancellationToken;
@@ -281,11 +281,21 @@ pub trait StageDriver: Send + Sync {
 
 /// Registro de ejecutores por etapa, del lector de sus escenas y del adaptador
 /// de ingesta. Se comparte mediante `Arc`.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct StageRegistry {
     drivers: BTreeMap<StageKind, Arc<dyn StageDriver>>,
     scene_reader: Option<Arc<dyn SceneReader>>,
-    ingestor: Option<Arc<dyn Ingestor>>,
+    ingestor: Arc<dyn Ingestor>,
+}
+
+impl Default for StageRegistry {
+    fn default() -> Self {
+        Self {
+            drivers: BTreeMap::new(),
+            scene_reader: None,
+            ingestor: Arc::new(LocalIngestor::default()),
+        }
+    }
 }
 
 impl StageRegistry {
@@ -325,13 +335,14 @@ impl StageRegistry {
 
     /// Sustituye el adaptador con el que se importan las páginas.
     pub fn register_ingestor(&mut self, ingestor: Arc<dyn Ingestor>) -> &mut Self {
-        self.ingestor = Some(ingestor);
+        self.ingestor = ingestor;
         self
     }
 
-    /// Adaptador de ingesta. Si no se registró otro, el de carpetas.
+    /// Adaptador de ingesta. Si no se registró otro, uno que lee carpetas y no
+    /// tiene la biblioteca con la que se leen los PDF.
     pub fn ingestor(&self) -> &dyn Ingestor {
-        self.ingestor.as_deref().unwrap_or(&FolderIngestor)
+        self.ingestor.as_ref()
     }
 
     /// No hay ningún ejecutor registrado.

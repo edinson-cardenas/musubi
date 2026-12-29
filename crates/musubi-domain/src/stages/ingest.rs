@@ -1,8 +1,8 @@
 //! Contrato de ingesta (§5 `ingest`, §6.3).
 //!
-//! La ingesta se divide en enumerar las páginas del origen y cargar cada una,
-//! para que el pipeline lea y confirme por página con concurrencia acotada
-//! (§3.2) y pueda reanudar tras un archivo dañado.
+//! La ingesta se divide en abrir el origen, que enumera sus páginas, y cargar
+//! cada una, para que el pipeline lea y confirme por página con concurrencia
+//! acotada (§3.2) y pueda reanudar tras un archivo dañado.
 //!
 //! [`IngestError::Page`] reúne los fallos que afectan a una sola página y no
 //! impiden importar las demás (§6.3). El resto de variantes son del origen
@@ -24,6 +24,13 @@ use crate::page::ResolutionOrigin;
 
 /// DPI de renderizado por defecto (§6.3).
 pub const DEFAULT_INGEST_DPI: NonZeroU32 = match NonZeroU32::new(300) {
+    Some(value) => value,
+    None => unreachable!(),
+};
+
+/// Menor resolución a la que se renderiza una página de PDF que no cabe a la
+/// pedida (§6.3). Por debajo, la página es [`PageFailure::TooLarge`].
+pub const MIN_RENDER_DPI: NonZeroU32 = match NonZeroU32::new(150) {
     Some(value) => value,
     None => unreachable!(),
 };
@@ -102,6 +109,32 @@ pub enum PdfExtraction {
     Rendered,
 }
 
+/// Lo que se sabe de una página por salir de un PDF (§6.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PdfPageInfo {
+    pub extraction: PdfExtraction,
+    /// Resolución a la que se renderizó, si la que le correspondía superaba el
+    /// límite de imagen: la pedida o, si la página es una única imagen, la
+    /// nativa de esa imagen. En ese caso puede ser mayor que la pedida. `None`
+    /// si no hubo que reducirla.
+    pub reduced_dpi: Option<NonZeroU32>,
+    /// La página tenía anotaciones o campos de formulario visibles, que no se
+    /// importan.
+    pub annotations: bool,
+}
+
+/// Avisos de una página importada: lo que cambió respecto del original y la
+/// persona debe saber, también al reanudar (§6.3).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct PageNotices {
+    /// Traía un perfil de color que no se pudo usar y se trató como sRGB.
+    pub damaged_profile: bool,
+    /// Véase [`PdfPageInfo::reduced_dpi`].
+    pub reduced_dpi: Option<NonZeroU32>,
+    /// Véase [`PdfPageInfo::annotations`].
+    pub annotations: bool,
+}
+
 /// Imagen de trabajo normalizada: 8 bits por canal, en gris o RGB (§6.3).
 ///
 /// Solo se construye como `Gray8` o `Rgb8`, así que quien la codifica o la
@@ -134,7 +167,9 @@ impl NormalizedImage {
 /// Qué se hizo con el perfil de color de la página (§6.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ProfileOutcome {
-    /// El archivo no trae perfil ICC; se trató como sRGB.
+    /// El archivo no trae perfil ICC; se trató como sRGB. En un PDF significa
+    /// que no se sabe: PDFium convierte el color sin decir si un perfil estaba
+    /// dañado, así que no hay aviso.
     None,
     /// Se convirtió a sRGB, o a gris si la página es gris, con su perfil.
     Converted,
@@ -148,14 +183,27 @@ pub enum ProfileOutcome {
 pub struct IngestedPage {
     pub image: NormalizedImage,
     pub physical: PhysicalSize,
+    /// Siempre [`ResolutionOrigin::Declared`] en una página de PDF, que tiene
+    /// su tamaño físico.
     pub resolution: ResolutionOrigin,
     /// SHA-256 de los bytes exactos del archivo original, los mismos que se
     /// decodificaron: el adaptador no lo abre dos veces. Es distinta de la
-    /// huella del recurso normalizado y sirve para comparar al reanudar.
+    /// huella del recurso normalizado y sirve para comparar al reanudar. En un
+    /// PDF es la del documento, igual en todas sus páginas.
     pub source_fingerprint: Fingerprint,
     pub profile: ProfileOutcome,
     /// `None` para imágenes de carpeta.
-    pub pdf_extraction: Option<PdfExtraction>,
+    pub pdf: Option<PdfPageInfo>,
+}
+
+impl IngestedPage {
+    pub fn notices(&self) -> PageNotices {
+        PageNotices {
+            damaged_profile: self.profile == ProfileOutcome::Damaged,
+            reduced_dpi: self.pdf.and_then(|pdf| pdf.reduced_dpi),
+            annotations: self.pdf.is_some_and(|pdf| pdf.annotations),
+        }
+    }
 }
 
 /// Motivo por el que no se admite una imagen que se reconoce.
@@ -192,6 +240,31 @@ pub enum PageFailure {
     Unsupported(UnsupportedVariant),
 }
 
+/// Por qué no se puede importar ninguna página de un PDF. Se diagnostica al
+/// abrirlo, antes de crear o cambiar nada (§6.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
+pub enum PdfFailure {
+    #[error("falta la biblioteca PDFium")]
+    LibraryMissing,
+    /// Su huella no es la que lleva fijada el programa o no se puede cargar.
+    #[error("la biblioteca PDFium no es la esperada o no se puede cargar")]
+    LibraryInvalid,
+    /// No hay una versión de PDFium fijada para esta plataforma, así que
+    /// instalarla no lo resuelve.
+    #[error("no hay una biblioteca PDFium para esta plataforma")]
+    UnsupportedPlatform,
+    #[error("el archivo no es un PDF")]
+    NotPdf,
+    /// Pide una contraseña para abrirse.
+    #[error("el PDF está protegido con contraseña")]
+    Encrypted,
+    #[error("el PDF está dañado o no se puede interpretar")]
+    Damaged,
+    /// Supera el límite de tamaño del archivo o el de páginas.
+    #[error("el PDF supera el tamaño admitido")]
+    TooLarge,
+}
+
 /// Error de ingesta. Ni `Display`, ni `Debug`, ni la cadena de causas
 /// incluyen rutas, nombres de archivo o contenido: las causas externas se
 /// reducen a [`AdapterFailure`].
@@ -203,8 +276,8 @@ pub enum IngestError {
     #[error("no se pudo leer el origen")]
     UnreadableSource(#[source] AdapterFailure),
     /// La carpeta contiene imágenes que no se pueden importar, haya o no
-    /// páginas admitidas. Se devuelve al enumerar, antes de crear o cambiar
-    /// nada.
+    /// páginas admitidas. Se devuelve al abrir el origen, antes de crear o
+    /// cambiar nada.
     #[error(
         "la carpeta contiene imágenes que no se pueden importar: \
          {formats} de formatos no admitidos y {links} enlaces"
@@ -215,6 +288,11 @@ pub enum IngestError {
         /// Enlaces con nombre de imagen, sin comprobar su destino.
         links: usize,
     },
+    #[error("no se pudo abrir el PDF")]
+    Pdf(#[source] PdfFailure),
+    /// Se canceló mientras se abría el origen. No es un fallo.
+    #[error("se canceló la apertura del origen")]
+    Cancelled,
     /// Fallo de una sola página. El motivo está en `failure`, que es también
     /// su causa; `Display` no lo repite.
     #[error("no se pudo importar la página de índice {index}")]
@@ -228,14 +306,34 @@ pub enum IngestError {
 
 /// Adaptador de ingesta.
 pub trait Ingestor: Send + Sync {
-    /// Enumera las páginas sin decodificarlas. Sus errores son del origen
-    /// completo, nunca [`IngestError::Page`].
-    fn enumerate(&self, request: &IngestRequest) -> Result<Vec<SourcePage>, IngestError>;
+    /// Abre el origen y enumera sus páginas sin decodificarlas. Sus errores
+    /// son del origen completo, nunca [`IngestError::Page`].
+    ///
+    /// Consulta `cancelled` durante el trabajo largo, como calcular la huella
+    /// de un PDF, y si devuelve `true` termina con [`IngestError::Cancelled`].
+    fn open(
+        &self,
+        request: &IngestRequest,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Box<dyn OpenedSource>, IngestError>;
+}
 
-    /// Carga y normaliza una página enumerada. Un [`IngestError::Page`] lleva
-    /// el índice de `page`; cualquier otro error impide seguir con el origen.
-    fn load(&self, request: &IngestRequest, page: &SourcePage)
-    -> Result<IngestedPage, IngestError>;
+/// Origen abierto. Se mantiene durante toda la importación, de modo que todas
+/// las páginas de un PDF salen de los mismos bytes.
+pub trait OpenedSource: Send + Sync {
+    /// Páginas en el orden del origen. No está vacío: un origen sin páginas es
+    /// [`IngestError::NoPages`] al abrirlo.
+    fn pages(&self) -> &[SourcePage];
+
+    /// Huella del archivo que contiene todas las páginas (PDF), igual a
+    /// [`IngestedPage::source_fingerprint`] de cada una, o `None` si cada
+    /// página tiene el suyo.
+    fn document_fingerprint(&self) -> Option<Fingerprint>;
+
+    /// Carga y normaliza una de sus [`pages`](Self::pages). Un
+    /// [`IngestError::Page`] lleva el índice de `page`; cualquier otro error
+    /// impide seguir con el origen.
+    fn load(&self, page: &SourcePage) -> Result<IngestedPage, IngestError>;
 }
 
 #[cfg(test)]
@@ -261,8 +359,19 @@ mod tests {
         ]
     }
 
-    fn source_errors() -> [IngestError; 3] {
+    const PDF_FAILURES: [PdfFailure; 7] = [
+        PdfFailure::LibraryMissing,
+        PdfFailure::LibraryInvalid,
+        PdfFailure::UnsupportedPlatform,
+        PdfFailure::NotPdf,
+        PdfFailure::Encrypted,
+        PdfFailure::Damaged,
+        PdfFailure::TooLarge,
+    ];
+
+    fn source_errors() -> [IngestError; 4] {
         [
+            IngestError::Cancelled,
             IngestError::NoPages,
             IngestError::UnreadableSource(external()),
             IngestError::UnsupportedImages {
@@ -288,6 +397,18 @@ mod tests {
     }
 
     #[test]
+    fn each_pdf_failure_is_a_distinct_cause() {
+        let messages = PDF_FAILURES.map(|failure| {
+            let error = IngestError::Pdf(failure);
+            assert_eq!(error.to_string(), "no se pudo abrir el PDF");
+            error.source().unwrap().to_string()
+        });
+        for (position, message) in messages.iter().enumerate() {
+            assert!(!messages[..position].contains(message), "{message}");
+        }
+    }
+
+    #[test]
     fn unsupported_images_report_both_counts() {
         assert_eq!(
             IngestError::UnsupportedImages {
@@ -303,7 +424,8 @@ mod tests {
     #[test]
     fn errors_and_their_causes_never_show_paths() {
         let pages = page_failures().map(|failure| IngestError::Page { index: 0, failure });
-        for error in source_errors().iter().chain(&pages) {
+        let pdfs = PDF_FAILURES.map(IngestError::Pdf);
+        for error in source_errors().iter().chain(&pages).chain(&pdfs) {
             let mut cause: Option<&dyn Error> = Some(error);
             while let Some(shown) = cause {
                 let text = format!("{shown} {shown:?} {shown:#?}");
@@ -329,18 +451,65 @@ mod tests {
         assert!(NormalizedImage::rgb8(size, rgba).is_err());
     }
 
-    #[test]
-    fn page_debug_does_not_print_pixels() {
-        let page = IngestedPage {
+    fn ingested(profile: ProfileOutcome, pdf: Option<PdfPageInfo>) -> IngestedPage {
+        IngestedPage {
             image: NormalizedImage::rgb8(PixelSize::new(1, 1).unwrap(), vec![171, 205, 239])
                 .unwrap(),
             physical: PhysicalSize::new(1.0, 1.0).unwrap(),
             resolution: ResolutionOrigin::Declared,
             source_fingerprint: Fingerprint::from_bytes([0; 32]),
-            profile: ProfileOutcome::Damaged,
-            pdf_extraction: None,
+            profile,
+            pdf,
+        }
+    }
+
+    #[test]
+    fn each_notice_comes_from_its_own_field() {
+        let pdf = PdfPageInfo {
+            extraction: PdfExtraction::Rendered,
+            reduced_dpi: None,
+            annotations: false,
         };
-        let debug = format!("{page:?}");
+        let reduced_dpi = NonZeroU32::new(212);
+        let none = PageNotices::default();
+        for (profile, pdf, expected) in [
+            (ProfileOutcome::None, None, none),
+            (ProfileOutcome::Converted, Some(pdf), none),
+            (
+                ProfileOutcome::Damaged,
+                None,
+                PageNotices {
+                    damaged_profile: true,
+                    ..none
+                },
+            ),
+            (
+                ProfileOutcome::None,
+                Some(PdfPageInfo { reduced_dpi, ..pdf }),
+                PageNotices {
+                    reduced_dpi,
+                    ..none
+                },
+            ),
+            (
+                ProfileOutcome::None,
+                Some(PdfPageInfo {
+                    annotations: true,
+                    ..pdf
+                }),
+                PageNotices {
+                    annotations: true,
+                    ..none
+                },
+            ),
+        ] {
+            assert_eq!(ingested(profile, pdf).notices(), expected);
+        }
+    }
+
+    #[test]
+    fn page_debug_does_not_print_pixels() {
+        let debug = format!("{:?}", ingested(ProfileOutcome::Damaged, None));
         assert!(debug.contains("Rgb8") && debug.contains("Damaged"));
         for value in ["171", "205", "239"] {
             assert!(!debug.contains(value), "{debug}");
