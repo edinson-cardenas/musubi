@@ -68,7 +68,7 @@ Al diseñarla hay que resolver:
 
 **Lo que pidió:** el menú de proyectos es una ventana propia. Al elegir o crear un proyecto se entra en él, y lo primero es importar las páginas. Desde ahí se puede iniciar el trabajo con agentes o hacerlo entero a mano, con todas las herramientas. Cada apartado es una interfaz con su entorno, y se termina uno antes de pasar al siguiente.
 
-**Propuesta de la demo, pendiente de que la valore:**
+**Flujo aprobado por el usuario el 2026-12-29, a partir de la demo:**
 
 | Paso | Qué se hace | Entorno |
 |---|---|---|
@@ -102,7 +102,7 @@ De la demo que aportó el usuario se conservan las capas y los números de orden
 
 Al diseñarla hay que resolver:
 
-- Si cada paso se cierra para todo el capítulo, como en la demo, o se puede adelantar una página.
+- Si se puede adelantar una página suelta. De partida, cada paso se cierra para todo el capítulo, como en la demo aprobada.
 - Dónde se corrigen los personajes y el glosario del capítulo, que en la demo solo se consultan.
 
 ## Anotador (decisiones del usuario del 2026-12-28)
