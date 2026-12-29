@@ -250,3 +250,83 @@ La salida está en `target/s2-3/comprobaciones/`.
 - `workspace.rs` repite qué ediciones dependen del capítulo, y el aviso de pánico está copiado de la CLI.
 - Sin comprobar: el selector de carpetas nativo, la compilación de publicación, `tauri dev`, dos monitores con distinta escala, un lector de pantalla, un método de entrada japonés y el contraste AA.
 - Desktop no se ha compilado en Linux ni macOS.
+
+## S2.4 Corpus y prueba de capítulo completo
+
+**Estado: bloqueada por el capítulo real.** Están hechos el formato, su exportación y relectura, y la medición con un capítulo sintético. Falta el capítulo real de unas 25 páginas, que solo puede aportar el usuario, y lo que depende de él.
+
+Comprobación del 2026-12-29 en Windows x64 con Rust 1.100.0 y Node 24.22.1. El lockfile no cambia: `800D0E2B22A320D86625F6DBF8AED0542FD52A7DC8E9983EFDC19755CA7C4B6B`. La primera versión la escribió otro agente en esta misma rama. El coordinador la revisó y la corrigió en los cuatro alcances (`musubi-store`, `musubi-pipeline`, `musubi-cli` y Desktop).
+
+**Decisiones del usuario (2026-12-29).** Están en [contexto.md](../../contexto.md) §4.2, §6.8, §6.9, §8 y §9.
+
+| Asunto | Decisión |
+|--------|----------|
+| Exportar anotaciones | Orden `musubi export-annotations`, con alias y partición obligatorios |
+| Formato | Un manifiesto por capítulo y un JSON por página, con versión, huella de cada imagen y coordenadas en píxeles de trabajo |
+| Máscaras de texto | PNG en gris de 8 bits con 0 y 255, del tamaño de la página, y estado explícito: revisada, sin hacer o no aplicable |
+| Texto y globo | En Musubi se marca la caja del texto. La forma de los globos se pinta con otro programa, con un gris por globo, en las mismas páginas que la máscara de texto |
+| Tipo de fondo | No se anota. La medición lo calcula con la regla del 92 % de §6.4 y solo distingue liso del resto |
+| Privacidad | La exportación rechaza una carpeta que esté dentro de un repositorio de Git |
+| Saber qué imagen es cada página | Botón en Desktop que copia su ruta. `inspect --page` muestra el ID y la ruta relativa |
+| Página terminada | La declara quien anota en el manifiesto, no la base de datos |
+
+**Diseño.** El formato y las reglas para casos ambiguos están en [docs/anotacion.md](../anotacion.md).
+- **Relectura garantizada.** Antes de escribir, la exportación valida lo que va a guardar con las mismas reglas que el lector, que son las de geometría del dominio.
+- **Corpus ajeno.** El lector acota páginas, elementos, vértices, cada archivo y el total del capítulo. Solo abre archivos con el nombre de su página, y rechaza enlaces y campos de más o de menos. Los errores dicen el archivo o la página y la posición, sin citar el contenido ni rutas completas.
+- **Globos.** El lector asocia cada región con el valor que más ocupa en su caja. Avisa si falta un globo o si sobra un gris, que suele ser un borde suavizado.
+- **Versión de la muestra.** Una huella del manifiesto, las páginas y las máscaras, que `bench` incluirá en sus informes.
+- **Imágenes.** La exportación comprueba la huella de todas antes de crear nada, y no modifica el proyecto.
+
+**Medición con un capítulo sintético.** 25 páginas de 2150 × 3035 a 300 PPP, 20 en gris y 5 en color, en JPG y PNG, con ruido y globos; cuatro llegan giradas con orientación EXIF. Compilación de publicación (`cargo build --release -p musubi-cli`), equipo: Intel Core i5-13420H, 24 GB. Un guion externo lanzó `musubi run … --local-only --until ingest` dos veces y después `musubi export-annotations`, midió su duración y leyó el máximo de memoria residente con `GetProcessMemoryInfo` al terminar cada proceso.
+
+| Operación | Tiempo | Pico de memoria residente |
+|-----------|--------|---------------------------|
+| Importar | 7,3 s | 51 MiB |
+| Repetir la importación | 0,1 s | 9 MiB |
+| Exportar las anotaciones | 0,2 s | 9 MiB |
+
+- El tamaño en píxeles y en puntos es el esperado en las 25. El orden se comprobó comparando una miniatura de 40 × 56 de cada página con la de su original, y la orientación, además, con una marca en la esquina superior izquierda. La igualdad exacta de píxeles es de S2.1.
+- La exportación se midió sin anotaciones.
+- Páginas en vuelo: dos como máximo, el valor por defecto. No se observó desde fuera: lo garantiza el número de hilos, que comprueba una prueba automática (`there_are_never_more_threads_than_pages_in_flight_or_cpu_tasks`).
+- Es una sola medición de la versión final y no sustituye a la del capítulo real. Otra anterior, con el mismo código de importación, dio 7,6 s y 59 MiB.
+
+**Comprobaciones.**
+
+| Comprobación | Resultado |
+|--------------|-----------|
+| `cargo fmt --all -- --check` | Correcto |
+| `cargo clippy --locked … --all-targets -- -D warnings`, crates y Desktop | Sin avisos |
+| `cargo test --locked --workspace` | 1037 correctas, 0 fallos, 12 ignoradas |
+| `npm run typecheck`, `npm test` y `npm run build` | Correcto, 94 pruebas |
+| `cargo deny --locked check` | Avisos, licencias, orígenes y duplicados correctos |
+| `cargo metadata --locked --format-version 1 --no-deps` | Conforme a §3.1 |
+| `npm run generate:types` | Sin diferencias |
+| `npm run test:e2e` con la aplicación real | Recorrido completo. Copia la ruta de una página, la lee del portapapeles y comprueba la huella del archivo |
+
+No se ha ejecutado en Linux ni macOS.
+
+**Errores introducidos a propósito.** Las pruebas detectan los 59 de la lista final. Cubren enlaces, límites, campos de más y de menos, orden, escala, coordenadas, globos, máscaras, repositorios de Git, proyectos y orden de escritura. En la primera pasada, de 49 casos, uno no compilaba y no se detectaban dos: escribir el manifiesto antes que las páginas y un repositorio detrás de una unión de carpetas. Tampoco se detectó después el de ignorar la altura de la caja al buscar su globo. Los tres tienen ahora prueba.
+
+**Revisiones.** `spec-conformance`, `rust-quality`, `test-qa` y `security-privacy` no aprobaron la primera versión. `test-qa` y `security-privacy` aprobaron la segunda sin pedir otra ronda, y `spec-conformance` y `rust-quality` confirmaron además sus correcciones. Lo más importante que corrigieron:
+- La caja del texto y la forma del globo eran la misma anotación, así que no se podían medir por separado.
+- La guía pedía pintar los globos con su borde, y `bubble_seg` calcula el interior.
+- La exportación podía escribir el guion dentro de un repositorio, y algunos errores citaban texto o rutas completas.
+- Tres pruebas pasaban por un motivo distinto del que decían comprobar.
+
+Después solo cambiaron dos mensajes de error y su código de salida, una prueba más estricta y detalles de los documentos, a petición de los revisores.
+
+**Pendiente para cerrar S2.4.**
+- Importar el capítulo real por la ruta habitual y registrar orden, tiempo, memoria, escala y orientación.
+- Exportar y releer una de sus páginas anotada.
+- Preparar capítulos distintos para calibración y evaluación en `MUSUBI_GOLDEN_DIR`, con la variedad de casos del plan y sus máscaras de texto y de globos revisadas.
+- Registrar de cada muestra su alias, partición, páginas, regiones y límites, y que está en `MUSUBI_GOLDEN_DIR`.
+- Registrar quién puede revisar el piloto editorial y, por separado, qué se autoriza a usar en local y a enviar a un proveedor.
+
+**Límites.**
+- El anotador no pide el tratamiento de un texto de fondo ni la viñeta de cada región, así que se exportan sin valor. Ninguna métrica de §9 los usa.
+- Lo que se corrige en Desktop después de exportar no llega solo al corpus. El protocolo explica cómo actualizarlo sin perder las máscaras.
+- El tipo de fondo calculado no distingue una trama de un degradado o un dibujo.
+- La exportación detecta un repositorio de Git o un proyecto por los archivos de sus carpetas superiores. No detecta otros sistemas de versiones ni carpetas sincronizadas: el protocolo pide evitarlas.
+- S3.6: la memoria al leer máscaras está acotada, pero no su total por capítulo. Un corpus ajeno con miles de máscaras puede tardar decenas de minutos.
+- El lector supone que nadie más modifica la carpeta mientras lee.
+- La ruta que copia Desktop queda en el portapapeles, y en su historial si Windows lo guarda.

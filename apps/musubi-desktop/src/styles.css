@@ -790,6 +790,36 @@ textarea {
   }
 }
 
+.page-meta {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 14px 12px;
+  border-top: 1px solid var(--line);
+  background: var(--bar);
+
+  & .page-id {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  & .label {
+    color: var(--quiet);
+    font-size: 12px;
+  }
+
+  & code {
+    overflow: hidden;
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    font-size: 11px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    user-select: text;
+  }
+}
+
 .order {
   padding: 0 8px 6px 4px;
 

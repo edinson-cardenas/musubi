@@ -206,8 +206,8 @@ Los estados de las tareas son **Pendiente**, **En curso**, **Bloqueada** y **Ver
 **Depende de** S2.2 y S2.3, y de acceso a un capítulo de 25 páginas autorizado para uso local.
 
 1. Importar el capítulo por una ruta habitual de usuario. Registrar orden, tiempo, pico de memoria y máximo de páginas en vuelo. Comprobar que la escala física y la orientación se mantienen de principio a fin.
-2. Redactar `docs/anotacion.md` con el formato de referencia que consumirá `musubi bench`. Identificar versión y capítulos de la muestra, páginas y tamaños, regiones, viñetas, orden, clases, texto de referencia y coordenadas de máscaras. Incluir reglas para anotar casos ambiguos y distinguir una máscara ausente de una anotación incompleta. Dar una forma de saber qué carpeta del proyecto corresponde a cada página, porque las máscaras se pintan sobre su imagen.
-3. Preparar capítulos separados para calibración y evaluación bajo `MUSUBI_GOLDEN_DIR`, fuera del repositorio. Verificar que hay ejemplos de fondos lisos, tramas, globos abiertos y unidos, SFX, fondo integrado y orden de lectura ambiguo. Revisar las clases aplicadas y las máscaras de texto del subconjunto que evaluará D7.
+2. Redactar `docs/anotacion.md` con el formato de referencia que consumirá `musubi bench`. Identificar versión y capítulos de la muestra, páginas y tamaños, regiones, viñetas, orden, clases, texto de referencia y coordenadas de máscaras de texto y de globos. Incluir reglas para anotar casos ambiguos y distinguir una máscara ausente de una anotación incompleta. Dar una forma de saber qué carpeta del proyecto corresponde a cada página, porque las máscaras se pintan sobre su imagen.
+3. Preparar capítulos separados para calibración y evaluación bajo `MUSUBI_GOLDEN_DIR`, fuera del repositorio. Verificar que hay ejemplos de fondos lisos, tramas, globos abiertos y unidos, SFX, fondo integrado y orden de lectura ambiguo. Revisar las clases aplicadas y las máscaras de texto y de globos del subconjunto que evaluará D7 y la IoU de globo.
 4. Identificar con edición quién puede revisar el piloto y qué muestra se puede enviar opcionalmente a un proveedor en S5.6. La autorización de uso local y la autorización de texto o imágenes remotos se registran por separado.
 
 **Se cierra cuando** el capítulo completo se importa con concurrencia acotada y el formato se comprueba con la exportación y relectura de una página anotada. El informe registra tamaño, límites de la muestra y ubicación local por alias o ID.
@@ -272,8 +272,8 @@ Los estados de las tareas son **Pendiente**, **En curso**, **Bloqueada** y **Ver
 
 **Depende de** S2.4, S3.2, S3.3, S3.4 y S3.5.
 
-1. Implementar `musubi bench --dataset <directorio>` con lectura del formato de S2.4 y configuración del corpus local. Validar esquema de anotaciones, cantidad de páginas y separación por capítulo. El benchmark usa la ruta local.
-2. Medir detección con emparejamiento por IoU, clasificación por grupo limpiable o protegido, IoU de globo con faltantes en cero, orden de pares consecutivos y CER japonés. Medir precisión y cobertura de máscara de texto sobre recortes anotados antes de dilatar, siguiendo las reglas de §9.
+1. Implementar `musubi bench --dataset <directorio>` con lectura del formato de S2.4 y configuración del corpus local. Validar esquema de anotaciones, cantidad de páginas y separación por capítulo. El benchmark usa la ruta local. El corpus no contiene las imágenes: localizarlas por su huella en los proyectos que se indiquen, ampliar para ello la orden en §6.8, e incluir en el informe la huella de la muestra que calcula el lector. Acotar los píxeles de máscara de un capítulo o permitir cancelar entre páginas.
+2. Medir detección con emparejamiento por IoU, clasificación por grupo limpiable o protegido, IoU de globo sobre la máscara de globos con faltantes en cero y contando una vez el que comparten varios textos, orden de pares consecutivos y CER japonés. Medir precisión y cobertura de máscara de texto sobre recortes anotados antes de dilatar, con el tipo de fondo calculado, siguiendo las reglas de §9 y de [docs/anotacion.md](docs/anotacion.md).
 3. Ajustar los umbrales en calibración y ejecutar la evaluación sobre la muestra ya separada. Informar numeradores, denominadores, configuración, versiones, errores por grupo y falsos positivos sobre arte.
 4. Comparar máscara de texto con cobertura ≥ 95 % y precisión ≥ 90 %. Si alcanza ambos objetivos, registrar la resolución de D7. Si falla, identificar qué fondos requieren ajuste o máscara revisada, dejar constancia del trabajo correctivo y medirlo con una evaluación separada. Incorporar otro artefacto requiere revisar su licencia y la decisión del contexto.
 
@@ -292,6 +292,7 @@ Los estados de las tareas son **Pendiente**, **En curso**, **Bloqueada** y **Ver
 1. Evaluar el reconocedor inglés candidato de PaddleOCR sobre regiones ya detectadas y documentar si la integración `oar-ocr` resulta adecuada. Medir un detector auxiliar únicamente si resuelve fallos observados. Fijar versión y licencia de los artefactos elegidos.
 2. Conectar el reconocedor a la misma etapa `ocr`, con recorte, confianza y procedencia. Seleccionar motor por idioma y mantener la protección de las correcciones humanas.
 3. Extender `musubi bench` para medir CER en recortes ingleses anotados y registrar la línea base, la muestra y sus fallos. El OCR coreano pertenece a la siguiente fase.
+4. Fijar antes de medir cómo se comparan los espacios y los saltos de línea en inglés, y recogerlo en [docs/anotacion.md](docs/anotacion.md).
 
 **Se cierra cuando** una región inglesa produce texto con su diagnóstico y procedencia, la línea base queda medida y la ruta japonesa conserva sus pruebas.
 

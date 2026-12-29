@@ -7,6 +7,8 @@ use musubi_pipeline::{
     ProjectMismatch, StoreError,
 };
 
+use crate::corpus::CorpusError;
+
 /// Código con el que termina un comando.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Exit {
@@ -35,6 +37,8 @@ impl Exit {
 pub(crate) enum CommandError {
     #[error(transparent)]
     Pipeline(#[from] PipelineError),
+    #[error(transparent)]
+    Corpus(CorpusError),
     #[error("{what} está en una ruta de red o de dispositivo")]
     NetworkLocation { what: &'static str },
     #[error("--{option} es una ruta de dispositivo")]
@@ -69,6 +73,15 @@ impl From<std::io::Error> for CommandError {
     }
 }
 
+impl From<CorpusError> for CommandError {
+    fn from(error: CorpusError) -> Self {
+        match error {
+            CorpusError::Project(error) => error.into(),
+            error => Self::Corpus(error),
+        }
+    }
+}
+
 impl From<StoreError> for CommandError {
     fn from(error: StoreError) -> Self {
         Self::Pipeline(error.into())
@@ -93,8 +106,18 @@ impl CommandError {
             | Self::UnreadableFile { .. }
             | Self::InsideInput { .. }
             | Self::ReplacesInput { .. }
-            | Self::SameFile => Exit::Usage,
-            Self::Pipeline(_) | Self::SaveReport { .. } | Self::Output { .. } => Exit::Failure,
+            | Self::SameFile
+            | Self::Corpus(
+                CorpusError::InvalidAlias
+                | CorpusError::OutputAlreadyExists
+                | CorpusError::OutputNotFolder { .. }
+                | CorpusError::Link { .. }
+                | CorpusError::OutputInRepository
+                | CorpusError::OutputInsideProject,
+            ) => Exit::Usage,
+            Self::Pipeline(_) | Self::Corpus(_) | Self::SaveReport { .. } | Self::Output { .. } => {
+                Exit::Failure
+            }
         }
     }
 
@@ -149,6 +172,34 @@ impl CommandError {
             Self::SaveReport { .. } => {
                 Some("Comprueba el espacio y los permisos; lo procesado sí quedó guardado.")
             }
+            Self::Corpus(CorpusError::InvalidAlias) => Some(
+                "Usa de 1 a 64 caracteres: letras sin tilde, cifras, ., _ o -. No puede empezar por . ni -, acabar en ., llevar dos puntos seguidos ni ser un nombre reservado de Windows, como CON.",
+            ),
+            Self::Corpus(CorpusError::OutputInRepository) => Some(
+                "El guion del capítulo podría acabar en un commit. Elige una carpeta fuera del repositorio, por ejemplo en MUSUBI_GOLDEN_DIR.",
+            ),
+            Self::Corpus(CorpusError::OutputNotFolder { .. } | CorpusError::Link { .. }) => {
+                Some("Indica en --out una carpeta normal, nueva o vacía.")
+            }
+            Self::Corpus(CorpusError::Write { .. }) => Some(
+                "Comprueba el espacio y los permisos. Antes de repetir la orden, borra lo que haya quedado a medias en la carpeta de --out: sin manifest.json no sirve.",
+            ),
+            Self::Corpus(CorpusError::SourceUnavailable { .. }) => Some(
+                "Recupera una copia de la carpeta del proyecto. Comprueba el resto con inspect.",
+            ),
+            Self::Corpus(CorpusError::TooManyPoints { .. }) => {
+                Some("Quita puntos del contorno en el editor, o quita el contorno.")
+            }
+            Self::Corpus(CorpusError::OutputInsideProject) => {
+                Some("Elige una carpeta fuera del proyecto, por ejemplo en MUSUBI_GOLDEN_DIR.")
+            }
+            Self::Corpus(CorpusError::OutputAlreadyExists) => {
+                Some("Elige una carpeta nueva o vacía para no sobrescribir anotaciones anteriores.")
+            }
+            Self::Corpus(CorpusError::IncompleteImport) => {
+                Some("Repite run con --input, --lang y --target hasta importar todas las páginas.")
+            }
+            Self::Corpus(_) => None,
             Self::Output { .. } => None,
         }
     }

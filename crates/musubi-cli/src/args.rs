@@ -6,6 +6,8 @@ use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{Arg, ArgAction, Command, value_parser};
 use musubi_pipeline::{stage_from_name, stage_names};
 
+use crate::corpus::CorpusSplit;
+
 pub fn command() -> Command {
     Command::new("musubi")
         .version(env!("CARGO_PKG_VERSION"))
@@ -36,8 +38,45 @@ pub fn command() -> Command {
                         .long("page")
                         .value_name("N")
                         .value_parser(value_parser!(u32).range(1..))
-                        .help("Muestra solo esa página, con su cola de revisión completa"),
+                        .help("Muestra solo esa página, con su identificador, imagen y cola de revisión completa"),
                 ),
+        )
+        .subcommand(export_annotations())
+}
+
+fn export_annotations() -> Command {
+    Command::new("export-annotations")
+        .about("Exporta las anotaciones de un proyecto al formato del corpus")
+        .arg(
+            Arg::new("project")
+                .value_name("PROYECTO")
+                .value_parser(value_parser!(PathBuf))
+                .required(true)
+                .help("Carpeta del proyecto"),
+        )
+        .arg(
+            path("out", "CARPETA")
+                .required(true)
+                .help("Carpeta de destino donde se escribirán manifest.json y pages/"),
+        )
+        .arg(
+            Arg::new("alias")
+                .long("alias")
+                .value_name("ALIAS")
+                .required(true)
+                .help("Identificador ASCII del capítulo, sin usar su título ni su ruta"),
+        )
+        .arg(
+            Arg::new("split")
+                .long("split")
+                .value_name("PARTICION")
+                .value_parser(
+                    PossibleValuesParser::new(["calibration", "evaluation"]).try_map(|name| {
+                        CorpusSplit::from_name(&name).ok_or("partición desconocida")
+                    }),
+                )
+                .required(true)
+                .help("Partición del corpus: calibration o evaluation"),
         )
 }
 

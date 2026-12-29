@@ -32,7 +32,7 @@ function hint({ tool, draft, region, outlined, item, vertex }: HintInput): strin
     case "contour":
       return region !== null && !outlined
         ? `Pulsa punto a punto para dar contorno a la región ${region} · Esc para crear otra`
-        : "Pulsa punto a punto alrededor del globo para crear una región";
+        : "Pulsa punto a punto alrededor del texto para crear una región";
     case "select":
       if (vertex) return "Supr quita este punto";
       if (outlined) return "Arrastra un punto para moverlo o el centro de un lado para añadir otro";

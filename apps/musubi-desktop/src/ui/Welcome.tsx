@@ -14,7 +14,7 @@ export function Welcome({
     <main className="welcome">
       <Mark />
       <h1>Musubi</h1>
-      <p className="lead">Marca los globos, los textos y las viñetas de un capítulo.</p>
+      <p className="lead">Marca los textos y las viñetas de un capítulo.</p>
       <button type="button" className="button primary large" disabled={opening} onClick={onOpen} autoFocus>
         <Icon name="folder" />
         {opening ? "Abriendo…" : "Abrir un proyecto"}

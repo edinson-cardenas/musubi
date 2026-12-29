@@ -13,6 +13,9 @@
 .musubi-series-*/
 .musubi-draft-*
 .musubi-report-*
+.musubi-export-*
+/corpus/
+/golden/
 .env
 .env.*
 /experiments/**/target/

@@ -4,7 +4,7 @@ El workspace compila el binario `musubi` desde `crates/musubi-cli`. Rust 1.100.0
 
 | Ruta | Uso |
 |------|-----|
-| `crates/musubi-cli` | Entrada de la CLI. Comandos `init-models`, `run` e `inspect` |
+| `crates/musubi-cli` | Entrada de la CLI. Comandos `init-models`, `run`, `inspect` y `export-annotations` |
 | `crates/musubi-domain` y `crates/musubi-pipeline` | Dominio puro y orquestación compartida |
 | `crates/musubi-store`, `musubi-ingest`, `musubi-vision`, `musubi-agents` y `musubi-typeset` | Persistencia y adaptadores de procesamiento |
 | `apps/musubi-desktop` | Editor de escritorio |
@@ -77,6 +77,7 @@ El ejemplo `onnx_smoke` también acepta `--runtime`, `--model` y `--provider cpu
 cargo run --locked -p musubi-cli -- run --project cap01.musubi --input ruta/a/imagenes --lang ja --target es-419 --local-only
 cargo run --locked -p musubi-cli -- run --project cap01.musubi --local-only --draft --out cap01.pdf
 cargo run --locked -p musubi-cli -- inspect cap01.musubi --page 1
+cargo run --locked -p musubi-cli -- export-annotations cap01.musubi --out <dir> --alias cap-01 --split calibration
 ```
 
 - La carpeta del proyecto debe terminar en `.musubi`: `.gitignore` excluye esas carpetas, las bases `.sqlite` y los PDF de borrador para que el contenido de un capítulo no llegue al repositorio.
@@ -85,6 +86,7 @@ cargo run --locked -p musubi-cli -- inspect cap01.musubi --page 1
 - Una página de PDF que es una sola imagen se extrae con su resolución original. Si no se puede extraer, como una plantilla de tinta o un escaneo con margen, se convierte a la suya o a 300 DPI, lo que sea mayor, siempre que la imagen ocupe al menos la mitad de la página. Las demás se convierten en imagen a 300 DPI. Si una no cabe en 128 MiB a su resolución, se usa la mayor posible y la CLI avisa. No se detecta si a una imagen CCITT o JBIG2 le faltan datos, ni en algunos casos poco comunes de color, ni si una imagen está dañada por dentro sin perder apenas datos, ni si están dañadas las imágenes de máscaras, patrones y fuentes: revisa esas páginas. Las anotaciones no se importan, también con aviso.
 - Para reintentar una página de un PDF, repite la orden con otra copia del archivo. Las páginas ya importadas se comparan con las guardadas y ninguna puede haber cambiado. Un PDF con contraseña de apertura se rechaza.
 - No se puede cancelar a mitad de una página de PDF: Ctrl+C espera a que termine y un segundo Ctrl+C cierra el proceso. Un PDF malicioso puede tardar muchísimo en una sola página, o agotar la memoria y cerrar Musubi sin indicar qué página es, y volverá a ocurrir al repetir la orden. Lo ya importado se conserva.
+- `export-annotations` guarda las anotaciones como capítulo de referencia. `--out` no puede estar en un repositorio de Git ni en un proyecto. El formato está en [docs/anotacion.md](anotacion.md).
 - La cantidad de páginas se fija al empezar a importar. Para prescindir de una o importar otra cantidad, crea otro proyecto.
 - `--from` y `--until` limitan las etapas que se pueden ejecutar, incluida `ingest`. No repiten lo que está vigente.
 - `--report <archivo>` guarda un informe JSON con estados y contadores, sin rutas ni contenido del capítulo.
@@ -117,7 +119,7 @@ npm run tauri -- dev
 
 1. Pulsa «Abrir un proyecto» y elige la carpeta que termina en `.musubi`. Una página que no se pudo importar aparece en la lista con su motivo.
 2. Marca las viñetas con `K` y ordénalas en el panel derecho.
-3. Marca cada texto con una caja (`M`) o un contorno punto a punto (`P`). El contorno se cierra en el primer punto o con Intro, y `Retroceso` quita el último. Si hay una región elegida sin contorno, `P` se lo añade.
+3. Marca cada texto con una caja (`M`) ajustada a los caracteres, no al globo. Si está inclinado o curvado, usa un contorno punto a punto (`P`). El contorno se cierra en el primer punto o con Intro, y `Retroceso` quita el último. Si hay una región elegida sin contorno, `P` se lo añade.
 4. Elige el tipo con las teclas `1` a `6`: diálogo, pensamiento, narración, onomatopeya, texto de fondo o descartada. Sin nada elegido, fijan el tipo de las regiones nuevas.
 5. Pulsa Intro y escribe el texto original. Se guarda al salir del campo o con Ctrl+Intro. «No tiene texto» registra que falta a propósito, que no es lo mismo que dejarlo sin escribir.
 6. Comprueba el orden de lectura. Los números del lienzo son los de la lista, que se reordena arrastrando o con el teclado.
@@ -133,15 +135,9 @@ Con `V` se eligen, mueven y redimensionan los elementos. En un contorno se arras
 - Si una página no se pudo importar porque su archivo está dañado, sustituye solo ese archivo, o el PDF por otra copia, y repite la orden `run` con la que se creó el proyecto. Si la importación se interrumpió, basta con repetir la orden. Después vuelve a abrir el proyecto.
 - Para tener una copia de seguridad, cierra Musubi y copia juntas la carpeta `.musubi` y su archivo `.series.sqlite`.
 
-### Máscaras de texto por píxel
+### Máscaras de texto y de globos
 
-El anotador no pinta máscaras. Se preparan con otro programa, como Krita o Photoshop, sobre la imagen exacta que usa Musubi, que puede no coincidir en tamaño u orientación con el archivo importado.
-
-1. Copia fuera del proyecto la imagen de la página. Está en `pages/<ID de página>/assets/`, sin extensión, y es un PNG: añade `.png` a la copia. Mientras no se procese el capítulo, cada carpeta contiene solo esa imagen. Comprueba al abrirla que es la página que buscas.
-2. Pinta en una capa nueva, sin recortar, girar ni cambiar el tamaño del lienzo. Así cada píxel de la máscara conserva las coordenadas de la página.
-3. Exporta la máscara como PNG aparte. No modifiques ni guardes nada dentro de `pages/`: Musubi comprueba la huella de sus imágenes y rechaza las que cambian.
-
-La carpeta de cada página lleva su ID, que el anotador no muestra: por ahora hay que abrir las imágenes para reconocerla. S2.4 lo resuelve y define en `docs/anotacion.md` los valores de la máscara, su nombre y cómo se asocia a la página.
+El anotador no pinta máscaras. Se preparan con otro programa sobre la imagen exacta que usa Musubi, y «Copiar ruta de la imagen» dice cuál es. Los pasos y el formato están en [docs/anotacion.md](anotacion.md#máscaras).
 
 ## Comprobaciones locales
 
@@ -164,7 +160,7 @@ cargo build --locked -p musubi-cli
 npm run test:e2e
 ```
 
-`test:e2e` abre la aplicación con un proyecto sintético, anota una página, la cierra y comprueba que al reabrirla no cambió nada. Mueve ventanas en pantalla durante un minuto. Lo que genera queda en `target/e2e`, que se vacía al empezar.
+`test:e2e` abre la aplicación con un proyecto sintético, anota una página, la cierra y comprueba que al reabrirla no cambió nada. Mueve ventanas en pantalla durante un minuto y sustituye lo que haya en el portapapeles. Lo que genera queda en `target/e2e`, que se vacía al empezar.
 
 Para añadir una dependencia de npm, fijar su versión exacta y comprobar su licencia y las de sus dependencias en `package-lock.json`.
 

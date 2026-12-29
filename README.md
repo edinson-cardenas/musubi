@@ -35,7 +35,7 @@
 **Anotar**
 
 - **Viñetas, globos y onomatopeyas**, con su orden de lectura.
-- **Contornos punto a punto** que siguen la forma del globo.
+- **Contornos punto a punto** para lo que no cabe bien en una caja.
 - **Texto original** y tipo de cada región.
 
 </td>
@@ -76,7 +76,7 @@
 <div align="center">
 <img src="docs/imagenes/contorno.webp" width="70%" alt="Contorno de un globo ampliado, con sus vértices, y el panel con el tipo y el texto de la región">
 
-Contorno de un globo, con vértices que se mueven, se añaden y se quitan
+Contorno punto a punto, con vértices que se mueven, se añaden y se quitan
 </div>
 
 Las capturas son de la aplicación real, con páginas de muestra dibujadas para el proyecto. La [guía de anotación](docs/desarrollo.md#anotar-páginas-en-desktop) explica cómo usarlo.
@@ -139,6 +139,7 @@ El recorrido completo se prueba con etapas sintéticas hasta que lleguen la dete
 | S2.1 Ingesta de carpetas | Verificada |
 | S2.2 Ingesta de PDF | Verificada |
 | S2.3 Anotador Desktop mínimo | Verificada |
+| S2.4 Corpus y prueba de capítulo completo | Bloqueada: falta el capítulo real |
 
 </details>
 

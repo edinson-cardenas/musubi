@@ -97,6 +97,10 @@ export class FakeBackend implements Backend {
 
   async explainImage() {}
 
+  async pageImagePath(page: string): Promise<string> {
+    return `C:\\proyecto.musubi\\pages\\${page}\\assets\\imagen`;
+  }
+
   async readPage(id: string): Promise<PageView> {
     await this.reading;
     return this.#read(id);

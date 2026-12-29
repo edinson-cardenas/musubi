@@ -1,9 +1,10 @@
 //! Imagen original de una página, para mostrarla (§6.3).
 
 use std::io::Cursor;
+use std::path::{Component, PathBuf, Prefix};
 
-use musubi_domain::{PageId, PixelSize};
-use musubi_store::{Project, StoreError};
+use musubi_domain::{Fingerprint, PageId, PixelSize};
+use musubi_store::{AssetKey, AssetStore, Project, StoreError};
 use png::{BitDepth, ColorType, Decoder};
 
 use crate::error::{PageImageFailure, PipelineError};
@@ -13,6 +14,44 @@ const MAX_IMAGE_BYTES: u64 = 128 * 1024 * 1024;
 /// Lo que puede ocupar su PNG. Si no comprime, ocupa más que la imagen: en el
 /// peor caso, una columna en gris, un byte de filtro por cada píxel.
 const MAX_PNG_BYTES: u64 = 2 * MAX_IMAGE_BYTES + 1024 * 1024;
+
+/// Ruta relativa dentro del proyecto de la imagen original de una página
+/// (`pages/<PageId>/assets/<sha256>`).
+pub(crate) fn page_image_relative_path(page: PageId, source: Fingerprint) -> String {
+    AssetStore::relative_path(AssetKey {
+        page_id: page,
+        fingerprint: source,
+    })
+}
+
+/// Ruta completa en disco de la imagen original de una página, comprobando que
+/// es un archivo regular en su ubicación exacta sin enlaces (§4.5).
+///
+/// Bloquea mientras comprueba los directorios del proyecto. Desde código
+/// asíncrono debe llamarse en `spawn_blocking`.
+pub fn locate_page_image(project: &Project, page: PageId) -> Result<PathBuf, PipelineError> {
+    let page = project.page(page)?.0.page;
+    let path = project.assets().locate(AssetKey::from(*page.source()))?;
+    Ok(without_verbatim(path))
+}
+
+/// `C:\…` en lugar de `\\?\C:\…`, que muchos programas no aceptan. Si la forma
+/// corta no lleva al mismo archivo, deja la original.
+fn without_verbatim(path: PathBuf) -> PathBuf {
+    let mut components = path.components();
+    let Some(Component::Prefix(prefix)) = components.next() else {
+        return path;
+    };
+    let Prefix::VerbatimDisk(letter) = prefix.kind() else {
+        return path;
+    };
+    let mut plain = PathBuf::from(format!("{}:", char::from(letter)));
+    plain.extend(components);
+    match plain.canonicalize() {
+        Ok(real) if real == path => plain,
+        _ => path,
+    }
+}
 
 /// PNG original de una página, tal como está guardado.
 ///

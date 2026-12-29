@@ -8,6 +8,7 @@ export const backend: Backend = {
   closeProject: () => invoke("close_project"),
   readPage: (page) => invoke("read_page", { page }),
   explainImage: (page) => invoke("explain_image", { page }),
+  pageImagePath: (page) => invoke("page_image_path", { page }),
   editPage: (request) => invoke("edit_page", { request }),
   undoEdit: (step, page) => invoke("undo_edit", { step, page }),
   redoEdit: (step, page) => invoke("redo_edit", { step, page }),

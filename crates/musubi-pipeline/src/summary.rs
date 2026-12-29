@@ -57,6 +57,7 @@ pub struct AssetIssue {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageSummary {
+    pub id: PageId,
     pub number: u32,
     /// La página existe. Si no, solo tiene la unidad `Ingest`, fallida o
     /// pendiente, y hay que repetir la importación.
@@ -65,6 +66,9 @@ pub struct PageSummary {
     pub import_failure: Option<PageFailure>,
     /// En qué cambió al importarla respecto del original (§6.3).
     pub notices: PageNotices,
+    /// Ruta relativa al proyecto de la imagen de trabajo, si la página está
+    /// importada (`pages/<PageId>/assets/<sha256>`).
+    pub source_image: Option<String>,
     pub overview: Overview,
 }
 
@@ -332,16 +336,29 @@ fn summarize(
     assets: &AssetReport,
 ) -> ProjectSummary {
     let content = &snapshot.content;
+    let source_images: BTreeMap<PageId, String> = content
+        .pages
+        .iter()
+        .map(|page| {
+            let id = page.page.id();
+            (
+                id,
+                crate::page_image::page_image_relative_path(id, page.page.source().fingerprint),
+            )
+        })
+        .collect();
     let mut counters = Counters {
         chapter: Overview::default(),
         pages: imports
             .iter()
             .map(|import| {
                 let summary = PageSummary {
+                    id: import.page,
                     number: import.number,
                     imported: import.imported,
                     import_failure: import.failure,
                     notices: import.notices,
+                    source_image: source_images.get(&import.page).cloned(),
                     overview: Overview::default(),
                 };
                 (import.page, summary)

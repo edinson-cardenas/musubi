@@ -8,6 +8,7 @@
     "allow-close-project",
     "allow-read-page",
     "allow-explain-image",
+    "allow-page-image-path",
     "allow-edit-page",
     "allow-undo-edit",
     "allow-redo-edit",

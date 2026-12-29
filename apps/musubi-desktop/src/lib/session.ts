@@ -36,6 +36,8 @@ export interface Backend {
   readPage(page: string): Promise<PageView>;
   /** Falla con el motivo por el que no se puede mostrar la imagen. */
   explainImage(page: string): Promise<void>;
+  /** Ruta completa en disco de la imagen de trabajo de la página. */
+  pageImagePath(page: string): Promise<string>;
   editPage(request: EditRequest): Promise<EditResult>;
   undoEdit(step: HistoryStep, page: string): Promise<EditResult>;
   redoEdit(step: HistoryStep, page: string): Promise<EditResult>;

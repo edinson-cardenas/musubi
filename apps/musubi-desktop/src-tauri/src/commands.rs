@@ -108,6 +108,16 @@ pub async fn explain_image(app: AppHandle, page: String) -> Result<()> {
     .await
 }
 
+/// Ruta en disco de la imagen de trabajo de una página, para preparar máscaras
+/// en otro programa.
+#[tauri::command]
+pub async fn page_image_path(app: AppHandle, page: String) -> Result<String> {
+    with_workspace(app, "image_path", move |workspace| {
+        workspace.page_image_path(&page)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn edit_page(app: AppHandle, request: EditRequest) -> Result<EditResult> {
     with_workspace(app, "edit", move |workspace| workspace.edit(request)).await

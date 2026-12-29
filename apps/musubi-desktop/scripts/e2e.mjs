@@ -10,12 +10,13 @@
 // 1500 × 2140 píxeles y otra que no se pudo importar. La prueba lo modifica.
 // `test-e2e.mjs` crea uno.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { png } from "./synthetic-pages.mjs";
 
@@ -659,6 +660,34 @@ async function adjust(app) {
   await app.key("Escape");
 }
 
+/** La ruta copiada lleva a la imagen exacta de la página que se ve. */
+async function copyPath(app) {
+  const { id, number } = await app.current();
+  assert.equal(await app.evaluate(`document.querySelector(".page-id code").textContent`), id);
+  // El portapapeles exige que la página tenga el foco, y la ventana puede estar
+  // detrás de otra.
+  await app.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+  const notice = `Copiada la ruta de la imagen de la página ${number}.`;
+  // Otro programa puede tener el portapapeles abierto.
+  await until("el aviso de la copia", async () => {
+    await app.button("Copiar ruta de la imagen");
+    await sleep(250);
+    return app.evaluate(`document.body.textContent.includes(${JSON.stringify(notice)})`);
+  });
+  await app.send("Emulation.setFocusEmulationEnabled", { enabled: false });
+  const read = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-Clipboard -Raw";
+  const copied = await until("el portapapeles", () => {
+    const { stdout } = spawnSync("powershell", ["-NoProfile", "-Command", read], {
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    return stdout?.includes(id) && stdout.trim();
+  });
+  assert.match(copied, /^[A-Z]:\\/i);
+  const hash = createHash("sha256").update(readFileSync(copied)).digest("hex");
+  assert.equal(basename(copied), hash);
+}
+
 /**
  * Un cambio se guarda, pero no se puede volver a leer la página, mientras se
  * escribe en otro campo. Se simula entre la interfaz y Rust.
@@ -851,6 +880,7 @@ try {
   const texts = await annotate(first);
   console.log(`Anotada: ${texts.join(" | ")}`);
   await adjust(first);
+  await copyPath(first);
   await unreadable(first);
   await conflict(first);
   assert.deepEqual(first.problems, []);

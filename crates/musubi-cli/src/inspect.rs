@@ -32,9 +32,13 @@ pub(crate) fn inspect(
         Some(number) => {
             let page = summary.page(*number)?;
             writeln!(session.out, "Página {number} de {}", summary.pages.len())?;
+            writeln!(session.out, "ID: {}", page.id)?;
             if !page.imported {
                 show_missing_page(session, page)?;
                 return Ok(Exit::Success);
+            }
+            if let Some(image) = &page.source_image {
+                writeln!(session.out, "Imagen: {image}")?;
             }
             for notice in labels::notices(page.notices) {
                 writeln!(session.out, "Aviso: {notice}")?;

@@ -5,6 +5,7 @@
 //! entran por [`execute`]; solo cambia la [`Session`] que aportan.
 
 mod args;
+pub mod corpus;
 mod error;
 mod inspect;
 mod interrupt;
@@ -98,12 +99,13 @@ impl Session<'_> {
     }
 }
 
-/// Ejecuta `run` o `inspect` y muestra su error, si lo hay. Devuelve `None`
-/// con cualquier otro comando.
+/// Ejecuta un comando de proyecto y muestra su error, si lo hay. Devuelve
+/// `None` con cualquier otro.
 pub fn execute(matches: &ArgMatches, session: &mut Session<'_>) -> Option<Exit> {
     let result = match matches.subcommand()? {
         ("run", options) => run::run(options, session),
         ("inspect", options) => inspect::inspect(options, session),
+        ("export-annotations", options) => corpus::export_command(options, session),
         _ => return None,
     };
     Some(result.unwrap_or_else(|error| {
