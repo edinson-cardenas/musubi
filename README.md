@@ -11,14 +11,18 @@
 <img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-10668c?style=for-the-badge">
 <img alt="Licencia MIT o Apache 2.0" src="https://img.shields.io/badge/licencia-MIT%20%7C%20Apache--2.0-5a1a5c?style=for-the-badge">
 
-[Funciones](#funciones) · [Anotador](#anotador) · [Primeros pasos](#primeros-pasos) · [Estado](#estado) · [Documentación](#documentación)
+[Funciones](#funciones) · [Editor](#editor) · [Anotador](#anotador) · [Primeros pasos](#primeros-pasos) · [Estado](#estado) · [Documentación](#documentación)
 
 </div>
 
 > [!IMPORTANT]
-> Musubi está en desarrollo. Hoy importa capítulos y permite anotarlos a mano. La detección, el OCR, la limpieza y la traducción todavía no están implementados.
+> Musubi está en desarrollo. Hoy importa capítulos y permite anotarlos a mano. La detección, el OCR, la limpieza y la traducción todavía no están implementados, y el editor completo es un diseño.
 
-![Tres capturas del anotador de Musubi: la página completa en tema oscuro, la misma en tema claro y un contorno ampliado](docs/imagenes/portada.webp)
+<div align="center">
+<img src="docs/imagenes/portada.webp" alt="Bocetos del editor completo de Musubi: la revisión de una página en el centro, la ventana de proyectos a la izquierda y el paso de globos a la derecha">
+
+Bocetos del editor completo. La aplicación actual es el [anotador](#anotador).
+</div>
 
 <h2 align="center" id="funciones">Funciones</h2>
 
@@ -37,6 +41,7 @@
 - **Viñetas, globos y onomatopeyas**, con su orden de lectura.
 - **Contornos punto a punto** para lo que no cabe bien en una caja.
 - **Texto original** y tipo de cada región.
+- **Exportación de anotaciones** a un formato propio, para medir después la detección y la lectura.
 
 </td>
 <td width="50%" valign="top">
@@ -58,7 +63,64 @@
 </tr>
 </table>
 
-**Lo que viene:** detección de globos, OCR, limpieza del texto, traducción con contexto del capítulo, rotulación con estilo sugerido y revisión humana hasta un PDF aprobado.
+<h2 align="center" id="editor">Así será el editor</h2>
+
+Una ventana reúne los proyectos. Al abrir un capítulo, el trabajo avanza por pasos, cada uno con su pantalla y sus herramientas:
+
+| Paso | Qué se hace |
+|------|-------------|
+| 1. Páginas | Importar una carpeta o un PDF y elegir cómo trabajar |
+| 2. Globos | Marcar cada texto, su tipo y su orden de lectura |
+| 3. Guion | Leer el original y decir quién habla |
+| 4. Limpieza | Borrar el texto sin tocar el dibujo |
+| 5. Traducción | Traducir con el contexto del capítulo, el glosario y las notas |
+| 6. Rotulación | Colocar el español en cada globo, con un estilo sugerido a partir del original |
+| 7. Revisión | Aprobar cada texto y exportar el PDF |
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+**A mano**
+
+Haces cada paso con todas las herramientas y puedes pedir ayuda a un agente solo donde la necesites.
+
+</td>
+<td width="50%" valign="top">
+
+**Con agentes**
+
+Avanzan solos hasta la revisión y señalan lo que necesita una persona. No cambian lo que has escrito ni aprueban nada, y solo envían texto a un servicio externo si lo permites.
+
+</td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/imagenes/concepto-inicio-proyecto.webp" alt="Boceto de la ventana de proyectos, con la ilustración de la obra y sus capítulos"></td>
+<td width="50%"><img src="docs/imagenes/concepto-paginas.webp" alt="Boceto del paso Páginas, con las páginas importadas y la elección entre agentes y trabajo a mano"></td>
+</tr>
+<tr>
+<td align="center">Proyectos</td>
+<td align="center">Páginas</td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/imagenes/concepto-guion.webp" alt="Boceto del paso Guion, con el recorte de cada globo junto a su texto en japonés"></td>
+<td width="50%"><img src="docs/imagenes/concepto-limpieza.webp" alt="Boceto del paso Limpieza, que compara la página original con la página sin texto"></td>
+</tr>
+<tr>
+<td align="center">Guion</td>
+<td align="center">Limpieza</td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/imagenes/concepto-traduccion.webp" alt="Boceto del paso Traducción, con el original y el español en dos columnas"></td>
+<td width="50%"><img src="docs/imagenes/concepto-editar.webp" alt="Boceto del paso Rotulación, con el texto español en la página y el panel de fuente, tamaño y color"></td>
+</tr>
+<tr>
+<td align="center">Traducción</td>
+<td align="center">Rotulación</td>
+</tr>
+</table>
+
+Son bocetos con obras de muestra. El editor completo corresponde al Sprint 7, y su diseño se describe en las [notas de interfaz](docs/diseno-interfaz.md).
 
 <h2 align="center" id="anotador">Anotador</h2>
 
@@ -79,7 +141,7 @@
 Contorno punto a punto, con vértices que se mueven, se añaden y se quitan
 </div>
 
-Las capturas son de la aplicación real, con páginas de muestra dibujadas para el proyecto. La [guía de anotación](docs/desarrollo.md#anotar-páginas-en-desktop) explica cómo usarlo.
+Las capturas son de la aplicación real, con páginas de muestra dibujadas para el proyecto. La [guía de desarrollo](docs/desarrollo.md#anotar-páginas-en-desktop) explica cómo usarlo, y el [protocolo de anotación](docs/anotacion.md), qué marcar y cómo exportarlo.
 
 ## Primeros pasos
 
@@ -117,7 +179,7 @@ Las comprobaciones completas y la preparación del entorno se describen en [docs
 | 1 | Proyectos, historial, reanudación y CLI | 6 de 6 |
 | 2 | Importación, anotador y corpus de prueba | 3 de 4 |
 
-El recorrido completo se prueba con etapas sintéticas hasta que lleguen la detección, el OCR, la limpieza y la traducción.
+De S2.4 están listos el formato del corpus y su exportación, y falta probarlos con un capítulo real. El recorrido completo se prueba con etapas sintéticas hasta que lleguen la detección, el OCR, la limpieza y la traducción.
 
 <details>
 <summary>Detalle por tarea</summary>
@@ -150,6 +212,8 @@ La evidencia de cada tarea está en los registros del [Sprint 0](docs/validacion
 - [Especificación técnica](contexto.md), versión 2.3: alcance, reglas editoriales, arquitectura y modelo de datos.
 - [Plan de trabajo](plan-de-trabajo.md): tareas por sprint, dependencias y criterios de cierre.
 - [Desarrollo](docs/desarrollo.md): entorno de Windows, comprobaciones locales y flujo de ramas y pull requests.
+- [Protocolo de anotación](docs/anotacion.md): reglas para anotar y formato del corpus de prueba.
+- [Notas de interfaz](docs/diseno-interfaz.md): criterios, decisiones y bocetos del editor.
 
 ## Estructura
 
