@@ -25,16 +25,13 @@ El editor completo del Sprint 7 usa un estilo inmersivo: el arte de cada obra da
 
 - **Color de la obra:** la ilustración del capítulo llena el fondo y tiñe la interfaz. Cada obra tiene su paleta.
 - **Paneles translúcidos**, pocos bordes, títulos grandes y formas redondeadas.
-- **Biblioteca:** la obra elegida ocupa la pantalla, con las demás en una fila inferior.
-- **Revisar:** la cola a la izquierda, separada en problemas, pendientes y aprobados, la página en el centro y la ficha del texto a la derecha.
-- **Editar:** la página en el centro, las herramientas en una barra vertical y los paneles a los lados.
+- **Inicio:** sustituye a la biblioteca de la primera propuesta. Se describe [más abajo](#pantalla-de-inicio-decisión-del-usuario-del-2026-12-29).
+- **Proyecto:** el trabajo va por pasos, cada uno con su pantalla. Se describe [más abajo](#ventana-del-proyecto-petición-del-usuario-del-2026-12-29).
 - **Personalizar:** espacios de trabajo con nombre, lado de cada panel u oculto, herramientas de la barra, color de la interfaz, fondo (ilustración, difuminado o neutro) y tema (oscuro, claro o el de Windows).
 
-| Biblioteca | Revisar |
-|---|---|
-| ![Boceto de la biblioteca, con la ilustración de la obra a pantalla completa](imagenes/concepto-biblioteca.webp) | ![Boceto de la revisión, con la cola a la izquierda y la ficha del texto a la derecha](imagenes/concepto-revisar.webp) |
-| **Editar** | **Personalizar** |
-| ![Boceto del editor, con la página en el centro y los paneles a los lados](imagenes/concepto-editar.webp) | ![Boceto del panel para personalizar paneles, herramientas y colores](imagenes/concepto-personalizar.webp) |
+**Personalizar**
+
+![Boceto del panel para personalizar paneles, herramientas y colores](imagenes/concepto-personalizar.webp)
 
 Son bocetos con obras de muestra, no pantallas de la aplicación.
 
@@ -42,7 +39,71 @@ Al diseñarlo en el Sprint 7 hay que resolver:
 
 - El contraste de los textos sobre cualquier ilustración, en claro y en oscuro.
 - El fondo y la paleta de un capítulo en blanco y negro sin portada.
-- Si el fondo neutro se activa solo al limpiar tramas o elegir colores, porque un fondo teñido altera cómo se perciben.
+- Si gusta que el fondo pase solo a gris neutro en Limpieza y Rotulación, como propone la demo. Un fondo teñido altera cómo se perciben los colores.
+
+## Pantalla de inicio (decisión del usuario del 2026-12-29)
+
+Es la ventana que aparece al entrar en la aplicación. Sigue una imagen de referencia del usuario: fondo azul casi negro, tarjetas con borde fino y acento azul.
+
+- **A la izquierda, siempre:** «Nuevo proyecto», buscador, orden por recientes o de la A a la Z y lista de proyectos con miniatura y tipo de obra.
+- **Sin proyecto abierto (por defecto):** el banner muestra el logo de Musubi, con «Nuevo proyecto», «Abrir proyecto» y «Ajustes». Debajo van los pasos del trabajo, el estado de la aplicación y el último proyecto.
+- **Con un proyecto abierto:** el banner muestra su ilustración, con «Continuar», «Nuevo capítulo», «Glosario», «Exportar PDF» y «Ajustes». Debajo van los capítulos con su estado y los datos del proyecto: entorno, idiomas, progreso y opciones. Un proyecto sin portada conserva el logo.
+- **Ventana propia:** es la ventana de proyectos y no lleva pestañas. Al elegir un proyecto se ven sus capítulos. Abrir un capítulo o crear un proyecto lleva a la ventana del proyecto.
+- **Módulo por definir:** hueco para el glosario rápido, la cola de IA o las notas del traductor. La demo permite elegir uno.
+- **Color:** es fijo, con versión clara y oscura. El color de la obra se reserva para revisar y editar.
+
+| Sin proyecto abierto | Con un proyecto abierto |
+|---|---|
+| ![Boceto del inicio sin proyecto, con el logo de Musubi en el banner](imagenes/concepto-inicio.webp) | ![Boceto del inicio con un proyecto, su ilustración, sus capítulos y sus datos](imagenes/concepto-inicio-proyecto.webp) |
+
+El usuario aprobó esta base el 2026-12-29, con el paso intermedio de elegir capítulo. Son bocetos con obras de muestra; la pantalla real corresponde a S7.1.
+
+Al diseñarla hay que resolver:
+
+- Un proyecto de Musubi es hoy un capítulo, y la serie reúne varios. En esta pantalla, «proyecto» es la obra y contiene los capítulos.
+- De dónde sale la ilustración del banner: una portada elegida por el usuario o una página del capítulo.
+- Qué módulo ocupa el hueco y si se puede cambiar.
+
+## Ventana del proyecto (petición del usuario del 2026-12-29)
+
+**Lo que pidió:** el menú de proyectos es una ventana propia. Al elegir o crear un proyecto se entra en él, y lo primero es importar las páginas. Desde ahí se puede iniciar el trabajo con agentes o hacerlo entero a mano, con todas las herramientas. Cada apartado es una interfaz con su entorno, y se termina uno antes de pasar al siguiente.
+
+**Flujo aprobado por el usuario el 2026-12-29, a partir de la demo:**
+
+| Paso | Qué se hace | Entorno |
+|---|---|---|
+| 1. Páginas | Importar la carpeta o el PDF y elegir cómo trabajar | Cuadrícula de páginas y los dos modos |
+| 2. Globos | Marcar textos, tipos, contornos y orden de lectura | Página con cajas y lista de orden |
+| 3. Guion | Leer el original y decir quién habla | Recorte de cada globo junto a su texto, personajes y glosario |
+| 4. Limpieza | Borrar el texto sin tocar el dibujo | Pincel, restaurar y rellenar, con el arte protegido |
+| 5. Traducción | Traducir y decidir las notas | Original y español en dos columnas, con el espacio de cada globo |
+| 6. Rotulación | Colocar el texto español | Página con el texto y panel de fuente, tamaño y color |
+| 7. Revisión | Aprobar cada texto y exportar | Cola de revisión, página y ficha |
+
+- **A mano:** el botón para pasar al siguiente paso se activa cuando no queda nada pendiente. En cada paso se puede pedir ayuda a un agente solo para ese paso.
+- **Con agentes:** avanzan hasta Revisión y dejan en amarillo lo que necesita una persona. Se pueden pausar, o hacer que paren al terminar cada paso. Nunca cambian lo que escribió una persona ni aprueban nada.
+- **Permiso:** la traducción usa un servicio externo. El permiso se pide antes de empezar y sale sin marcar. Sin él, los agentes paran antes de Traducción.
+- **Volver atrás:** se puede volver a cualquier paso hecho. Cambiar el original marca su traducción para repasarla y retira la aprobación, sin borrar nada.
+- **Por tipo de obra:** la novela ligera no tiene Limpieza y llama Párrafos y Maquetación a los pasos 2 y 6. El manhwa llama Tira al primero.
+
+| Páginas | Globos |
+|---|---|
+| ![Boceto del paso Páginas, con las páginas importadas y los modos con agentes y a mano](imagenes/concepto-paginas.webp) | ![Boceto del paso Globos, con las cajas y el orden de lectura](imagenes/concepto-globos.webp) |
+| **Guion** | **Limpieza** |
+| ![Boceto del paso Guion, con el recorte de cada globo junto a su texto](imagenes/concepto-guion.webp) | ![Boceto del paso Limpieza, comparando la página original y la limpia](imagenes/concepto-limpieza.webp) |
+| **Traducción** | **Rotulación** |
+| ![Boceto del paso Traducción, con el original y el español en dos columnas](imagenes/concepto-traduccion.webp) | ![Boceto del paso Rotulación, con el panel de texto a la derecha](imagenes/concepto-editar.webp) |
+
+**Revisión**
+
+![Boceto del paso Revisión, con la cola a la izquierda y la ficha del texto a la derecha](imagenes/concepto-revisar.webp)
+
+De la demo que aportó el usuario se conservan las capas y los números de orden por color, las miniaturas, el inspector con medidas, el original junto a la traducción, la nota junto a su texto y la comparación con deslizador. Se descartan las pestañas sueltas, exportar sin aprobar y el permiso remoto marcado de antemano.
+
+Al diseñarla hay que resolver:
+
+- Si se puede adelantar una página suelta. De partida, cada paso se cierra para todo el capítulo, como en la demo aprobada.
+- Dónde se corrigen los personajes y el glosario del capítulo, que en la demo solo se consultan.
 
 ## Anotador (decisiones del usuario del 2026-12-28)
 
