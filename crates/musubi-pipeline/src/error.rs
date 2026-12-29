@@ -121,6 +121,17 @@ impl From<DraftError> for ExportFailure {
     }
 }
 
+/// Motivo por el que no se puede mostrar la imagen original de una página.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum PageImageFailure {
+    #[error("supera el tamaño admitido")]
+    TooLarge,
+    #[error("no es un PNG o su cabecera está dañada")]
+    NotPng,
+    #[error("sus dimensiones no son las de la página")]
+    WrongSize,
+}
+
 /// Motivo por el que no se puede abrir un proyecto o una serie.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum OpenFailure {
@@ -213,6 +224,8 @@ pub enum PipelineError {
     Cancelled,
     #[error("no se pudo exportar el borrador: {0}")]
     Export(ExportFailure),
+    #[error("no se puede mostrar la imagen de la página: {0}")]
+    PageImage(#[from] PageImageFailure),
     #[error("falló el almacén del proyecto: {0}")]
     Store(#[from] StoreError),
     #[error("configuración del pipeline no válida: {0}")]
@@ -279,6 +292,7 @@ impl fmt::Debug for PipelineError {
             Self::MissingInputs(_) => "PipelineError::MissingInputs",
             Self::Cancelled => "PipelineError::Cancelled",
             Self::Export(_) => "PipelineError::Export",
+            Self::PageImage(_) => "PipelineError::PageImage",
             Self::Store(_) => "PipelineError::Store",
             Self::Config(_) => "PipelineError::Config",
             Self::BackgroundTask => "PipelineError::BackgroundTask",

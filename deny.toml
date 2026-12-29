@@ -51,3 +51,144 @@ allow = ["ISC"]
 name = "foldhash"
 version = "=0.2.0"
 allow = ["Zlib"]
+
+# Editor de escritorio (Tauri). MPL-2.0 obliga a publicar los cambios que se
+# hagan en estos paquetes, y Musubi los usa sin modificar. Admitida solo para
+# ellos por decisión del usuario del 2026-12-28.
+[[licenses.exceptions]]
+name = "cssparser"
+version = "=0.38.0"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+name = "cssparser-macros"
+version = "=0.7.1"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+name = "dtoa-short"
+version = "=0.3.5"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+name = "option-ext"
+version = "=0.2.0"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+name = "selectors"
+version = "=0.41.0"
+allow = ["MPL-2.0"]
+
+# Datos y tipos Unicode de ICU4X, usados por el análisis de URL de Tauri.
+[[licenses.exceptions]]
+name = "icu_collections"
+version = "=2.4.0"
+allow = ["Unicode-3.0"]
+
+[[licenses.exceptions]]
+name = "icu_locale_core"
+version = "=2.4.0"
+allow = ["Unicode-3.0"]
+
+[[licenses.exceptions]]
+name = "icu_normalizer"
+version = "=2.4.0"
+allow = ["Unicode-3.0"]
+
+[[licenses.exceptions]]
+name = "icu_normalizer_data"
+version = "=2.4.0"
+allow = ["Unicode-3.0"]
+
+[[licenses.exceptions]]
+name = "icu_properties"
+version = "=2.4.0"
+allow = ["Unicode-3.0"]
+
+[[licenses.exceptions]]
+name = "icu_properties_data"
+version = "=2.4.0"
+allow = ["Unicode-3.0"]
+
+[[licenses.exceptions]]
+name = "icu_provider"
+version = "=2.4.0"
+allow = ["Unicode-3.0"]
+
+[[licenses.exceptions]]
+name = "litemap"
+version = "=0.8.3"
+allow = ["Unicode-3.0"]
+
+[[licenses.exceptions]]
+name = "potential_utf"
+version = "=0.1.6"
+allow = ["Unicode-3.0"]
+
+[[licenses.exceptions]]
+name = "tinystr"
+version = "=0.8.5"
+allow = ["Unicode-3.0"]
+
+[[licenses.exceptions]]
+name = "writeable"
+version = "=0.6.4"
+allow = ["Unicode-3.0"]
+
+[[licenses.exceptions]]
+name = "yoke"
+version = "=0.8.4"
+allow = ["Unicode-3.0"]
+
+[[licenses.exceptions]]
+name = "yoke-derive"
+version = "=0.8.4"
+allow = ["Unicode-3.0"]
+
+[[licenses.exceptions]]
+name = "zerofrom"
+version = "=0.1.8"
+allow = ["Unicode-3.0"]
+
+[[licenses.exceptions]]
+name = "zerofrom-derive"
+version = "=0.1.8"
+allow = ["Unicode-3.0"]
+
+[[licenses.exceptions]]
+name = "zerotrie"
+version = "=0.2.5"
+allow = ["Unicode-3.0"]
+
+[[licenses.exceptions]]
+name = "zerovec"
+version = "=0.11.9"
+allow = ["Unicode-3.0"]
+
+[[licenses.exceptions]]
+name = "zerovec-derive"
+version = "=0.11.7"
+allow = ["Unicode-3.0"]
+
+# Compresión Brotli de los recursos de Tauri.
+[[licenses.exceptions]]
+name = "alloc-no-stdlib"
+version = "=3.0.0"
+allow = ["BSD-3-Clause"]
+
+[[licenses.exceptions]]
+name = "alloc-stdlib"
+version = "=0.3.0"
+allow = ["BSD-3-Clause"]
+
+[[licenses.exceptions]]
+name = "brotli"
+version = "=9.1.6"
+allow = ["BSD-3-Clause"]
+
+# Descripción de plataformas, usada al compilar Tauri fuera de Windows.
+[[licenses.exceptions]]
+name = "target-lexicon"
+version = "=0.13.5"
+allow = ["Apache-2.0 WITH LLVM-exception"]

@@ -720,12 +720,33 @@ impl Project {
 
     /// Lee un recurso confirmado, acotado a su tamaño registrado y
     /// comprobando su huella.
+    ///
+    /// Ese tamaño sale de la base, que puede venir de otra persona: quien deba
+    /// limitar la memoria usa [`Self::read_asset_within`].
     pub fn read_asset(&self, asset: &AssetRef) -> Result<Vec<u8>, StoreError> {
+        self.read_asset_within(asset, u64::MAX)
+    }
+
+    /// Como [`Self::read_asset`], con un tamaño máximo, incluido. Si el
+    /// registrado lo supera, devuelve [`StoreError::AssetTooLarge`] sin abrir
+    /// el archivo ni reservar memoria. Uno que no tiene su tamaño registrado
+    /// es [`StoreError::CorruptAsset`] y tampoco se lee.
+    pub fn read_asset_within(
+        &self,
+        asset: &AssetRef,
+        max_bytes: u64,
+    ) -> Result<Vec<u8>, StoreError> {
         let length =
             self.read(|connection, _| registered_len(connection, AssetKey::from(*asset)))?;
         let length = length.ok_or(StoreError::NotFound {
             entity: "el recurso",
         })?;
+        if length > max_bytes {
+            return Err(StoreError::AssetTooLarge {
+                byte_len: length,
+                max_bytes,
+            });
+        }
         self.assets.read(asset, length)
     }
 

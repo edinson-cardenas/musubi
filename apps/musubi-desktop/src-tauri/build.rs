@@ -1,0 +1,22 @@
+//! Prepara los recursos de Tauri y declara los comandos de la aplicación.
+
+/// Al declararlos, una ventana solo puede llamar a los que le da su capacidad.
+const COMMANDS: &[&str] = &[
+    "choose_project",
+    "close_project",
+    "read_page",
+    "explain_image",
+    "edit_page",
+    "undo_edit",
+    "redo_edit",
+    "finish_closing",
+    "keep_open",
+];
+
+fn main() {
+    let manifest = tauri_build::AppManifest::new().commands(COMMANDS);
+    let attributes = tauri_build::Attributes::new().app_manifest(manifest);
+    if let Err(error) = tauri_build::try_build(attributes) {
+        println!("cargo::error=no se pudo preparar Tauri: {error:#}");
+    }
+}

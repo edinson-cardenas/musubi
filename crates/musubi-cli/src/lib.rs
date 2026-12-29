@@ -9,7 +9,6 @@ mod error;
 mod inspect;
 mod interrupt;
 mod labels;
-mod location;
 mod report;
 mod run;
 
@@ -18,15 +17,14 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use clap::ArgMatches;
-use musubi_pipeline::{CancellationToken, DraftLabel, Orchestrator, PageContent};
+use musubi_pipeline::{CancellationToken, DraftLabel, Location, Orchestrator, PageContent};
 
 pub use args::command;
 pub use error::Exit;
 pub use interrupt::watch as watch_interrupts;
-pub use location::Locations;
+pub use musubi_pipeline::Locations;
 
 use error::CommandError;
-use location::Location;
 
 /// Lo que un comando recibe de quien lo ejecuta.
 pub struct Session<'a> {

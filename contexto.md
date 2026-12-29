@@ -344,7 +344,7 @@ MiSerie_cap01.musubi/
 ```
 En `project.sqlite` se guardan las referencias a recursos y sus roles. Los originales son inmutables. Al producir un derivado, se escribe y sincroniza un archivo temporal en el mismo volumen y se publica como recurso inmutable antes de confirmar la referencia en SQLite. La recuperación comprueba las referencias y puede retirar recursos huérfanos solo cuando ninguna revisión o historial los necesita. La compactación de derivados sustituidos sigue la misma regla: solo borra lo que no usan el estado actual, ningún evento ni ninguna revisión.
 
-El glosario y los personajes de la serie viven en `series.sqlite`, compartido por los capítulos. El proyecto registra qué versión de la serie usa y guarda los datos necesarios para reproducir sus entradas. Adoptar una nueva versión en el capítulo activa la invalidación de §5.1. Una operación del capítulo se confirma en su propia base. Aplicar sugerencias a la serie es un comando editorial separado, porque WAL garantiza atomicidad por base y las escrituras entre las dos bases pueden confirmarse por separado. Los proyectos activos se abren en almacenamiento local: la CLI rechaza un proyecto o una serie en una ruta de red y avisa, sin detenerse, si están en una carpeta de OneDrive (decisión del usuario del 2026-12-23). [SQLite WAL](https://sqlite.org/wal.html#overview).
+El glosario y los personajes de la serie viven en `series.sqlite`, compartido por los capítulos. El proyecto registra qué versión de la serie usa y guarda los datos necesarios para reproducir sus entradas. Adoptar una nueva versión en el capítulo activa la invalidación de §5.1. Una operación del capítulo se confirma en su propia base. Aplicar sugerencias a la serie es un comando editorial separado, porque WAL garantiza atomicidad por base y las escrituras entre las dos bases pueden confirmarse por separado. Los proyectos activos se abren en almacenamiento local: la CLI rechaza un proyecto o una serie en una ruta de red y avisa, sin detenerse, si están en una carpeta de OneDrive (decisión del usuario del 2026-12-23). Desktop aplica la misma regla al abrir un proyecto. [SQLite WAL](https://sqlite.org/wal.html#overview).
 
 ---
 
@@ -655,6 +655,11 @@ musubi bench --dataset <dir_privado>               # métricas del §9
   * Deshacer y rehacer por comandos de edición persistidos en `project_events`.
   * Autoguardado continuo en SQLite.
   * Atajos de teclado para la revisión: siguiente pendiente, aprobar, cambiar `kind`.
+* **Anotador (Sprint 2).** Primera versión del editor, para preparar las páginas de referencia. Decisiones del usuario del 2026-12-28.
+  * Abre proyectos que ya existen. Edita cajas, contornos, `kind`, orden y texto fuente de las regiones, y las cajas y el orden de las viñetas.
+  * Aspecto cuidado con una distribución fija: herramientas a la izquierda, página en el centro y propiedades a la derecha, en tema claro u oscuro según Windows. Mover paneles, elegir herramientas y guardar espacios de trabajo llegan con el editor completo.
+  * El contorno se dibuja punto a punto. Después se pueden mover, añadir y quitar vértices.
+  * Las máscaras de texto por píxel se pintan con otro programa. S2.4 define su formato. El pincel llega con el editor completo.
 
 ---
 
@@ -669,7 +674,7 @@ musubi bench --dataset <dir_privado>               # métricas del §9
 
 * Los pesos de los modelos **nunca** van en el repositorio. `models/manifest.toml` fija URL, SHA-256 y revisión inmutable para cada artefacto requerido por el modelo, incluidos el tokenizador y la configuración cuando proceda. Los recursos se descargan bajo `models/downloads/` y se verifican antes de activarse.
 * **Licencia del proyecto:** `MIT OR Apache-2.0` (D6). El repositorio incluye `LICENSE-MIT` y `LICENSE-APACHE`, y cada crate declara `license = "MIT OR Apache-2.0"`.
-* **Código ajeno:** **NUNCA** se incorpora ni se enlaza código con licencia *copyleft* fuerte (GPL, AGPL). La CI lo comprueba en las dependencias de Rust con `cargo-deny`. El código copiado conserva su aviso de licencia y atribución.
+* **Código ajeno:** **NUNCA** se incorpora ni se enlaza código con licencia *copyleft* fuerte (GPL, AGPL). La CI lo comprueba en las dependencias de Rust con `cargo-deny`. MPL-2.0 se admite solo para los paquetes concretos de Tauri que la usan, sin modificarlos (decisión del usuario del 2026-12-28). El código copiado conserva su aviso de licencia y atribución.
 * **Licencias de recursos.** Los manifiestos de modelos y fuentes registran la licencia y su fuente para cada revisión. `init-models` muestra la licencia aplicable al descargar. Un artefacto con licencia sin aclarar queda fuera. Las fuentes distribuidas deben permitir redistribución e incrustación en PDF. Revisar también las bibliotecas nativas, las dependencias del frontend y el material copiado, que no cubre el control de dependencias de Cargo.
 * La CI usa páginas sintéticas con anotaciones conocidas y respuestas LLM grabadas o simuladas. Los capítulos reales, credenciales y resultados con guion privado se conservan fuera del repositorio.
 * El conjunto real de referencia vive fuera del repositorio y se pasa por ruta (`MUSUBI_GOLDEN_DIR`). Se versionan el protocolo de anotación y el identificador de la muestra. Cada página se anota con cajas, contornos, `kind`, orden y texto usando el canvas mínimo del Sprint 2. Una muestra de referencia incluye máscaras de texto verificadas para los casos de limpieza. Se separan páginas de calibración y de evaluación por capítulo.

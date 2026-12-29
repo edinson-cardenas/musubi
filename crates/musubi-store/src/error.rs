@@ -194,6 +194,10 @@ pub enum StoreError {
     CorruptAsset,
     #[error("la ruta del recurso no es un archivo regular")]
     InvalidAsset,
+    /// Supera el máximo que pidió quien lo lee
+    /// ([`crate::Project::read_asset_within`]). No significa que esté dañado.
+    #[error("el recurso ocupa {byte_len} bytes y se admiten hasta {max_bytes}")]
+    AssetTooLarge { byte_len: u64, max_bytes: u64 },
 }
 
 impl StoreError {
@@ -252,6 +256,7 @@ impl StoreError {
             | Self::Archived { .. }
             | Self::NotArchived { .. }
             | Self::NotFound { .. }
+            | Self::AssetTooLarge { .. }
             | Self::AlreadyExists
             | Self::IdentityMismatch
             | Self::InvalidCommandKind
@@ -437,6 +442,13 @@ mod tests {
             (StoreError::CorruptRecord { record: "notes" }, Store),
             (StoreError::CorruptState(StateError::EditorOnlyValue), Store),
             (StoreError::MissingAsset, Store),
+            (
+                StoreError::AssetTooLarge {
+                    byte_len: 2,
+                    max_bytes: 1,
+                },
+                Content,
+            ),
         ] {
             assert_eq!(error.origin(), origin, "{error:?}");
         }

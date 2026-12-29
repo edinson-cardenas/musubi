@@ -1,0 +1,295 @@
+// Regiones, viñetas y trazos en curso, dibujados con Konva sobre la página.
+// Las coordenadas son las de la página y los trazos no cambian de grosor con
+// el zoom.
+
+import type { ReactNode } from "react";
+import { Circle, Group, Layer, Line, Rect, Stage, Text } from "react-konva";
+import type { Bounds, Geometry, PageView, Point } from "../generated/types";
+import { type ContourDraft, crossesItself } from "../lib/contour";
+import { contourProblem, HANDLES, handlePoint } from "../lib/geometry";
+import { kindInfo, PANEL_COLOR, PROBLEM_COLOR, SELECTION_COLOR } from "../lib/kinds";
+import { middles } from "../lib/target";
+import { type Size, toScreen, type Viewport } from "../lib/viewport";
+
+const FONT = "'Segoe UI Variable Text', 'Segoe UI', sans-serif";
+
+export interface OverlayProps {
+  page: PageView;
+  view: Viewport;
+  area: Size;
+  selected: string | null;
+  vertex: number | null;
+  hovered: string | null;
+  /** Se muestran los asideros de lo seleccionado. */
+  grips: boolean;
+  drawing: { bounds: Bounds; panel: boolean } | null;
+  draft: ContourDraft | null;
+  cursor: Point | null;
+  /** El puntero está donde se cierra el contorno. */
+  closing: boolean;
+}
+
+export function Overlay(props: OverlayProps) {
+  const { page, view, area, selected, hovered, drawing, draft } = props;
+  const elements = [
+    ...page.panels.map((panel, index) => ({
+      ...panel,
+      number: index + 1,
+      color: PANEL_COLOR,
+      panel: true,
+      dash: false,
+    })),
+    ...page.regions.map((region, index) => ({
+      ...region,
+      number: index + 1,
+      color: kindInfo(region.kind).color,
+      panel: false,
+      dash: region.kind === "ignore",
+    })),
+  ];
+  const current = elements.find(({ id }) => id === selected);
+  return (
+    <Stage width={area.width} height={area.height} listening={false} className="overlay">
+      <Layer x={view.x} y={view.y} scaleX={view.scale} scaleY={view.scale}>
+        {elements.map(({ id, geometry, color, panel, dash }) => (
+          <Outline
+            key={id}
+            geometry={geometry}
+            color={id === selected ? outlineColor(geometry) : color}
+            width={id === selected ? 2.5 : id === hovered ? 2.5 : 1.75}
+            fill={id === selected ? 0.12 : panel ? 0 : id === hovered ? 0.16 : 0.08}
+            dash={dash ? [5, 4] : panel ? [9, 5] : undefined}
+          />
+        ))}
+        {drawing && (
+          <Outline
+            geometry={{ bbox: drawing.bounds, contour: null }}
+            color={SELECTION_COLOR}
+            width={2}
+            fill={0.12}
+            dash={drawing.panel ? [9, 5] : undefined}
+          />
+        )}
+      </Layer>
+      <Layer>
+        {elements.map(({ id, geometry, number, color, panel }) => (
+          <Badge
+            key={id}
+            at={toScreen(view, badgePoint(geometry))}
+            number={number}
+            color={color}
+            panel={panel}
+            emphasis={id === selected}
+          />
+        ))}
+        {current && props.grips && (
+          <Grips view={view} geometry={current.geometry} vertex={props.vertex} />
+        )}
+        {draft && (
+          <Draft view={view} draft={draft} cursor={props.cursor} closing={props.closing} />
+        )}
+      </Layer>
+    </Stage>
+  );
+}
+
+const outlineColor = ({ contour }: Geometry): string =>
+  contour && contourProblem(contour) ? PROBLEM_COLOR : SELECTION_COLOR;
+
+/** Alfa en hexadecimal para un color `#rrggbb`. */
+const alpha = (color: string, opacity: number): string =>
+  `${color}${Math.round(opacity * 255)
+    .toString(16)
+    .padStart(2, "0")}`;
+
+function Outline({
+  geometry: { bbox, contour },
+  color,
+  width,
+  fill,
+  dash,
+}: {
+  geometry: Geometry;
+  color: string;
+  width: number;
+  fill: number;
+  dash: number[] | undefined;
+}) {
+  const shape = (stroke: string, strokeWidth: number, more: object): ReactNode => {
+    const common = { stroke, strokeWidth, strokeScaleEnabled: false, ...more };
+    return contour ? (
+      <Line points={flat(contour)} closed lineJoin="round" {...common} />
+    ) : (
+      <Rect {...bbox} {...common} />
+    );
+  };
+  return (
+    <>
+      {/* El borde claro separa el trazo de un arte oscuro. */}
+      {shape("#ffffffd9", width + 2.5, {})}
+      {shape(color, width, { dash, ...(fill > 0 && { fill: alpha(color, fill) }) })}
+    </>
+  );
+}
+
+const flat = (points: readonly Point[]): number[] => points.flatMap(({ x, y }) => [x, y]);
+
+/** El número va en la esquina, o en el punto más alto de un contorno. */
+function badgePoint({ bbox, contour }: Geometry): Point {
+  if (!contour) return bbox;
+  return contour.reduce((best, point) => (point.y < best.y ? point : best));
+}
+
+function Badge({
+  at,
+  number,
+  color,
+  panel,
+  emphasis,
+}: {
+  at: Point;
+  number: number;
+  color: string;
+  panel: boolean;
+  emphasis: boolean;
+}) {
+  const text = String(number);
+  const height = 20;
+  const width = Math.max(height, 12 + 7 * text.length);
+  // El de una región va encima, para no tapar sus asideros. El de una viñeta,
+  // dentro, porque las viñetas se tocan.
+  const offset = panel ? { x: 7, y: 7 } : { x: -5, y: -height - 7 };
+  return (
+    <Group x={Math.round(at.x + offset.x)} y={Math.round(at.y + offset.y)}>
+      <Rect
+        width={width}
+        height={height}
+        cornerRadius={panel ? 3 : height / 2}
+        fill={emphasis ? SELECTION_COLOR : panel ? "#ffffff" : color}
+        stroke={panel && !emphasis ? color : "#ffffff"}
+        strokeWidth={1.5}
+      />
+      <Text
+        width={width}
+        height={height + 1}
+        text={text}
+        align="center"
+        verticalAlign="middle"
+        fontFamily={FONT}
+        fontStyle="600"
+        fontSize={12}
+        fill={panel && !emphasis ? color : "#ffffff"}
+      />
+    </Group>
+  );
+}
+
+function Grips({
+  view,
+  geometry: { bbox, contour },
+  vertex,
+}: {
+  view: Viewport;
+  geometry: Geometry;
+  vertex: number | null;
+}) {
+  if (!contour) {
+    return HANDLES.map((handle) => {
+      const { x, y } = toScreen(view, handlePoint(bbox, handle));
+      return (
+        <Rect
+          key={handle}
+          x={x - 4.5}
+          y={y - 4.5}
+          width={9}
+          height={9}
+          cornerRadius={1.5}
+          fill="#ffffff"
+          stroke={SELECTION_COLOR}
+          strokeWidth={1.75}
+        />
+      );
+    });
+  }
+  return (
+    <>
+      {middles(view, contour).map(({ index, point }) => {
+        const { x, y } = toScreen(view, point);
+        return (
+          <Circle
+            key={`side-${index}`}
+            x={x}
+            y={y}
+            radius={3}
+            fill={SELECTION_COLOR}
+            stroke="#ffffff"
+            strokeWidth={1.25}
+            opacity={0.75}
+          />
+        );
+      })}
+      {contour.map((point, index) => (
+        <Vertex key={index} at={toScreen(view, point)} filled={index === vertex} />
+      ))}
+    </>
+  );
+}
+
+function Vertex({ at, filled, color = SELECTION_COLOR, radius = 5 }: {
+  at: Point;
+  filled: boolean;
+  color?: string;
+  radius?: number;
+}) {
+  return (
+    <Circle
+      x={at.x}
+      y={at.y}
+      radius={radius}
+      fill={filled ? color : "#ffffff"}
+      stroke={filled ? "#ffffff" : color}
+      strokeWidth={1.75}
+    />
+  );
+}
+
+function Draft({
+  view,
+  draft: { points },
+  cursor,
+  closing,
+}: {
+  view: Viewport;
+  draft: ContourDraft;
+  cursor: Point | null;
+  closing: boolean;
+}) {
+  const open = cursor && !closing ? [...points, cursor] : points;
+  const color = crossesItself(open) ? PROBLEM_COLOR : SELECTION_COLOR;
+  const line = flat(open.map((point) => toScreen(view, point)));
+  return (
+    <>
+      <Line points={line} closed={closing} stroke="#ffffffd9" strokeWidth={4.5} lineJoin="round" />
+      <Line
+        points={line}
+        closed={closing}
+        stroke={color}
+        strokeWidth={2}
+        lineJoin="round"
+        {...(closing && { fill: alpha(color, 0.16) })}
+      />
+      {points.map((point, index) => {
+        const first = index === 0 && points.length >= 3;
+        return (
+          <Vertex
+            key={index}
+            at={toScreen(view, point)}
+            filled={first && closing}
+            color={color}
+            radius={first ? 7 : 4}
+          />
+        );
+      })}
+    </>
+  );
+}

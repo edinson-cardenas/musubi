@@ -7,16 +7,15 @@ use std::path::{Path, PathBuf};
 
 use clap::ArgMatches;
 use musubi_pipeline::{
-    FailedPage, ImportOutcome, ImportRequest, ImportedProject, NoticedPage, OptionsError,
+    FailedPage, ImportOutcome, ImportRequest, ImportedProject, Location, NoticedPage, OptionsError,
     PageNotices, PipelineError, Project, RunOptions, RunReport, SourceLanguage, StageKind,
     TargetLanguage, check_draft_output, default_series_path, draft_output_path, export_draft,
-    resume_project, stage_name,
+    is_device_path, resume_project, stage_name,
 };
 
 use crate::Session;
 use crate::error::{CommandError, Exit};
 use crate::labels::{OUTCOMES, count, input_page, page_failure, pdf_page_advice};
-use crate::location::{Location, is_device};
 use crate::report::{self, Progress};
 
 /// Primeros bytes de cualquier base de SQLite 3.
@@ -153,7 +152,7 @@ impl Request {
             ("out", draft.as_deref()),
             ("report", self.report.as_deref()),
         ] {
-            if path.is_some_and(is_device) {
+            if path.is_some_and(is_device_path) {
                 return Err(CommandError::DevicePath { option });
             }
         }

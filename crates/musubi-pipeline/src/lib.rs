@@ -34,7 +34,9 @@ mod error;
 pub mod fingerprint;
 mod import;
 mod interval;
+mod location;
 pub mod orchestrator;
+mod page_image;
 pub mod progress;
 pub mod report;
 mod run;
@@ -57,7 +59,8 @@ pub use editorial::{
     decision_inputs, stale_fields,
 };
 pub use error::{
-    ExportFailure, IngestFailure, OpenFailure, OptionsError, PipelineError, ProjectMismatch,
+    ExportFailure, IngestFailure, OpenFailure, OptionsError, PageImageFailure, PipelineError,
+    ProjectMismatch,
 };
 pub use fingerprint::compute_plan;
 pub use import::{
@@ -65,8 +68,10 @@ pub use import::{
     default_series_path, open_project, resume_project,
 };
 pub use interval::{MissingInputs, MissingStage};
+pub use location::{Location, Locations, is_device_path};
 pub use musubi_typeset::DraftLabel;
 pub use orchestrator::{Orchestrator, RunOptions, plan_project};
+pub use page_image::read_page_image;
 pub use progress::{CallbackProgress, ProgressEvent, ProgressSink, UnitProgress};
 pub use report::{RunReport, UnitOutcome, UnitReport};
 pub use stages::{
@@ -89,7 +94,7 @@ pub use musubi_domain::stages::ingest::{
 pub use musubi_domain::{
     AssetRole, AutomaticProvenance, ChapterId, CulturalNote, EditorialText, ElementRef,
     Fingerprint, Issue, LlmFlag, NoteAnchor, NoteDisposition, NoteId, PageContent, PageId, PanelId,
-    PhysicalSize, PixelSize, Proposal, Rect, RegionGeometry, RegionId, RegionKind,
+    PhysicalSize, PixelSize, Point, Polygon, Proposal, Rect, RegionGeometry, RegionId, RegionKind,
     ResolutionOrigin, SourceLanguage, StageKind, TargetLanguage, TextRegion, Tracked, UnitResult,
     UnitScope, UnitState, UnitStatus,
 };
