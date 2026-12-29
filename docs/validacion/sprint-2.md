@@ -213,7 +213,7 @@ Verificación del 2026-12-29 en Windows x64 con Rust 1.100.0 y Node 24.22.1. El 
 |--------------|-----------|
 | `cargo fmt --all -- --check` | Aprobada |
 | `cargo clippy` de todo el workspace, con `--all-targets` y `-D warnings` (`--all-features` salvo en Desktop) | Aprobada |
-| `cargo test --locked` de todo el workspace | Aprobada. 1010 pruebas superadas (981 de los crates y 29 de Desktop) y 12 ignoradas (procesos hijos y mediciones manuales) |
+| `cargo test --locked` de todo el workspace | Aprobada. 1011 pruebas superadas (981 de los crates y 30 de Desktop) y 12 ignoradas (procesos hijos y mediciones manuales) |
 | `npm run typecheck`, `npm test` y `npm run build` | Aprobadas. 94 pruebas |
 | `npm run generate:types` | Sin diferencias |
 | `npm run tauri -- build --debug --no-bundle` y `npm run test:e2e` | Aprobadas |
@@ -240,6 +240,7 @@ La salida está en `target/s2-3/comprobaciones/`.
 - S2.4: una forma de saber qué carpeta corresponde a cada página. Hasta entonces, para pintar una máscara hay que abrir las imágenes y reconocerla.
 - S7.4: avisos de licencia de los paquetes MPL-2.0, de los de npm y del cargador de WebView2; comprobación de las licencias de npm en la CI; decidir sobre los informes de fallo de WebView2. Si Windows lo permite, los envía a Microsoft y podrían contener texto o imágenes del capítulo. Tauri no ofrece un ajuste para desactivarlos.
 - S7.2: mientras falta releer una página guardada, «Deshacer» puede nombrar un paso anterior al que se deshará, y la pregunta al salir puede hablar de «un cambio sin guardar» cuando solo espera un deshacer.
+- Desde la versión 150, WebView2 ignora las variables `WEBVIEW2_*` si la aplicación se ejecuta como administrador ([incidencia 5640](https://github.com/MicrosoftEdge/WebView2Feedback/issues/5640)). La primera ejecución de la CI falló por eso. Las compilaciones de depuración pasan ahora el puerto y el perfil del recorrido directamente a WebView2.
 - En una de las primeras ejecuciones del recorrido, una viñeta arrastrada no quedó donde se esperaba. No se conservaron los datos y no se ha repetido.
 - Al mover una viñeta por debajo de su vecina, el dominio la reordena si nadie ha fijado el orden a mano.
 - Una página en gris cerca del límite de 128 MiB podría ocupar unas cuatro veces más al mostrarse. No se ha medido.

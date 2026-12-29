@@ -1,7 +1,8 @@
-// Recorre la aplicación real en WebView2 con el protocolo de DevTools. Es
-// WebView2 quien lo activa, con una variable de entorno, en cualquier
-// compilación. Hace falta la de depuración porque es la única que abre el
-// proyecto de `MUSUBI_DESKTOP_PROJECT` sin mostrar el selector.
+// Recorre la aplicación real en WebView2 con el protocolo de DevTools. Hace
+// falta la compilación de depuración: es la única que lee las variables
+// `MUSUBI_DESKTOP_*`, con el puerto, el perfil y el proyecto que se abre sin
+// mostrar el selector. Las de WebView2 no sirven, porque las ignora si se
+// ejecuta como administrador, como en la CI.
 //
 //   node scripts/e2e.mjs <musubi-desktop.exe> <proyecto.musubi> <carpeta de capturas>
 //
@@ -52,16 +53,24 @@ class App {
       env: {
         ...process.env,
         MUSUBI_DESKTOP_PROJECT: resolve(project),
-        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
-        WEBVIEW2_USER_DATA_FOLDER: app.profile,
+        MUSUBI_DESKTOP_DEBUG_PORT: port,
+        MUSUBI_DESKTOP_PROFILE: app.profile,
       },
       stdio: "inherit",
     });
     app.exited = new Promise((done) => app.process.once("exit", done));
-    const target = await until("la ventana", async () => {
-      const list = await fetch(`http://127.0.0.1:${port}/json`).then((r) => r.json());
-      return list.find((entry) => entry.type === "page" && entry.url.includes("tauri.localhost"));
-    });
+    // El primer arranque de WebView2 en un equipo puede ser lento.
+    const target = await until(
+      "la ventana",
+      async () => {
+        const { exitCode } = app.process;
+        if (exitCode !== null) return { exitCode };
+        const list = await fetch(`http://127.0.0.1:${port}/json`).then((r) => r.json());
+        return list.find((entry) => entry.type === "page" && entry.url.includes("tauri.localhost"));
+      },
+      60_000,
+    );
+    assert.equal(target.exitCode, undefined, "la aplicación se cerró al arrancar");
     app.socket = new WebSocket(target.webSocketDebuggerUrl);
     await new Promise((done, fail) => {
       app.socket.onopen = done;
@@ -310,8 +319,8 @@ class App {
   }
 }
 
-async function until(what, check) {
-  const limit = Date.now() + 20_000;
+async function until(what, check, patience = 20_000) {
+  const limit = Date.now() + patience;
   let last;
   while (Date.now() < limit) {
     try {

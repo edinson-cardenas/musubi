@@ -16,6 +16,9 @@ npm run tauri -- dev
 
 En una compilación de depuración, `MUSUBI_DESKTOP_PROJECT` indica la carpeta
 `.musubi` que abre el botón «Abrir un proyecto», sin mostrar el selector.
+`MUSUBI_DESKTOP_DEBUG_PORT` abre las herramientas de desarrollo de WebView2 en
+ese puerto y `MUSUBI_DESKTOP_PROFILE` elige la carpeta de su perfil. La versión
+de publicación no lee ninguna de las tres.
 
 | Orden | Qué hace |
 | --- | --- |

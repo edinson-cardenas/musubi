@@ -29,6 +29,15 @@ use commands::Shared;
 
 const MAIN_WINDOW: &str = "main";
 
+/// En una compilación de depuración, puerto en el que WebView2 atiende el
+/// protocolo de DevTools y carpeta de su perfil. Las usan las pruebas de
+/// extremo a extremo: WebView2 ignora sus propias variables de entorno si la
+/// aplicación se ejecuta como administrador, que es lo que hace la CI.
+#[cfg(debug_assertions)]
+const DEBUG_PORT: &str = "MUSUBI_DESKTOP_DEBUG_PORT";
+#[cfg(debug_assertions)]
+const DEBUG_PROFILE: &str = "MUSUBI_DESKTOP_PROFILE";
+
 fn main() -> tauri::Result<()> {
     hide_panic_messages();
     init_tracing();
@@ -113,11 +122,23 @@ fn create_window(app: &App) -> tauri::Result<()> {
         .ok_or(tauri::Error::WindowNotFound)?;
     // En desarrollo la interfaz la sirve Vite.
     let development = cfg!(dev).then(|| config.build.dev_url.clone()).flatten();
-    WebviewWindowBuilder::from_config(app, window)?
+    #[cfg(debug_assertions)]
+    let port = std::env::var(DEBUG_PORT)
+        .ok()
+        .and_then(|port| port.parse().ok());
+    #[cfg(not(debug_assertions))]
+    let port = None;
+    let builder = WebviewWindowBuilder::from_config(app, window)?;
+    #[cfg(debug_assertions)]
+    let builder = match std::env::var_os(DEBUG_PROFILE) {
+        Some(profile) => builder.data_directory(profile.into()),
+        None => builder,
+    };
+    builder
         // Recargar o imprimir no tienen sentido aquí, y recargar perdería lo que
         // aún no se ha guardado.
         .browser_accelerator_keys(false)
-        .additional_browser_args(&browser_arguments(cfg!(dev)))
+        .additional_browser_args(&browser_arguments(cfg!(dev), port))
         .on_navigation(move |url| is_own_page(url, development.as_ref()))
         .on_new_window(|_, _| NewWindowResponse::Deny)
         .build()?;
@@ -127,7 +148,7 @@ fn create_window(app: &App) -> tauri::Result<()> {
 /// Deja a WebView2 sin red. La política de contenido no cubre la navegación y,
 /// cuando `on_navigation` la rechaza, WebView2 ya ha hecho la petición. Los
 /// protocolos de la aplicación no salen a la red.
-fn browser_arguments(development: bool) -> String {
+fn browser_arguments(development: bool, debug_port: Option<u16>) -> String {
     // Al indicar argumentos se pierden los que pone Tauri.
     const DEFAULTS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
     let except = if development {
@@ -135,7 +156,10 @@ fn browser_arguments(development: bool) -> String {
     } else {
         ""
     };
-    format!("{DEFAULTS} --host-resolver-rules=\"MAP * ~NOTFOUND{except}\"")
+    let debug = debug_port.map_or_else(String::new, |port| {
+        format!(" --remote-debugging-port={port}")
+    });
+    format!("{DEFAULTS} --host-resolver-rules=\"MAP * ~NOTFOUND{except}\"{debug}")
 }
 
 /// `url` es de la propia interfaz.
@@ -178,6 +202,16 @@ mod tests {
         assert!(!output.status.success());
         assert!(text.contains("Error interno de Musubi (main.rs:"), "{text}");
         assert!(!text.contains("先輩") && !text.contains("manga"), "{text}");
+    }
+
+    #[test]
+    fn webview2_only_opens_a_debugging_port_if_asked() {
+        let arguments = browser_arguments(false, None);
+        assert!(arguments.contains("MAP * ~NOTFOUND\""), "{arguments}");
+        assert!(!arguments.contains("remote-debugging"), "{arguments}");
+        let arguments = browser_arguments(false, Some(9222));
+        assert!(arguments.contains("MAP * ~NOTFOUND\""), "{arguments}");
+        assert!(arguments.ends_with(" --remote-debugging-port=9222"));
     }
 
     #[test]
