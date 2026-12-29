@@ -1,0 +1,105 @@
+//! Las constantes del programa coinciden con los recursos instalados.
+
+use std::fs;
+use std::path::Path;
+
+use serde_json::{Value, json};
+
+use super::installed;
+use crate::{ModelSpec, ONNXRUNTIME_SHA256, comic_detector, identity, manga_ocr};
+
+fn manifest() -> toml::Table {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/manifest.toml");
+    fs::read_to_string(path).unwrap().parse().unwrap()
+}
+
+fn json(name: &str) -> Value {
+    serde_json::from_slice(&fs::read(installed(name)).unwrap()).unwrap()
+}
+
+#[test]
+fn fingerprints_match_the_manifest() {
+    let manifest = manifest();
+    let models = manifest["model"].as_array().unwrap();
+    let specs: [&ModelSpec; 5] = [
+        &identity::IDENTITY,
+        &comic_detector::COMIC_DETECTOR,
+        &manga_ocr::ENCODER,
+        &manga_ocr::CROSS_KV,
+        &manga_ocr::DECODER_STEP,
+    ];
+    let expected = specs
+        .map(|spec| (spec.id, spec.sha256))
+        .into_iter()
+        .chain([(manga_ocr::VOCABULARY_ID, manga_ocr::VOCABULARY_SHA256)]);
+    for (id, sha256) in expected {
+        let entry = models.iter().find(|model| model["id"].as_str() == Some(id));
+        let entry = entry.unwrap_or_else(|| panic!("{id} no está en el manifiesto"));
+        assert_eq!(entry["sha256"].as_str(), Some(sha256), "{id}");
+    }
+}
+
+#[test]
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn library_fingerprint_matches_the_manifest() {
+    let manifest = manifest();
+    let library = manifest["library"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|library| library["id"].as_str() == Some("onnxruntime-win-x64"))
+        .unwrap();
+    assert_eq!(library["entry_sha256"].as_str(), ONNXRUNTIME_SHA256);
+    assert_eq!(library["file"].as_str(), Some("onnxruntime.dll"));
+}
+
+#[test]
+fn detector_matches_its_configuration() {
+    let config = json("comic-detector-config");
+    assert_eq!(config["num_queries"], comic_detector::QUERIES);
+    let classes = config["id2label"].as_object().unwrap();
+    assert_eq!(classes.len(), comic_detector::CLASSES.len());
+    for (label, class) in comic_detector::CLASSES.iter().enumerate() {
+        assert_eq!(classes[&label.to_string()], *class);
+    }
+
+    let processor = json("comic-detector-processor");
+    let side = comic_detector::INPUT_SIZE;
+    assert_eq!(processor["size"], json!({"height": side, "width": side}));
+    assert_eq!(processor["do_normalize"], false);
+    assert_eq!(processor["do_pad"], false);
+    assert_eq!(processor["do_rescale"], true);
+    assert_eq!(processor["rescale_factor"], 1.0 / 255.0);
+    assert_eq!(processor["resample"], 2);
+}
+
+#[test]
+fn ocr_matches_its_configuration() {
+    let config = json("manga-ocr-config");
+    assert_eq!(config["decoder_start_token_id"], manga_ocr::START_TOKEN);
+    assert_eq!(config["eos_token_id"], manga_ocr::END_TOKEN);
+    assert_eq!(config["pad_token_id"], manga_ocr::PADDING_TOKEN);
+    let decoder = &config["decoder"];
+    assert_eq!(decoder["vocab_size"], manga_ocr::VOCABULARY_SIZE);
+    assert_eq!(decoder["max_position_embeddings"], manga_ocr::MAX_POSITIONS);
+    assert_eq!(decoder["num_hidden_layers"], 2);
+    assert_eq!(decoder["num_attention_heads"], 12);
+    assert_eq!(decoder["hidden_size"], 12 * 64);
+    let encoder = &config["encoder"];
+    assert_eq!(encoder["image_size"], manga_ocr::INPUT_SIZE);
+    assert_eq!(encoder["num_channels"], 3);
+
+    let processor = json("manga-ocr-processor");
+    assert_eq!(processor["size"], manga_ocr::INPUT_SIZE);
+    assert_eq!(processor["image_mean"], json!(vec![manga_ocr::MEAN; 3]));
+    assert_eq!(processor["image_std"], json!(vec![manga_ocr::DEVIATION; 3]));
+    assert_eq!(processor["do_normalize"], true);
+    assert_eq!(processor["resample"], 2);
+
+    let vocabulary = fs::read_to_string(installed(manga_ocr::VOCABULARY_ID)).unwrap();
+    let tokens: Vec<_> = vocabulary.lines().collect();
+    assert_eq!(tokens.len(), manga_ocr::VOCABULARY_SIZE);
+    assert_eq!(tokens[manga_ocr::PADDING_TOKEN as usize], "[PAD]");
+    assert_eq!(tokens[manga_ocr::START_TOKEN as usize], "[CLS]");
+    assert_eq!(tokens[manga_ocr::END_TOKEN as usize], "[SEP]");
+}

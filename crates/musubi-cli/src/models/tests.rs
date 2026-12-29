@@ -1,4 +1,5 @@
 mod library;
+mod zip;
 
 use super::install;
 use super::manifest::{self, Manifest};
