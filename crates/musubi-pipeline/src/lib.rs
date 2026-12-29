@@ -35,6 +35,7 @@ pub mod fingerprint;
 mod import;
 mod interval;
 mod location;
+mod mask;
 pub mod orchestrator;
 mod page_image;
 pub mod progress;
@@ -69,9 +70,10 @@ pub use import::{
 };
 pub use interval::{MissingInputs, MissingStage};
 pub use location::{Location, Locations, is_device_path};
+pub use mask::{BalloonMask, MaskError, MaskStats, validate_mask_png};
 pub use musubi_typeset::DraftLabel;
 pub use orchestrator::{Orchestrator, RunOptions, plan_project};
-pub use page_image::read_page_image;
+pub use page_image::{locate_page_image, read_page_image};
 pub use progress::{CallbackProgress, ProgressEvent, ProgressSink, UnitProgress};
 pub use report::{RunReport, UnitOutcome, UnitReport};
 pub use stages::{
@@ -92,14 +94,14 @@ pub use musubi_domain::stages::ingest::{
     SourceLocator, SourcePage, UnsupportedVariant,
 };
 pub use musubi_domain::{
-    AssetRole, AutomaticProvenance, ChapterId, CulturalNote, EditorialText, ElementRef,
-    Fingerprint, Issue, LlmFlag, NoteAnchor, NoteDisposition, NoteId, PageContent, PageId, PanelId,
-    PhysicalSize, PixelSize, Point, Polygon, Proposal, Rect, RegionGeometry, RegionId, RegionKind,
-    ResolutionOrigin, SourceLanguage, StageKind, TargetLanguage, TextRegion, Tracked, UnitResult,
-    UnitScope, UnitState, UnitStatus,
+    AssetRole, AutomaticProvenance, BackgroundTreatment, ChapterId, CulturalNote, EditorialText,
+    ElementRef, FieldState, Fingerprint, Issue, LlmFlag, NoteAnchor, NoteDisposition, NoteId,
+    PageContent, PageDimensions, PageId, PanelId, PhysicalSize, PixelSize, Point, Polygon,
+    Proposal, Rect, RegionGeometry, RegionId, RegionKind, ResolutionOrigin, SourceLanguage,
+    StageKind, TargetLanguage, TextRegion, Tracked, UnitResult, UnitScope, UnitState, UnitStatus,
 };
 pub use musubi_ingest::{LocalIngestor, PDFIUM_SHA256};
 pub use musubi_store::{
-    AssetProblemKind, ChapterWriter, CheckDepth, ImportSlot, ImportState, Project, PublishedAsset,
-    StoreError, SystemIdGenerator, sha256,
+    AssetKey, AssetProblemKind, ChapterWriter, CheckDepth, ImportSlot, ImportState, Project,
+    PublishedAsset, StoreError, SystemIdGenerator, sha256,
 };

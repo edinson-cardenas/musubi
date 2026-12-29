@@ -60,6 +60,7 @@ fn main() -> tauri::Result<()> {
             commands::close_project,
             commands::read_page,
             commands::explain_image,
+            commands::page_image_path,
             commands::edit_page,
             commands::undo_edit,
             commands::redo_edit,

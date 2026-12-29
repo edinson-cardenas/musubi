@@ -174,7 +174,7 @@ La serie conserva la memoria entre capítulos. Cada ejecución lee una versión 
   * Píxeles `f32` en el espacio de la imagen de trabajo de la página, con origen arriba a la izquierda.
   * Se guardan las dimensiones de trabajo en píxeles y el tamaño físico de la página en puntos PDF. De ambos se deriva la conversión por eje. Reducir la resolución de una imagen exportada no cambia el tamaño físico ni mueve sus rótulos.
   * Polígono opcional además de la `bbox`.
-* **Máscaras:** PNG de 1 bit en disco, con referencia y huella en SQLite. Se registra si la máscara cubre toda la página o un recorte con origen y tamaño. Las imágenes y las máscaras **nunca** se guardan dentro de la base de datos.
+* **Máscaras:** PNG de 1 bit en disco, con referencia y huella en SQLite. Se registra si la máscara cubre toda la página o un recorte con origen y tamaño. Las imágenes y las máscaras **nunca** se guardan dentro de la base de datos. El corpus externo de evaluación (S2.4) usa PNG en gris de 8 bits con estado explícito (`reviewed`, `todo` o `not_applicable`): la máscara de texto solo con `0` y `255`, y la de globos con un gris distinto por globo, según [docs/anotacion.md](docs/anotacion.md) (decisiones del usuario del 2026-12-29).
 
 ### 4.3 Tipos centrales (esbozo)
 
@@ -628,7 +628,8 @@ musubi run --project cap01.musubi [--input cap01.pdf --lang ja --target es-419]
            [--allow-remote-llm] [--allow-remote-images] [--report report.json]
            [--draft --out cap01_es.pdf]
 musubi export cap01.musubi --out cap01_es.pdf [--profile web|print] [--draft]
-musubi inspect <proyecto> [--page N]               # resumen de regiones, etapas, incidencias, cola de revisión
+musubi inspect <proyecto> [--page N]               # resumen de regiones, etapas, incidencias, cola de revisión; --page añade el ID y la ruta relativa de la imagen
+musubi export-annotations <proyecto> --out <dir> --alias <alias> --split calibration|evaluation
 musubi glossary import|export <serie> <archivo.csv>
 musubi bench --dataset <dir_privado>               # métricas del §9
 ```
@@ -641,6 +642,7 @@ musubi bench --dataset <dir_privado>               # métricas del §9
 * `--local-only` limita la ejecución al trabajo local y es incompatible con las opciones de envío remoto. Para detenerse tras limpiar de forma local se usa `--local-only --until clean`. Con `--draft` publica un borrador posterior al procesamiento y exige `--out`.
 * Las unidades remotas obsoletas solo se relanzan si se pide expresamente (§5.1). S5.4 añade la opción de `run` para pedirlo.
 * `--allow-remote-llm` da consentimiento de texto para esa ejecución del proyecto y el destino resuelto en su configuración. La CLI muestra el destino efectivo antes del primer envío. Habilitar imágenes en la configuración requiere también `--allow-remote-images` para enviarlas.
+* `export-annotations` exporta las anotaciones de un proyecto completamente importado al formato versionado del corpus (`manifest.json` y `pages/*.json`) bajo `--out`, usando `--alias` (identificador ASCII, nunca el nombre de la carpeta) y `--split` (`calibration` o `evaluation`). No modifica el proyecto ni archivos existentes. Rechaza una salida dentro de un proyecto de Musubi o de un repositorio de Git, porque el guion podría acabar en un commit. Decisiones del usuario del 2026-12-29.
 * `export` lee un proyecto existente. Sin `--draft` exige aprobaciones vigentes. La CLI de procesamiento no aprueba automáticamente materiales.
 
 ### 6.9 `musubi-desktop` (Tauri v2 + React + TypeScript + react-konva)
@@ -659,7 +661,7 @@ musubi bench --dataset <dir_privado>               # métricas del §9
   * Abre proyectos que ya existen. Edita cajas, contornos, `kind`, orden y texto fuente de las regiones, y las cajas y el orden de las viñetas.
   * Aspecto cuidado con una distribución fija: herramientas a la izquierda, página en el centro y propiedades a la derecha, en tema claro u oscuro según Windows. Mover paneles, elegir herramientas y guardar espacios de trabajo llegan con el editor completo.
   * El contorno se dibuja punto a punto. Después se pueden mover, añadir y quitar vértices.
-  * Las máscaras de texto por píxel se pintan con otro programa. S2.4 define su formato. El pincel llega con el editor completo.
+  * Al preparar páginas de referencia, la caja rodea el texto. Las máscaras de texto y la forma de los globos se pintan con otro programa (decisión del usuario del 2026-12-29). [docs/anotacion.md](docs/anotacion.md) define su formato. El anotador permite copiar la ruta de la imagen de la página actual y muestra su ID (decisión del usuario del 2026-12-29). El pincel llega con el editor completo.
 
 ---
 
@@ -677,7 +679,7 @@ musubi bench --dataset <dir_privado>               # métricas del §9
 * **Código ajeno:** **NUNCA** se incorpora ni se enlaza código con licencia *copyleft* fuerte (GPL, AGPL). La CI lo comprueba en las dependencias de Rust con `cargo-deny`. MPL-2.0 se admite solo para los paquetes concretos de Tauri que la usan, sin modificarlos (decisión del usuario del 2026-12-28). El código copiado conserva su aviso de licencia y atribución.
 * **Licencias de recursos.** Los manifiestos de modelos y fuentes registran la licencia y su fuente para cada revisión. `init-models` muestra la licencia aplicable al descargar. Un artefacto con licencia sin aclarar queda fuera. Las fuentes distribuidas deben permitir redistribución e incrustación en PDF. Revisar también las bibliotecas nativas, las dependencias del frontend y el material copiado, que no cubre el control de dependencias de Cargo.
 * La CI usa páginas sintéticas con anotaciones conocidas y respuestas LLM grabadas o simuladas. Los capítulos reales, credenciales y resultados con guion privado se conservan fuera del repositorio.
-* El conjunto real de referencia vive fuera del repositorio y se pasa por ruta (`MUSUBI_GOLDEN_DIR`). Se versionan el protocolo de anotación y el identificador de la muestra. Cada página se anota con cajas, contornos, `kind`, orden y texto usando el canvas mínimo del Sprint 2. Una muestra de referencia incluye máscaras de texto verificadas para los casos de limpieza. Se separan páginas de calibración y de evaluación por capítulo.
+* El conjunto real de referencia vive fuera del repositorio y se pasa por ruta (`MUSUBI_GOLDEN_DIR`). Se versionan el protocolo de anotación ([docs/anotacion.md](docs/anotacion.md)) y el identificador de la muestra. Cada página se anota con cajas, contornos, `kind`, orden y texto usando el canvas mínimo del Sprint 2; si la página está terminada se declara en el manifiesto del corpus, sin añadir estado a la base de datos del proyecto (decisión del usuario del 2026-12-29). Una muestra de referencia incluye máscaras de texto y de globos verificadas para los casos de limpieza. Se separan páginas de calibración y de evaluación por capítulo.
 
 ---
 
@@ -690,7 +692,7 @@ Los valores son objetivos iniciales. Cada informe registra la versión de la mue
 | Detección de regiones de texto | Emparejamiento uno a uno de cajas con IoU ≥ 0,5. Cobertura sobre cajas de referencia y precisión sobre detecciones | Cobertura ≥ 95 %, precisión informada |
 | Clasificación editorial | Exactitud en regiones emparejadas entre tipos que admiten limpieza y tipos protegidos. Informar resultados por clase y casos de arte clasificado como limpiable | ≥ 90 % |
 | Máscara de globo | IoU media sobre globos de referencia, con cero para las máscaras faltantes | ≥ 85 % |
-| Máscara de texto (D7) | Cobertura y precisión de píxeles antes de dilatar, sobre recortes de referencia anotados. Desglosar por tipo de fondo y mostrar falsos positivos sobre arte | Cobertura ≥ 95 % y precisión ≥ 90 %, objetivos provisionales del Sprint 3 |
+| Máscara de texto (D7) | Cobertura y precisión de píxeles antes de dilatar, sobre recortes de referencia anotados. Desglosar por tipo de fondo, liso o no, calculado con la regla del relleno plano de §6.4 (decisión del usuario del 2026-12-29), y mostrar falsos positivos sobre arte | Cobertura ≥ 95 % y precisión ≥ 90 %, objetivos provisionales del Sprint 3 |
 | Orden de lectura | Proporción de pares consecutivos de referencia que conservan su precedencia. Un par con una región sin detectar cuenta como fallo | ≥ 95 % |
 | OCR | Distancia de edición en caracteres dividida por la longitud del texto de referencia, agregada por idioma y tipo. Normalizar Unicode a NFC y fijar el tratamiento de espacios y puntuación antes de medir | CER japonés en globos ≤ 10 %. Medir línea base en inglés en el Sprint 4 |
 | Protección del arte | Píxeles alterados fuera del área autorizada por la limpieza automática, incluyendo pruebas de solapamiento con SFX y texto de fondo | Cero en todas las pruebas |

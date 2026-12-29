@@ -77,6 +77,22 @@ export function App({ session }: { session: Session }) {
   // El consejo deja de servir en cuanto cambia lo que lo motivó.
   useEffect(() => setTip(null), [draft, page]);
 
+  /** Para pintar una máscara sobre esa misma imagen en otro programa. */
+  const copyImagePath = async ({ id, number }: { id: string; number: number }) => {
+    let message = `Copiada la ruta de la imagen de la página ${number}.`;
+    try {
+      const path = await backend.pageImagePath(id);
+      await navigator.clipboard.writeText(path).catch(() => {
+        message = "No se pudo copiar la ruta al portapapeles.";
+      });
+    } catch (error) {
+      const failure = toCommandError(error);
+      message = [failure.message, failure.hint].filter(Boolean).join(" ");
+    }
+    // El consejo ya se anuncia al lector de pantalla.
+    setTip(message);
+  };
+
   // -- Cambios ---------------------------------------------------------------
 
   const measure = useCallback((size: Size) => {
@@ -439,6 +455,7 @@ export function App({ session }: { session: Session }) {
           onRemove={remove}
           onOrderRegions={(regions) => session.edit({ type: "orderRegions", regions })}
           onOrderPanels={(panels) => session.edit({ type: "orderPanels", panels })}
+          onCopyImagePath={() => void copyImagePath(page)}
           onAnnounce={setAnnouncement}
         />
       ) : (

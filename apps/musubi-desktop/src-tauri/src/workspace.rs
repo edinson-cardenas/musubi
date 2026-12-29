@@ -8,8 +8,9 @@ use std::path::Path;
 use musubi_pipeline::{
     EditOutcome, EditorialCommand, EditorialText, ElementRef, FieldEdit, ImportState, Location,
     Locations, OptionalFieldEdit, Orchestrator, PageContent, PageEdit as DomainPageEdit,
-    PageFailure, PageId, PanelId, PipelineConfig, Point as DomainPoint, Polygon, Project, Rect,
-    RegionEdit, RegionGeometry, RegionId, StoreError, open_project, read_page_image,
+    PageFailure, PageId, PanelId, PipelineConfig, PipelineError, Point as DomainPoint, Polygon,
+    Project, Rect, RegionEdit, RegionGeometry, RegionId, StoreError, locate_page_image,
+    open_project, read_page_image,
 };
 
 use crate::dto::{
@@ -182,7 +183,7 @@ impl Workspace {
         if open.session != session {
             return Err(CommandError::no_project());
         }
-        Ok(read_page_image(&open.project, parse_page(page)?)?)
+        read_page_image(&open.project, parse_page(page)?).map_err(page_file_error)
     }
 
     /// Por qué no se puede mostrar la imagen de una página del proyecto
@@ -190,6 +191,14 @@ impl Workspace {
     pub fn explain_image(&self, page: &str) -> Result<()> {
         let open = self.open.as_ref().ok_or_else(CommandError::no_project)?;
         self.image(open.session, page).map(drop)
+    }
+
+    /// Ruta completa en disco de la imagen de trabajo de una página del
+    /// proyecto abierto, para copiarla y pintar una máscara fuera de Musubi.
+    pub fn page_image_path(&self, page: &str) -> Result<String> {
+        let open = self.open.as_ref().ok_or_else(CommandError::no_project)?;
+        let path = locate_page_image(&open.project, parse_page(page)?).map_err(page_file_error)?;
+        Ok(path.display().to_string())
     }
 }
 
@@ -535,6 +544,14 @@ fn parse_page(id: &str) -> Result<PageId> {
 fn page_error(error: StoreError) -> CommandError {
     match error {
         StoreError::NotFound { .. } => CommandError::missing_page(),
+        other => other.into(),
+    }
+}
+
+/// Como [`page_error`], al buscar o leer su imagen.
+fn page_file_error(error: PipelineError) -> CommandError {
+    match error {
+        PipelineError::Store(error) => page_error(error),
         other => other.into(),
     }
 }

@@ -895,3 +895,33 @@ fn one_edit_in_a_long_chapter() {
         page = edit(workspace, &page, change).unwrap().page;
     });
 }
+
+#[test]
+fn page_image_path_returns_the_exact_asset_file() {
+    let folder = Folder::new();
+    let project = folder.project("cap01", &[Some((24, 32)), None]);
+    let (workspace, view) = open(&project);
+    let page_id = &view.pages[0].id;
+    let path = workspace.page_image_path(page_id).unwrap();
+    let file = std::path::Path::new(&path);
+    assert!(
+        file.is_file(),
+        "la ruta debe apuntar a un archivo real: {path}"
+    );
+    // Se pega en otros programas, y muchos no admiten `\\?\`.
+    assert!(!path.starts_with(r"\\?\"), "ruta inesperada: {path}");
+    let normalized = path.replace('\\', "/");
+    assert!(
+        normalized.contains(&format!("/pages/{page_id}/assets/")),
+        "ruta inesperada: {path}"
+    );
+    // Una página sin importar no tiene imagen.
+    let missing = &view.pages[1].id;
+    for error in [
+        workspace.page_image_path(missing).unwrap_err(),
+        workspace.explain_image(missing).unwrap_err(),
+    ] {
+        assert_eq!(error.code, ErrorCode::Missing);
+        assert!(error.message.contains("página"), "{}", error.message);
+    }
+}

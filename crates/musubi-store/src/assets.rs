@@ -175,6 +175,23 @@ impl AssetStore {
         Ok((path, metadata))
     }
 
+    /// Ruta en disco de un recurso ya publicado, comprobando que cada
+    /// componente es un directorio real sin enlaces y que el recurso es un
+    /// archivo regular en su ubicación exacta.
+    pub fn locate(&self, key: AssetKey) -> Result<PathBuf, StoreError> {
+        let (path, _) = self.existing_file(key)?;
+        Ok(path)
+    }
+
+    /// Ruta relativa al proyecto de un recurso (`pages/<PageId>/assets/<sha256>`).
+    pub fn relative_path(key: AssetKey) -> String {
+        format!(
+            "{PAGES_DIRECTORY}/{}/{ASSETS_DIRECTORY}/{}",
+            key.page_id,
+            key.fingerprint.to_hex()
+        )
+    }
+
     /// Publica unos bytes como recurso inmutable de una página.
     pub fn publish(&self, page_id: PageId, bytes: &[u8]) -> Result<PublishedAsset, StoreError> {
         self.publish_reader(page_id, bytes)

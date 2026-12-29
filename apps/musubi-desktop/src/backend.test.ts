@@ -12,11 +12,13 @@ it("cada operación llama a su comando de Rust", async () => {
   const step = { target: "4", seen: "x", label: "" };
   await backend.readPage("p");
   await backend.explainImage("p");
+  await backend.pageImagePath("p");
   await backend.undoEdit(step, "p");
   await backend.redoEdit(step, "p");
   expect(calls).toEqual([
     ["read_page", { page: "p" }],
     ["explain_image", { page: "p" }],
+    ["page_image_path", { page: "p" }],
     ["undo_edit", { step, page: "p" }],
     ["redo_edit", { step, page: "p" }],
   ]);

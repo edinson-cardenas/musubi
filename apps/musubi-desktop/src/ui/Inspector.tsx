@@ -23,6 +23,7 @@ export interface InspectorProps {
   onRemove: (id: string) => void;
   onOrderRegions: (ids: string[]) => void;
   onOrderPanels: (ids: string[]) => void;
+  onCopyImagePath: () => void;
   onAnnounce: (message: string) => void;
 }
 
@@ -85,7 +86,7 @@ export function Inspector(props: InspectorProps) {
           />
         ) : (
           <p className="empty">
-            Elige <b>Región</b> (M) y arrastra sobre un globo, o <b>Contorno</b> (P) para seguir su
+            Elige <b>Región</b> (M) y arrastra sobre un texto, o <b>Contorno</b> (P) para seguir su
             forma.
           </p>
         )}
@@ -117,6 +118,21 @@ export function Inspector(props: InspectorProps) {
           </p>
         )}
       </div>
+      <footer className="page-meta">
+        <div className="page-id">
+          <span className="label">ID de página</span>
+          <code title={page.id}>{page.id}</code>
+        </div>
+        <button
+          type="button"
+          className="button"
+          title="Copia la ruta de la imagen de trabajo para preparar máscaras"
+          onClick={props.onCopyImagePath}
+        >
+          <Icon name="copy" />
+          Copiar ruta de la imagen
+        </button>
+      </footer>
     </aside>
   );
 }
