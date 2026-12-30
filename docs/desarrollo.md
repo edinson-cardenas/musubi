@@ -44,7 +44,7 @@ Si el enlazador MSVC no está disponible, comprobar la instalación de los compo
 
 ## Modelos y bibliotecas locales
 
-Ejecutar desde la raíz de Musubi. Hace falta antes de importar un PDF y antes de `cargo test`, porque las pruebas usan PDFium, ONNX Runtime y los modelos. La primera vez descarga unos 650 MB.
+Ejecutar desde la raíz de Musubi. Hace falta antes de importar un PDF, para detectar textos y antes de `cargo test`, porque las pruebas usan PDFium, ONNX Runtime y los modelos. La primera vez descarga unos 650 MB.
 
 ```powershell
 cargo run --locked -p musubi-cli -- init-models
@@ -103,12 +103,16 @@ cargo run --locked -p musubi-cli -- export-annotations cap01.musubi --out <dir> 
 - `export-annotations` guarda las anotaciones como capítulo de referencia. `--out` no puede estar en un repositorio de Git ni en un proyecto. El formato está en [docs/anotacion.md](anotacion.md).
 - La cantidad de páginas se fija al empezar a importar. Para prescindir de una o importar otra cantidad, crea otro proyecto.
 - `--from` y `--until` limitan las etapas que se pueden ejecutar, incluida `ingest`. No repiten lo que está vigente.
+- `detect` usa ONNX Runtime y el modelo `comic-detector` de `models/downloads`, desde la carpeta de trabajo, y solo los carga si queda alguna página por detectar. Si faltan, `run` importa y exporta igual, explica cómo instalarlos y termina con 0, o con 1 si `--from` o `--until` piden un intervalo que incluye la etapa. Un archivo dañado o que no carga termina con 1.
+- `detect` no admite páginas con un lado de más de 65 536 px: la CLI las indica y la orden termina con 1. Para procesarlas, crea otro proyecto con esas páginas reducidas o divididas. Una caja de más de 16 Mpx, o con un lado de más de 65 536 px, se queda sin máscara y su texto no se limpia.
+- Ctrl+C no interrumpe la carga del modelo ni las páginas que se están detectando: espera a que terminen y descarta su resultado. Suelen ser unos segundos, pero una página preparada a propósito puede tardar más.
+- `RUST_LOG=info` muestra el proveedor con el que se ejecuta cada modelo.
 - `--report <archivo>` guarda un informe JSON con estados y contadores, sin rutas ni contenido del capítulo.
 - `--report` y `--out` sustituyen un archivo existente, salvo que sea una entrada, la serie, un archivo interno del proyecto fuera de `exports`, una base de SQLite, un PDF o una imagen (PNG, JPG o WEBP) que no guardó Musubi, o un archivo que no se pueda leer. Un borrador anterior sí se sustituye.
 - Ctrl+C guarda lo confirmado y termina con el código 130. Un error de uso termina con 2 y un fallo de la ejecución, con 1.
 - El proyecto y la serie deben estar en un disco local. Una ruta de red (`\\servidor\...`) se rechaza sin consultar el servidor y una carpeta de OneDrive produce un aviso. Una unidad de red con letra también se rechaza, pero para reconocerla hay que resolverla y eso puede consultar el servidor. `--input`, `--out` y `--report` sí admiten rutas de red.
 
-El binario aún no incluye ejecutores de detección, OCR ni las demás etapas, que llegan a partir del Sprint 3. Hasta entonces importa las páginas y exporta el arte original. El PDF lleva `BORRADOR` en el nombre, los metadatos y cada página.
+El binario detecta globos y textos y calcula la máscara de cada texto. Las demás etapas llegan durante el Sprint 3 y los siguientes. Mientras tanto, el borrador lleva el arte original. El PDF lleva `BORRADOR` en el nombre, los metadatos y cada página.
 
 Las pruebas de integración usan etapas sintéticas. La primera orden comprueba el borrador y la segunda termina un proceso a mitad del OCR y lo reanuda con la misma orden.
 

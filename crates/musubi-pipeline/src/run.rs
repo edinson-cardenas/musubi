@@ -12,6 +12,15 @@
 //! repeticiones están acotadas: [`MAX_ADMISSIONS`] por unidad y un solo envío
 //! por unidad remota.
 //!
+//! **Páginas.** En las etapas que solo leen su página ([`reads_own_page`]),
+//! confirmar una unidad relee esa página y vuelve a planificar sus unidades en
+//! la misma ronda, por delante de las de otras páginas. Así se terminan las
+//! regiones de una página, también las que acaba de crear `detect`, antes de
+//! soltar su imagen decodificada. Se quedan para la ronda siguiente, que puede
+//! volver a decodificarla, las que antes necesitan guardar un estado, como la
+//! máscara de una caja que mueve una detección repetida, y todo lo pendiente si
+//! hay que volver a leer el capítulo.
+//!
 //! **Entradas vigentes.** Una confirmación comprueba, dentro de la
 //! transacción, la cancelación, las revisiones de los alcances que lee la
 //! unidad y sus dependencias directas. Si algo cambió, se recalcula la huella:
@@ -25,6 +34,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Display;
+use std::mem::{Discriminant, discriminant};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread;
@@ -34,8 +44,8 @@ use musubi_domain::{
     AssetRef, ChapterContent, Fingerprint, PageId, StageKind, UnitResult, UnitScope, UnitStatus,
 };
 use musubi_store::{
-    ChapterWriter, CommandKind, Committed, ErrorOrigin, Precondition, Project, ProjectRevision,
-    RevisionScope, StoreError, StoredUnit,
+    ChapterWriter, CommandKind, Committed, EntityKind, ErrorOrigin, Precondition, Project,
+    ProjectRevision, RevisionScope, StoreError, StoredUnit,
 };
 
 use crate::PipelineError;
@@ -47,6 +57,7 @@ use crate::editorial::review::{
 use crate::editorial::settle::{NetChanges, outdated_marks, settle, settle_marks};
 use crate::error::OptionsError;
 use crate::fingerprint::Planner;
+use crate::images::PageImages;
 use crate::interval::{missing_inputs, unmet_requirements};
 use crate::orchestrator::RunOptions;
 use crate::progress::{Emitter, ProgressSink};
@@ -56,7 +67,7 @@ use crate::stages::{
     StageRegistry,
 };
 use crate::unit::{PlanState, PlannedUnit, UnitKey, UnitPlan, UnitStates};
-use crate::view::{ChapterSnapshot, ChapterView};
+use crate::view::{ChapterSnapshot, ChapterView, Wrote};
 
 /// Veces que se admite una unidad en una ejecución. Una local se repite si sus
 /// entradas cambian mientras se calcula; una remota, solo si cambian antes de
@@ -118,6 +129,16 @@ struct Job {
     authorization: Option<RemoteAuthorization>,
 }
 
+/// Qué hacer con la ronda tras procesar una unidad.
+enum Next {
+    /// Terminar lo que hay en vuelo y volver a planificar: se actualizó la
+    /// lectura del capítulo o falta un modelo.
+    Replan,
+    /// Seguir. Son los alcances que la unidad cambió y que la lectura ya
+    /// incorpora.
+    Continue(BTreeSet<RevisionScope>),
+}
+
 enum Disposition {
     Ready,
     /// Espera a otra unidad.
@@ -136,6 +157,11 @@ pub(crate) struct Run<'a> {
     emitter: Emitter<'a>,
     report: ReportBuilder,
     attempts: BTreeMap<UnitKey, Attempts>,
+    /// Etapa y forma de alcance de las unidades a las que les falta el modelo.
+    /// Las que comparten ambas hacen el mismo trabajo y fallarían igual. Otra
+    /// forma puede no necesitarlo, como la máscara de texto en `detect`.
+    without_model: Vec<(StageKind, Discriminant<UnitScope>)>,
+    images: Arc<PageImages>,
     stop: Option<Stop>,
     unit_command: CommandKind,
     state_command: CommandKind,
@@ -151,6 +177,7 @@ impl<'a> Run<'a> {
         progress: Option<&'a dyn ProgressSink>,
     ) -> Result<Self, PipelineError> {
         let view = ChapterView::load(project)?;
+        let images = PageImages::new(project.asset_reader()?, config.limits().pages_in_flight());
         Ok(Self {
             project,
             config,
@@ -160,6 +187,8 @@ impl<'a> Run<'a> {
             emitter: Emitter::new(progress),
             report: ReportBuilder::default(),
             attempts: BTreeMap::new(),
+            without_model: Vec::new(),
+            images: Arc::new(images),
             stop: None,
             unit_command: CommandKind::new("pipeline.units")?,
             state_command: CommandKind::new("pipeline.invalidate")?,
@@ -219,7 +248,7 @@ impl<'a> Run<'a> {
             if ready.is_empty() {
                 return Ok(());
             }
-            self.execute(driver.as_ref(), ready)?;
+            self.execute(stage, driver.as_ref(), ready)?;
         }
     }
 
@@ -433,14 +462,7 @@ impl<'a> Run<'a> {
         let changes: Vec<(&UnitKey, &StoredUnit, UnitStatus)> = candidates
             .iter()
             .filter_map(|candidate| {
-                let stored = candidate.plan.stored.as_ref()?;
-                let status = match (candidate.plan.state, stored.state.status) {
-                    (PlanState::Stale | PlanState::MissingOutputs, UnitStatus::Current) => {
-                        UnitStatus::Stale
-                    }
-                    (PlanState::Current, UnitStatus::Stale) => UnitStatus::Current,
-                    _ => return None,
-                };
+                let (stored, status) = unsaved_status(&candidate.plan)?;
                 Some((&candidate.plan.unit.key, stored, status))
             })
             .collect();
@@ -478,7 +500,7 @@ impl<'a> Run<'a> {
                 candidate.plan.stored = Some(unit.clone());
             }
         }
-        self.view.confirmed(committed, false);
+        self.view.confirmed(committed, Wrote::States);
         Ok(())
     }
 
@@ -567,6 +589,8 @@ impl<'a> Run<'a> {
         }
         if candidate.blocked {
             Disposition::Blocked
+        } else if self.without_model.contains(&model_user(&unit.key)) {
+            Disposition::Settled(UnitOutcome::ModelUnavailable)
         } else {
             Disposition::Ready
         }
@@ -622,7 +646,7 @@ impl<'a> Run<'a> {
                 Ok(vec![failed])
             },
         )?;
-        self.view.confirmed(committed, false);
+        self.view.confirmed(committed, Wrote::States);
         self.attempts.entry(unit.key.clone()).or_default().failed = Some(unit.input_key);
         self.settle(unit, UnitOutcome::Failed, false);
         Ok(())
@@ -633,6 +657,7 @@ impl<'a> Run<'a> {
     /// Ejecuta una ronda: lo que se puede admitir con la lectura actual.
     fn execute(
         &mut self,
+        stage: StageKind,
         driver: &dyn StageDriver,
         ready: Vec<Candidate>,
     ) -> Result<(), PipelineError> {
@@ -641,6 +666,7 @@ impl<'a> Run<'a> {
         let max_pages = limits.pages_in_flight().get();
         let config = self.config;
         let options = self.options;
+        let images = Arc::clone(&self.images);
         let mut pending = ready
             .into_iter()
             .map(|candidate| self.task(candidate))
@@ -655,6 +681,7 @@ impl<'a> Run<'a> {
             for _ in 0..workers {
                 let jobs = Arc::clone(&job_rx);
                 let results = result_tx.clone();
+                let images = &images;
                 scope.spawn(move || {
                     loop {
                         let job = jobs.lock().unwrap_or_else(PoisonError::into_inner).recv();
@@ -664,7 +691,7 @@ impl<'a> Run<'a> {
                         // Solo se captura un pánico de `execute`: los de
                         // `StageOutcome` son errores internos del ejecutor.
                         let result = catch_unwind(AssertUnwindSafe(|| {
-                            execute_job(driver, &job, config, options)
+                            execute_job(driver, &job, config, options, images)
                         }))
                         .unwrap_or(Err(StageError::Panicked));
                         if results.send((job.unit.key, result)).is_err() {
@@ -704,17 +731,77 @@ impl<'a> Run<'a> {
                 let Some(task) = active.remove(&key) else {
                     continue;
                 };
-                let refreshed = self.complete(task, result)?;
-                if refreshed {
-                    replan = true;
-                } else if !pending.is_empty() {
-                    match self.view.changed_scopes(self.project)? {
-                        Some(scopes) => changed = scopes,
-                        None => replan = true,
+                let pages = task.pages.clone();
+                match self.complete(task, result)? {
+                    Next::Replan => replan = true,
+                    Next::Continue(reread) => {
+                        if !replan && !reread.is_empty() {
+                            self.renew(stage, &reread, &active, &mut pending)?;
+                        }
+                        self.finish_pages(&pages, &active, &pending);
+                        if !pending.is_empty() {
+                            match self.view.changed_scopes(self.project)? {
+                                Some(scopes) => changed = scopes,
+                                None => replan = true,
+                            }
+                        }
                     }
                 }
             }
         })
+    }
+
+    /// Avisa de las páginas de una unidad terminada que ya no usa ninguna otra.
+    fn finish_pages(
+        &self,
+        pages: &[PageId],
+        active: &BTreeMap<UnitKey, Task>,
+        pending: &VecDeque<Task>,
+    ) {
+        for content in &self.view.snapshot.content.pages {
+            let id = content.page.id();
+            if pages.contains(&id)
+                && !active
+                    .values()
+                    .chain(pending)
+                    .any(|task| task.pages.contains(&id))
+            {
+                self.images.finished(&content.page);
+            }
+        }
+    }
+
+    /// Vuelve a planificar las unidades pendientes que leen `reread`, y añade
+    /// las que hayan aparecido, con el contenido que acaba de releerse. Las que
+    /// no están listas, o tienen un estado por guardar, quedan para la ronda
+    /// siguiente.
+    fn renew(
+        &mut self,
+        stage: StageKind,
+        reread: &BTreeSet<RevisionScope>,
+        active: &BTreeMap<UnitKey, Task>,
+        pending: &mut VecDeque<Task>,
+    ) -> Result<(), PipelineError> {
+        let is_reread = |task: &Task| !task.scopes.is_disjoint(reread);
+        let position = pending.iter().position(is_reread).unwrap_or(0);
+        pending.retain(|task| !is_reread(task));
+        let planner = self.view.planner(self.config);
+        let ready: Vec<Candidate> = planner
+            .units_in_pages(stage, |page| reread.contains(&RevisionScope::Page(page)))
+            .iter()
+            .filter(|key| !active.contains_key(key))
+            .filter_map(|key| self.candidate(&planner, key))
+            .filter(|candidate| {
+                unsaved_status(&candidate.plan).is_none()
+                    && matches!(self.disposition(candidate), Disposition::Ready)
+            })
+            .collect();
+        self.emitter
+            .planned(ready.iter().map(|candidate| &candidate.plan.unit.key));
+        for (offset, candidate) in ready.into_iter().enumerate() {
+            pending.insert(position + offset, self.task(candidate)?);
+        }
+        Ok(())
     }
 
     fn task(&self, candidate: Candidate) -> Result<Task, PipelineError> {
@@ -777,7 +864,7 @@ impl<'a> Run<'a> {
                         changed: committed.changed,
                         value: intent,
                     };
-                    self.view.confirmed(committed, false);
+                    self.view.confirmed(committed, Wrote::States);
                     attempts.sent = true;
                     authorization = Some(granted);
                 }
@@ -804,13 +891,13 @@ impl<'a> Run<'a> {
         }))
     }
 
-    /// Procesa el resultado de una unidad. Devuelve `true` si actualizó la
-    /// lectura del capítulo.
+    /// Procesa el resultado de una unidad.
     fn complete(
         &mut self,
         task: Task,
         result: Result<Box<dyn StageOutcome>, StageError>,
-    ) -> Result<bool, PipelineError> {
+    ) -> Result<Next, PipelineError> {
+        let unchanged = Next::Continue(BTreeSet::new());
         let unit = task.plan.unit.clone();
         let remote = unit.key.stage.is_remote();
         let _span = tracing::debug_span!(
@@ -828,7 +915,7 @@ impl<'a> Run<'a> {
                 UnitOutcome::Discarded
             };
             self.settle(&unit, outcome, remote);
-            return Ok(false);
+            return Ok(unchanged);
         }
         match result {
             Err(StageError::Interrupted) => {
@@ -839,23 +926,36 @@ impl<'a> Run<'a> {
                     UnitOutcome::Interrupted
                 };
                 self.settle(&unit, outcome, remote);
-                Ok(false)
+                Ok(unchanged)
+            }
+            // Una remota ya consta como enviada: sigue el camino de los fallos.
+            Err(StageError::ModelUnavailable) if !remote => {
+                let user = model_user(&unit.key);
+                if !self.without_model.contains(&user) {
+                    // Quien ejecuta explica la causa: que falte puede ser normal.
+                    tracing::info!(stage = ?unit.key.stage, "falta el modelo de una etapa");
+                    self.without_model.push(user);
+                }
+                self.settle(&unit, UnitOutcome::ModelUnavailable, false);
+                Ok(Next::Replan)
             }
             Err(error) => {
                 self.fail(&task.plan, &error)?;
-                Ok(false)
+                if error == StageError::ImageTooLarge {
+                    self.report.mark_too_large(&unit.key);
+                }
+                Ok(unchanged)
             }
             Ok(outcome) => self.confirm(task, outcome.as_ref()),
         }
     }
 
-    /// Publica los recursos de una unidad y la confirma. Devuelve `true` si
-    /// actualizó la lectura del capítulo.
+    /// Publica los recursos de una unidad y la confirma.
     fn confirm(
         &mut self,
         mut task: Task,
         outcome: &dyn StageOutcome,
-    ) -> Result<bool, PipelineError> {
+    ) -> Result<Next, PipelineError> {
         let unit = task.plan.unit.clone();
         let remote = unit.key.stage.is_remote();
         let produced = outcome.produced_assets();
@@ -868,7 +968,7 @@ impl<'a> Run<'a> {
                 &task.plan,
                 &"un recurso producido no es de una página del capítulo",
             )?;
-            return Ok(false);
+            return Ok(Next::Continue(BTreeSet::new()));
         }
         let mut published = Vec::with_capacity(produced.len());
         let mut outputs = Vec::with_capacity(produced.len());
@@ -896,7 +996,8 @@ impl<'a> Run<'a> {
             }
         };
 
-        let mut refreshed = false;
+        let rereads = reads_own_page(unit.key.stage);
+        let mut next = Next::Continue(BTreeSet::new());
         for _ in 0..CONFIRM_ATTEMPTS {
             let mut inputs_changed = false;
             let snapshot = &self.view.snapshot;
@@ -949,26 +1050,41 @@ impl<'a> Run<'a> {
                         }
                         // `apply` puede tardar: se comprueba también al final.
                         check_cancelled()?;
-                        Ok(vec![confirmed])
+                        let only_pages = writer.changes()?.iter().all(|change| {
+                            matches!(
+                                change.entity,
+                                EntityKind::Page | EntityKind::Panel | EntityKind::Region
+                            )
+                        });
+                        Ok((vec![confirmed], only_pages))
                     });
             let error = match committed {
                 Ok(committed) => {
-                    self.view.confirmed(committed, true);
+                    let (units, only_pages) = committed.value;
+                    let committed = Committed {
+                        version: committed.version,
+                        changed: committed.changed,
+                        value: units,
+                    };
+                    self.view.confirmed(committed, Wrote::Unit { only_pages });
                     self.settle(&unit, settled, false);
-                    return Ok(refreshed);
+                    if rereads && matches!(next, Next::Continue(_)) {
+                        next = Next::Continue(self.view.reread_pages(self.project)?);
+                    }
+                    return Ok(next);
                 }
                 Err(error) => error,
             };
             match error.origin() {
                 ErrorOrigin::Abandoned if self.is_stopped() => {
                     self.settle(&unit, UnitOutcome::Cancelled, remote);
-                    return Ok(refreshed);
+                    return Ok(next);
                 }
                 // El propio ejecutor renunció a escribir.
                 ErrorOrigin::Abandoned if !inputs_changed => break,
                 ErrorOrigin::Abandoned | ErrorOrigin::Conflict => {
                     self.view.refresh(self.project)?;
-                    refreshed = true;
+                    next = Next::Replan;
                     let current = self.candidate(&self.view.planner(self.config), &unit.key);
                     match current {
                         Some(current) if current.plan.unit == unit => {
@@ -981,13 +1097,13 @@ impl<'a> Run<'a> {
                 }
                 ErrorOrigin::Content => {
                     self.fail(&task.plan, &error)?;
-                    return Ok(refreshed);
+                    return Ok(next);
                 }
                 ErrorOrigin::Store => return Err(error.into()),
             }
         }
         self.settle(&unit, UnitOutcome::Discarded, remote);
-        Ok(refreshed)
+        Ok(next)
     }
 }
 
@@ -1001,6 +1117,10 @@ fn ignore_conflict(result: Result<(), PipelineError>) -> Result<(), PipelineErro
     }
 }
 
+fn model_user(key: &UnitKey) -> (StageKind, Discriminant<UnitScope>) {
+    (key.stage, discriminant(&key.scope))
+}
+
 /// Hilos de una ronda: los que permite la configuración, sin crear más que
 /// unidades hay por ejecutar.
 fn worker_count(limits: ConcurrencyLimits, units: usize) -> usize {
@@ -1012,6 +1132,7 @@ fn execute_job(
     job: &Job,
     config: &PipelineConfig,
     options: &RunOptions,
+    images: &PageImages,
 ) -> Result<Box<dyn StageOutcome>, StageError> {
     if options.cancel.is_cancelled() {
         return Err(StageError::Interrupted);
@@ -1033,6 +1154,7 @@ fn execute_job(
         dependencies: &job.dependencies,
         cancel: &options.cancel,
         authorization: job.authorization.as_ref(),
+        images,
     })
 }
 
@@ -1049,6 +1171,18 @@ fn effective_authorization(
         .authorization
         .as_ref()?
         .effective(config, content.chapter.id)
+}
+
+/// Estado que hay que guardar de una unidad porque el persistido ya no
+/// corresponde a sus entradas o a sus salidas.
+fn unsaved_status(plan: &UnitPlan) -> Option<(&StoredUnit, UnitStatus)> {
+    let stored = plan.stored.as_ref()?;
+    let status = match (plan.state, stored.state.status) {
+        (PlanState::Stale | PlanState::MissingOutputs, UnitStatus::Current) => UnitStatus::Stale,
+        (PlanState::Current, UnitStatus::Stale) => UnitStatus::Current,
+        _ => return None,
+    };
+    Some((stored, status))
 }
 
 /// Mismo estado, salidas y resultado. La revisión no cuenta.
@@ -1123,6 +1257,20 @@ pub(crate) fn unit_pages(key: &UnitKey, content: &ChapterContent) -> Vec<PageId>
     }
 }
 
+/// Las unidades de la etapa solo leen su página y, como mucho, ajustes del
+/// capítulo. Son las que recorren la imagen de trabajo.
+const fn reads_own_page(stage: StageKind) -> bool {
+    matches!(
+        stage,
+        StageKind::Ingest
+            | StageKind::Detect
+            | StageKind::BubbleSeg
+            | StageKind::PanelsOrder
+            | StageKind::Classify
+            | StageKind::Ocr
+    )
+}
+
 /// Alcances de revisión de los que depende la huella de una unidad, también a
 /// través de sus dependencias. Una edición concurrente en cualquiera de ellos
 /// obliga a recalcular la huella antes de confirmar.
@@ -1132,33 +1280,17 @@ pub(crate) fn unit_pages(key: &UnitKey, content: &ChapterContent) -> Vec<PageId>
 /// * El resto lee el guion de todas las páginas, o depende de la biblia, que
 ///   lo lee: todas las páginas y el capítulo.
 fn unit_revision_scopes(key: &UnitKey, content: &ChapterContent) -> BTreeSet<RevisionScope> {
-    let own_pages = || {
+    let pages = if reads_own_page(key.stage) {
         unit_pages(key, content)
-            .into_iter()
-            .map(RevisionScope::Page)
+    } else {
+        content.pages.iter().map(|page| page.page.id()).collect()
     };
-    match key.stage {
-        StageKind::Ingest
-        | StageKind::Detect
-        | StageKind::BubbleSeg
-        | StageKind::PanelsOrder
-        | StageKind::Classify => own_pages().collect(),
-        StageKind::Ocr => own_pages().chain([RevisionScope::Chapter]).collect(),
-        StageKind::Bible
-        | StageKind::EffectiveClassification
-        | StageKind::Clean
-        | StageKind::Budget
-        | StageKind::Translate
-        | StageKind::ResolveNotes
-        | StageKind::SfxAnchor
-        | StageKind::Typeset
-        | StageKind::Export => content
-            .pages
-            .iter()
-            .map(|page| RevisionScope::Page(page.page.id()))
-            .chain([RevisionScope::Chapter])
-            .collect(),
-    }
+    let reads_chapter = key.stage == StageKind::Ocr || !reads_own_page(key.stage);
+    pages
+        .into_iter()
+        .map(RevisionScope::Page)
+        .chain(reads_chapter.then_some(RevisionScope::Chapter))
+        .collect()
 }
 
 #[cfg(test)]

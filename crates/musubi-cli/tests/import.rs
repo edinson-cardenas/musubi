@@ -150,6 +150,8 @@ fn the_binary_imports_every_format_in_natural_order() {
     // Lo que no es una imagen se ignora.
     fs::write(workspace.input().join("notas.txt"), "").unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_musubi"));
+    // En otra podría estar instalado el detector.
+    command.current_dir(workspace.input());
     command.args(with_report(&workspace, workspace.create()));
     // El entorno del equipo no puede añadir avisos ni trazas.
     for name in [

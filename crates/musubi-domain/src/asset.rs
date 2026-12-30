@@ -1,8 +1,9 @@
 //! Referencias a recursos inmutables y máscaras (§4.2, §4.5).
 //!
-//! Las imágenes y máscaras viven en disco bajo `pages/<PageId>/assets/` y se
-//! identifican por su huella. El dominio solo guarda la referencia: página
-//! propietaria, rol y huella. Nunca contiene los bytes del recurso.
+//! Las imágenes, las máscaras y las detecciones viven en disco bajo
+//! `pages/<PageId>/assets/` y se identifican por su huella. El dominio solo
+//! guarda la referencia: página propietaria, rol y huella. Nunca contiene los
+//! bytes del recurso.
 
 use crate::fingerprint::Fingerprint;
 use crate::geometry::{PixelRect, PixelSize};
@@ -24,6 +25,9 @@ pub enum AssetRole {
     PatchMask,
     /// Píxeles pintados por un parche `Paint`.
     PatchPaint,
+    /// Todas las cajas que devolvió el detector en la página, con su clase y su
+    /// confianza. Es un derivado regenerable: ni máscara ni base de arte.
+    Detections,
 }
 
 impl AssetRole {
@@ -133,6 +137,12 @@ mod tests {
             extent: MaskExtent::FullPage,
             quality,
         }
+    }
+
+    #[test]
+    fn detections_are_neither_a_mask_nor_an_art_base() {
+        assert!(!AssetRole::Detections.is_mask());
+        assert!(!AssetRole::Detections.is_art_base());
     }
 
     #[test]

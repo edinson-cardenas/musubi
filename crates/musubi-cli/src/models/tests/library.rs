@@ -437,8 +437,33 @@ fn the_real_manifest_installs_the_pdfium_that_the_program_loads() {
     let installed: Vec<_> = manifest
         .libraries
         .iter()
-        .filter(|library| library.is_for_this_platform() && library.file == crate::pdfium_file())
+        .filter(|library| {
+            library.is_for_this_platform() && library.file == crate::library_file("pdfium")
+        })
         .map(|library| library.entry_sha256.to_lowercase())
         .collect();
     assert_eq!(installed, Vec::from_iter(PDFIUM_SHA256));
+}
+
+/// El detector se busca con los nombres con los que se instala. `musubi-vision`
+/// comprueba las huellas.
+#[test]
+fn the_real_manifest_installs_the_files_that_the_detector_opens() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/manifest.toml");
+    let manifest = manifest::load(&path).unwrap();
+    let files = crate::detector_files().unwrap();
+    assert!(files.library.is_absolute() && files.model.is_absolute());
+    let model = files.model.file_name().unwrap();
+    assert!(
+        manifest
+            .models
+            .iter()
+            .any(|known| model == known.id.as_str())
+    );
+    let library = files.library.file_name().unwrap();
+    let installed = manifest
+        .libraries
+        .iter()
+        .any(|known| known.is_for_this_platform() && library == known.file.as_str());
+    assert_eq!(installed, cfg!(all(windows, target_arch = "x86_64")));
 }

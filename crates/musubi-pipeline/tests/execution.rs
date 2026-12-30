@@ -409,7 +409,7 @@ fn simultaneous_units_are_bounded_by_cpu_tasks_and_by_the_work() {
 }
 
 /// Confirmar unidades que no escriben contenido no vuelve a leer el capítulo:
-/// todas reciben la misma lectura. Una escritura sí obliga a leerlo.
+/// todas reciben la misma lectura. Lo que escribe una sí lo ven las siguientes.
 #[test]
 fn the_chapter_is_read_again_only_when_its_content_changes() {
     let reads = |writes: bool| {
@@ -425,9 +425,14 @@ fn the_chapter_is_read_again_only_when_its_content_changes() {
         .map(|stage| {
             let seen = Arc::clone(&seen);
             TestDriver::new(stage, move |input| {
-                seen.lock()
+                let order = input.chapter.pages[0]
+                    .panels
+                    .iter()
+                    .find(|other| other.id() == panel)
                     .unwrap()
-                    .push(std::ptr::from_ref(input.chapter).addr());
+                    .reading_order();
+                let read = std::ptr::from_ref(input.chapter).addr();
+                seen.lock().unwrap().push((stage, read, order));
                 if !writes || stage != StageKind::PanelsOrder {
                     return noop();
                 }
@@ -447,10 +452,27 @@ fn the_chapter_is_read_again_only_when_its_content_changes() {
         );
         assert_eq!(report.executed, 8);
         let seen = seen.lock().unwrap();
-        seen.iter().collect::<BTreeSet<_>>().len()
+        seen.clone()
     };
-    assert_eq!(reads(false), 1);
-    assert!(reads(true) > 1);
+    let same: BTreeSet<_> = reads(false).into_iter().map(|(_, read, _)| read).collect();
+    assert_eq!(same.len(), 1);
+    // La primera página ve el orden anterior; la segunda, el que acaba de
+    // escribir la primera.
+    let orders: Vec<_> = reads(true)
+        .into_iter()
+        .map(|(stage, _, order)| (stage, order))
+        .collect();
+    let expected = [
+        (StageKind::BubbleSeg, [0, 0]),
+        (StageKind::PanelsOrder, [0, 3]),
+        (StageKind::Classify, [3, 3]),
+        (StageKind::Ocr, [3, 3]),
+    ];
+    let expected: Vec<_> = expected
+        .into_iter()
+        .flat_map(|(stage, orders)| orders.map(|order| (stage, order)))
+        .collect();
+    assert_eq!(orders, expected);
 }
 
 /// Un resultado obsoleto tampoco vale, aunque el valor que dejó en la región
@@ -499,6 +521,9 @@ fn stages_wait_for_the_producers_of_their_fields() {
             chain
                 .config
                 .set_version(StageVersion::new(stage, "2", "", "", ""));
+        }
+        if producer == StageKind::Detect {
+            chain.config.set_text_mask_version(OTHER_TEXT_MASK);
         }
         // De la detección solo falla la máscara de cada región.
         let failing = TestDriver::new(producer, |input| match input.unit.scope {
@@ -759,7 +784,8 @@ fn a_commit_that_touches_another_page_does_not_repeat_its_unit() {
     });
     chain
         .config
-        .set_version(StageVersion::new(StageKind::Detect, "2", "", "", ""));
+        .set_version(StageVersion::new(StageKind::Detect, "2", "", "", ""))
+        .set_text_mask_version(OTHER_TEXT_MASK);
 
     // Las dos páginas se detectan a la vez y p2 termina después de confirmar
     // p1.
@@ -802,6 +828,184 @@ fn a_commit_that_touches_another_page_does_not_repeat_its_unit() {
     );
     // Dos páginas y las dos regiones que quedan en p2.
     assert_eq!(detect.calls(), 4);
+}
+
+/// Capítulo de tres páginas con dos textos cada una y notas que nacen en el
+/// primero.
+struct Notes {
+    chain: ChainProject,
+    pages: [PageId; 3],
+    /// Dos regiones por página: `reconcile_regions` archiva las dos.
+    regions: Vec<[RegionId; 2]>,
+}
+
+/// Lo que hace `detect` en una página: esperar, editar y si archiva o no.
+type OnPage = Box<dyn Fn(usize) -> bool + Send + Sync>;
+
+impl Notes {
+    /// Una nota por cada par de páginas: la del origen y la del anclaje.
+    fn new(limits: [usize; 2], notes: &[[usize; 2]]) -> Self {
+        let config = PipelineConfig::new(ConcurrencyLimits::new(limits[0], limits[1]).unwrap());
+        let mut chain = ChainProject::with_pages(3, config);
+        let content = chain.project.load().unwrap().0;
+        let pages = [0, 1, 2].map(|page| content.pages[page].page.id());
+        let mut ids = SequentialIdGenerator::new(1_799_000_000_000);
+        let mut regions = Vec::new();
+        let chapter = chain.chapter;
+        chain.edit(|writer| {
+            for page in pages {
+                let pair = [100.0, 300.0].map(|y| (RegionId::generate(&mut ids), y));
+                for (id, y) in pair {
+                    let geometry = RegionGeometry::from_bbox(rect(100.0, y, 120.0, 90.0));
+                    let source = AutomaticProvenance::Model;
+                    writer.put_region(
+                        &TextRegion::new(
+                            id,
+                            page,
+                            Tracked::from_proposal(Proposal::new(geometry, source)),
+                            Tracked::from_proposal(Proposal::new(
+                                RegionKind::DialogueBubble,
+                                source,
+                            )),
+                            1,
+                        )
+                        .unwrap(),
+                    )?;
+                }
+                regions.push(pair.map(|(id, _)| id));
+            }
+            for [origin, anchor] in notes {
+                let source = AutomaticProvenance::Model;
+                let text = |value| {
+                    Tracked::from_proposal(Proposal::new(EditorialText::new(value), source))
+                };
+                let anchor = NoteAnchor::Text {
+                    region_id: regions[*anchor][0],
+                    text_hash: hash(1),
+                    byte_range: 0..4,
+                };
+                writer.put_note(&CulturalNote::new(
+                    NoteId::generate(&mut ids),
+                    chapter,
+                    regions[*origin][0],
+                    text("término"),
+                    text("N. del T.: nota"),
+                    Tracked::from_proposal(Proposal::new(anchor, source)),
+                    Tracked::from_proposal(Proposal::new(NoteDisposition::Included, source)),
+                )?)?;
+            }
+            Ok(())
+        });
+        Self {
+            chain,
+            pages,
+            regions,
+        }
+    }
+
+    /// Detecta el capítulo y comprueba que la etapa siguiente no ve ninguna
+    /// nota en ninguna página.
+    fn detect(mut self, on_page: OnPage, sink: impl Fn(usize, UnitProgress) + Send + Sync) {
+        let pages = self.pages;
+        let detect = TestDriver::new(StageKind::Detect, move |input| {
+            let UnitScope::Page(page) = input.unit.scope else {
+                return noop();
+            };
+            if !on_page(pages.iter().position(|id| *id == page).unwrap()) {
+                return noop();
+            }
+            applied(move |writer| {
+                writer.reconcile_regions(
+                    page,
+                    Vec::new(),
+                    &mut SequentialIdGenerator::new(1_799_100_000_000),
+                )?;
+                Ok(())
+            })
+        });
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let handler_seen = Arc::clone(&seen);
+        let next = TestDriver::new(StageKind::PanelsOrder, move |input| {
+            handler_seen.lock().unwrap().push(input.chapter.notes.len());
+            noop()
+        });
+        let sink = CallbackProgress(move |event: ProgressEvent| {
+            if event.unit.stage == StageKind::Detect
+                && let UnitScope::Page(page) = event.unit.scope
+            {
+                sink(
+                    pages.iter().position(|id| *id == page).unwrap(),
+                    event.state,
+                );
+            }
+        });
+        let report = orchestrator(&self.chain.config, &[&detect, &next])
+            .run_blocking(&mut self.chain.project, &RunOptions::default(), Some(&sink))
+            .unwrap();
+        assert_eq!((report.failed, report.discarded), (0, 0));
+        assert_eq!(self.chain.project.load().unwrap().0.notes, []);
+        assert_eq!(*seen.lock().unwrap(), [0; 3]);
+    }
+}
+
+/// La página 1 archiva una nota anclada en la 2 y la 3 se confirma en la misma
+/// ronda: releer solo sus páginas dejaría la nota en la lectura.
+#[test]
+fn a_note_archived_on_another_page_does_not_reach_the_next_stage() {
+    Notes::new([1, 1], &[[0, 1]]).detect(Box::new(|page| page == 0), |_, _| {});
+}
+
+/// La página 1 repite su confirmación, porque otra conexión la editó, y archiva
+/// una nota. La 2 sigue en vuelo y termina después.
+#[test]
+fn a_note_archived_after_a_concurrent_edit_does_not_reach_the_next_stage() {
+    let notes = Notes::new([2, 2], &[[0, 0]]);
+    let (root, edited) = (notes.chain.root.clone(), notes.regions[0][1]);
+    let both = Rendezvous::new(2);
+    let confirmed = Gate::new();
+    let release = Arc::clone(&confirmed);
+    notes.detect(
+        Box::new(move |page| {
+            if page < 2 {
+                assert!(both.arrive(WAIT));
+            }
+            match page {
+                0 => edit_from_another_opening(&root, set_source_text(edited, "editado")),
+                1 => assert!(confirmed.wait(WAIT)),
+                _ => {}
+            }
+            page == 0
+        }),
+        move |page, state| {
+            if (page, state) == (0, UnitProgress::Confirmed) {
+                release.release();
+            }
+        },
+    );
+}
+
+/// Como la anterior, sin otra conexión: la página 1 repite su confirmación
+/// porque la 2 archivó una nota anclada en ella. La que sigue en vuelo es la 3.
+#[test]
+fn a_note_archived_after_a_conflict_between_pages_does_not_reach_the_next_stage() {
+    let notes = Notes::new([2, 2], &[[0, 0], [1, 0]]);
+    let gates = [Gate::new(), Gate::new()];
+    let [confirmed, started] = gates.clone();
+    notes.detect(
+        Box::new(move |page| {
+            match page {
+                0 => assert!(started.wait(WAIT)),
+                2 => assert!(confirmed.wait(WAIT)),
+                _ => {}
+            }
+            page < 2
+        }),
+        move |page, state| match (page, state) {
+            (0, UnitProgress::Confirmed) => gates[0].release(),
+            (2, UnitProgress::Started) => gates[1].release(),
+            _ => {}
+        },
+    );
 }
 
 /// Una edición del guion en la página 2 cambia lo que leen las unidades de la

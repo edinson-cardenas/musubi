@@ -338,7 +338,7 @@ Precisiones de implementación de S1.3: como `Panel` no tiene `Review` ni `Issue
 ```text
 MiSerie_cap01.musubi/
 ├── project.sqlite        # rusqlite (feature "bundled"), modo WAL, migraciones con rusqlite_migration
-├── pages/<PageId>/assets/ # imagen de origen, arte limpio, máscaras y parches, por huella
+├── pages/<PageId>/assets/ # imagen de origen, arte limpio, máscaras, parches y cajas detectadas, por huella
 ├── cache/<etapa>/<hash>  # resultados intermedios reutilizables
 └── exports/
 ```
@@ -461,7 +461,7 @@ Sin dependencias de E/S. El dominio contiene las reglas puras de edición, recon
 | Rol | Modelo | Notas |
 |-----|--------|-------|
 | Globos + texto | `ogkalu/comic-text-and-bubble-detector` (RT-DETR-v2) | Devuelve cajas de `bubble`, `text_bubble` y `text_free`. Fijar el ONNX exacto y verificar su licenciamiento antes de incorporarlo al manifiesto. [Ficha del modelo](https://huggingface.co/ogkalu/comic-text-and-bubble-detector). |
-| Máscara de texto por píxel | Umbral adaptativo dentro de la caja efectiva | El uso de `comic-text-detector` queda descartado para la implementación inicial. D7 exige medir el umbral adaptativo según §9. Si no alcanza el objetivo, se documentan los fallos y cualquier alternativa requiere verificar su licencia. |
+| Máscara de texto por píxel | Umbral adaptativo dentro de la caja efectiva | Incluye el contorno de las letras, que se limpia con ellas (decisión del usuario del 2026-12-29). El uso de `comic-text-detector` queda descartado para la implementación inicial. D7 exige medir el umbral adaptativo según §9. Si no alcanza el objetivo, se documentan los fallos y cualquier alternativa requiere verificar su licencia. |
 | Máscara de globo | CV clásico en el MVP (ver más abajo) | Un modelo de segmentación dedicado queda como mejora. |
 | OCR japonés | `manga-ocr` (kha-white) exportado a ONNX | Requiere validar encoder, decoder, procesador y tokenizador contra una referencia y reproducir la decodificación autorregresiva. [Proyecto manga-ocr](https://github.com/kha-white/manga-ocr). |
 | OCR inglés (Fase 1) y coreano (Fase 2) | PaddleOCR | Evaluar primero el reconocedor por idioma para los recortes ya detectados. Comparar un detector auxiliar solo si mejora los casos que fallan. Evaluar `oar-ocr` como integración. |

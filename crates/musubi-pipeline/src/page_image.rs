@@ -13,7 +13,7 @@ use crate::error::{PageImageFailure, PipelineError};
 const MAX_IMAGE_BYTES: u64 = 128 * 1024 * 1024;
 /// Lo que puede ocupar su PNG. Si no comprime, ocupa más que la imagen: en el
 /// peor caso, una columna en gris, un byte de filtro por cada píxel.
-const MAX_PNG_BYTES: u64 = 2 * MAX_IMAGE_BYTES + 1024 * 1024;
+pub(crate) const MAX_PNG_BYTES: u64 = 2 * MAX_IMAGE_BYTES + 1024 * 1024;
 
 /// Ruta relativa dentro del proyecto de la imagen original de una página
 /// (`pages/<PageId>/assets/<sha256>`).
@@ -77,7 +77,7 @@ pub fn read_page_image(project: &Project, page: PageId) -> Result<Vec<u8>, Pipel
     Ok(png)
 }
 
-fn check_header(png: &[u8], expected: PixelSize) -> Result<(), PageImageFailure> {
+pub(crate) fn check_header(png: &[u8], expected: PixelSize) -> Result<(), PageImageFailure> {
     let mut decoder = Decoder::new(Cursor::new(png));
     // Solo lee el primer bloque: los demás pueden venir comprimidos.
     let header = decoder

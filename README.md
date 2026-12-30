@@ -10,16 +10,16 @@
 **Traduce y rotula manga al español sin perder el arte original**
 
 <img alt="Estado de la CI" src="https://img.shields.io/github/actions/workflow/status/edinson-cardenas/musubi/ci.yml?branch=main&label=CI&style=for-the-badge">
-<img alt="Avance: 15 de 47 tareas" src="https://img.shields.io/badge/avance-15%20de%2047-d9383a?style=for-the-badge">
-<img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-4a5568?style=for-the-badge">
-<img alt="Licencia MIT o Apache 2.0" src="https://img.shields.io/badge/licencia-MIT%20%7C%20Apache--2.0-d4ac4e?style=for-the-badge">
+<img alt="Avance: 17 de 47 tareas" src="https://img.shields.io/badge/avance-17%20de%2047-ff8a3c?style=for-the-badge">
+<img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-10668c?style=for-the-badge">
+<img alt="Licencia MIT o Apache 2.0" src="https://img.shields.io/badge/licencia-MIT%20%7C%20Apache--2.0-5a1a5c?style=for-the-badge">
 
 [Funciones](#funciones) · [Editor](#editor) · [Anotador](#anotador) · [Primeros pasos](#primeros-pasos) · [Estado](#estado) · [Documentación](#documentación)
 
 </div>
 
 > [!IMPORTANT]
-> Musubi está en desarrollo. Hoy importa capítulos y permite anotarlos a mano. La detección, el OCR, la limpieza y la traducción todavía no están implementados, y el editor completo es un diseño.
+> Musubi está en desarrollo. Hoy importa capítulos, detecta sus textos y permite anotarlos a mano. El OCR todavía no forma parte del proceso, la limpieza y la traducción no están implementadas, y el editor completo es un diseño.
 
 <div align="center">
 <img src="docs/imagenes/portada.webp" alt="Bocetos del editor completo de Musubi: la revisión de una página en el centro, la ventana de proyectos a la izquierda y la traducción junto a su página a la derecha">
@@ -43,6 +43,7 @@ Bocetos del editor completo. La aplicación actual es el [anotador](#anotador).
 
 **Anotar**
 
+- **Primeras cajas automáticas:** `musubi run` detecta los textos y en el anotador se corrigen.
 - **Viñetas, globos y onomatopeyas**, con su orden de lectura.
 - **Contornos punto a punto** para lo que no cabe bien en una caja.
 - **Texto original** y tipo de cada región.
@@ -162,7 +163,7 @@ En Windows x64, con el toolchain fijado en `rust-toolchain.toml`:
 cargo run --locked -p musubi-cli -- --help
 ```
 
-Instala los modelos y bibliotecas del manifiesto. Hacen falta para importar PDF y para las pruebas:
+Instala los modelos y bibliotecas del manifiesto. Hacen falta para importar PDF, para detectar textos y para las pruebas:
 
 ```powershell
 cargo run --locked -p musubi-cli -- init-models
@@ -189,9 +190,9 @@ Las comprobaciones completas y la preparación del entorno se describen en [docs
 | 0 | Base técnica y pruebas de riesgo | 6 de 6 |
 | 1 | Proyectos, historial, reanudación y CLI | 6 de 6 |
 | 2 | Importación, anotador y corpus de prueba | 3 de 4 |
-| 3 | Detección, OCR japonés y medición | 1 de 6 |
+| 3 | Detección, OCR japonés y medición | 2 de 6 |
 
-De S2.4 están listos el formato del corpus y su exportación, y falta probarlos con un capítulo real. El detector y el OCR japonés ya se ejecutan en CPU, pero todavía no forman parte del procesamiento. El recorrido completo se prueba con etapas sintéticas hasta que lleguen la detección, el OCR, la limpieza y la traducción.
+De S2.4 están listos el formato del corpus y su exportación, y falta probarlos con un capítulo real. `run` ya detecta globos y textos en CPU. El OCR japonés también se ejecuta en CPU, pero todavía no forma parte del procesamiento. El recorrido completo se prueba con etapas sintéticas hasta que lleguen el OCR, la limpieza y la traducción.
 
 <details>
 <summary>Detalle por tarea</summary>
@@ -215,6 +216,7 @@ De S2.4 están listos el formato del corpus y su exportación, y falta probarlos
 | S2.3 Anotador Desktop mínimo | Verificada |
 | S2.4 Corpus y prueba de capítulo completo | Bloqueada: falta el capítulo real |
 | S3.1 Adaptador de inferencia y modelos de visión | Verificada |
+| S3.2 Detección y máscaras de texto | Verificada |
 
 </details>
 

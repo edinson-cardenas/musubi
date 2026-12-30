@@ -30,6 +30,8 @@ pub enum UnitProgress {
     Skipped,
     /// No se despachó ([`crate::UnitOutcome::Blocked`]).
     Blocked,
+    /// No se pudo ejecutar porque falta su modelo.
+    ModelUnavailable,
     /// Pendiente: una remota sin consentimiento o sin relanzar.
     Pending,
     /// Etapa remota diferida por `--local-only`.

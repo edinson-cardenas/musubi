@@ -96,9 +96,9 @@ pub(crate) struct DiskScan {
 }
 
 /// Directorios de recursos de un proyecto. Solo se obtiene prestado de un
-/// [`crate::Project`] abierto o de un [`crate::AssetPublisher`], y no se puede
-/// clonar: toda publicación ocurre mientras uno de los dos mantiene su bloqueo
-/// compartido.
+/// [`crate::Project`] abierto, y no se puede clonar: toda publicación ocurre
+/// mientras el proyecto o un [`crate::AssetPublisher`] mantiene su bloqueo
+/// compartido. Un [`crate::AssetReader`] usa uno propio, solo para leer.
 pub struct AssetStore {
     /// Ruta canónica del proyecto.
     root: PathBuf,
@@ -319,23 +319,32 @@ impl AssetStore {
     }
 
     /// Lee un recurso de `byte_len` bytes y comprueba su huella antes de
-    /// devolverlo. Nunca lee más de `byte_len + 1` bytes.
+    /// devolverlo. Nunca lee más de `byte_len` bytes.
     pub fn read(&self, asset: &AssetRef, byte_len: u64) -> Result<Vec<u8>, StoreError> {
-        let key = AssetKey::from(*asset);
-        let (path, metadata) = self.existing_file(key)?;
+        let (path, metadata) = self.existing_file(AssetKey::from(*asset))?;
         if metadata.len() != byte_len {
             return Err(StoreError::CorruptAsset);
         }
-        let capacity = usize::try_from(byte_len).map_err(|_| StoreError::CorruptAsset)?;
-        let mut bytes = Vec::with_capacity(capacity);
-        open_regular(&path)?
-            .take(byte_len.saturating_add(1))
-            .read_to_end(&mut bytes)?;
-        if bytes.len() == capacity && crate::fingerprint::sha256(&bytes) == asset.fingerprint {
-            Ok(bytes)
-        } else {
-            Err(StoreError::CorruptAsset)
+        read_verified(&path, byte_len, asset.fingerprint)
+    }
+
+    /// Como [`Self::read`], para quien no conoce el tamaño registrado: usa el
+    /// del archivo. Si supera `max_bytes`, devuelve
+    /// [`StoreError::AssetTooLarge`] sin abrirlo ni reservar memoria.
+    pub(crate) fn read_within(
+        &self,
+        asset: &AssetRef,
+        max_bytes: u64,
+    ) -> Result<Vec<u8>, StoreError> {
+        let (path, metadata) = self.existing_file(AssetKey::from(*asset))?;
+        let byte_len = metadata.len();
+        if byte_len > max_bytes {
+            return Err(StoreError::AssetTooLarge {
+                byte_len,
+                max_bytes,
+            });
         }
+        read_verified(&path, byte_len, asset.fingerprint)
     }
 
     /// Recorre `pages/<PageId>/assets/` sin seguir enlaces.
@@ -428,9 +437,46 @@ fn open_regular(path: &Path) -> Result<File, StoreError> {
     }
 }
 
+/// Lee como mucho `byte_len` bytes, aunque el archivo haya crecido desde que se
+/// midió, y los devuelve solo si son todos y coinciden con la huella.
+fn read_verified(
+    path: &Path,
+    byte_len: u64,
+    fingerprint: Fingerprint,
+) -> Result<Vec<u8>, StoreError> {
+    let capacity = usize::try_from(byte_len).map_err(|_| StoreError::CorruptAsset)?;
+    let mut bytes = Vec::with_capacity(capacity);
+    open_regular(path)?.take(byte_len).read_to_end(&mut bytes)?;
+    if bytes.len() == capacity && crate::fingerprint::sha256(&bytes) == fingerprint {
+        Ok(bytes)
+    } else {
+        Err(StoreError::CorruptAsset)
+    }
+}
+
 /// Interpreta un nombre de archivo solo si está en su forma canónica.
 fn canonical_name<T: std::str::FromStr + ToString>(name: &std::ffi::OsStr) -> Option<T> {
     let name = name.to_str()?;
     let value: T = name.parse().ok()?;
     (value.to_string() == name).then_some(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fingerprint::sha256;
+
+    /// Un archivo que crece después de medirlo no amplía la lectura.
+    #[test]
+    fn a_read_never_goes_past_the_measured_length() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("recurso");
+        fs::write(&path, b"abcdef").unwrap();
+        let read = |byte_len, content| read_verified(&path, byte_len, sha256(content));
+        let bytes = read(3, b"abc").unwrap();
+        assert_eq!((bytes.as_slice(), bytes.capacity()), (&b"abc"[..], 3));
+        assert_eq!(read(3, b"abcdef"), Err(StoreError::CorruptAsset));
+        // Tampoco vale uno que se acortó.
+        assert_eq!(read(7, b"abcdef"), Err(StoreError::CorruptAsset));
+    }
 }

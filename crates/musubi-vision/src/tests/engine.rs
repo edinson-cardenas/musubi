@@ -2,6 +2,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use super::lazy::captured;
 use crate::identity::{IDENTITY, IdentityCase, KNOWN_VALUES};
 use crate::model::{Engine, InferenceBackend};
 use crate::provider::{AssignedNodes, AttemptError, Provider};
@@ -241,7 +242,15 @@ fn falls_back_when_the_accelerator_cannot_be_used() {
         ),
     ];
     for (backend, cause) in cases {
-        let engine = open(&backend, DirectMl).unwrap();
+        let mut opened = None;
+        let records = captured(|| opened = Some(open(&backend, DirectMl).unwrap()));
+        let expected = format!("{cause}");
+        assert!(
+            records.contains("requested=directml active=cpu"),
+            "{records}"
+        );
+        assert!(records.contains(&expected), "{records}");
+        let engine = opened.unwrap();
         let providers = engine.providers();
         assert_eq!((providers.requested, providers.active), (DirectMl, Cpu));
         assert_eq!(providers.fallback, Some(cause));
@@ -268,7 +277,10 @@ fn repeats_a_failed_run_in_cpu_and_stays_there() {
     assert_eq!(engine.providers().active, DirectMl);
     backend.log.lock().unwrap().clear();
 
-    assert_runs(&engine);
+    let records = captured(|| assert_runs(&engine));
+    assert_eq!(records.matches("WARN").count(), 1, "{records}");
+    let change = "requested=directml active=cpu cause=No se pudo ejecutar: simulado";
+    assert!(records.contains(change), "{records}");
     assert_eq!(engine.providers().active, Cpu);
     assert_eq!(engine.providers().fallback, Some(broken("ejecutar")));
     assert_runs(&engine);

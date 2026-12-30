@@ -1190,7 +1190,35 @@ fn downgrade(root: &Path) {
              DELETE FROM work_units WHERE stage = 'ingest';",
         )
         .unwrap();
+    remove_detections_role(&connection);
     connection.pragma_update(None, "user_version", 3).unwrap();
+}
+
+/// Quita de `work_unit_outputs` el rol que añadió la versión 6. SQLite no deja
+/// cambiar un `CHECK`: hay que crear la tabla de nuevo.
+fn remove_detections_role(connection: &rusqlite::Connection) {
+    let table: String = connection
+        .query_row(
+            "SELECT sql FROM sqlite_schema WHERE name = 'work_unit_outputs'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let old = table
+        .replace("\"work_unit_outputs\"", "work_unit_outputs")
+        .replace(",\n        'detections'", "");
+    assert!(!old.contains("detections"), "{old}");
+    connection
+        .execute_batch(&format!(
+            "PRAGMA foreign_keys = OFF;
+             CREATE TEMP TABLE saved AS SELECT * FROM work_unit_outputs;
+             DROP TABLE work_unit_outputs;
+             {old};
+             INSERT INTO work_unit_outputs SELECT * FROM saved;
+             DROP TABLE saved;
+             PRAGMA foreign_keys = ON;"
+        ))
+        .unwrap();
 }
 
 /// Proyecto como los de S1.6: cada recurso de origen es el propio archivo PNG.

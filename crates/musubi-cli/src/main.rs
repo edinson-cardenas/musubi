@@ -3,10 +3,12 @@ mod models;
 use anyhow::{Context, Result};
 use clap::{ArgMatches, Command};
 use musubi_cli::{Exit, Locations, Session, command, execute, hide_panic_messages};
-use musubi_pipeline::{CancellationToken, LocalIngestor, Orchestrator, PipelineConfig};
+use musubi_pipeline::{
+    CancellationToken, DetectorFiles, LocalIngestor, Orchestrator, PipelineConfig,
+};
 use std::env::consts::{DLL_PREFIX, DLL_SUFFIX};
 use std::io::{self, Read, Write};
-use std::path::{self, Path};
+use std::path::{self, Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use tracing_subscriber::EnvFilter;
@@ -42,10 +44,12 @@ fn run_project_command(matches: &ArgMatches) -> Option<Exit> {
         // Ctrl+C terminará el proceso, y eso tampoco pierde lo confirmado.
         tracing::warn!(kind = ?error.kind(), "no se pudo preparar la cancelación con Ctrl+C");
     }
-    // Las etapas de visión se registran a partir de S3.
     let mut orchestrator = Orchestrator::new(PipelineConfig::default());
     if let Some(ingestor) = pdf_ingestor() {
         orchestrator.register_ingestor(Arc::new(ingestor));
+    }
+    if let Some(files) = detector_files() {
+        orchestrator.register_detector(files);
     }
     execute(
         matches,
@@ -63,14 +67,26 @@ fn run_project_command(matches: &ArgMatches) -> Option<Exit> {
 /// Adaptador que lee también los PDF, con la biblioteca que instala
 /// `init-models`. No comprueba si está: solo hace falta al abrir uno.
 fn pdf_ingestor() -> Option<LocalIngestor> {
-    let library = Path::new(MODELS).join("downloads").join(pdfium_file());
-    // Una ruta relativa dependería de la carpeta actual al cargarla.
-    path::absolute(library).ok().map(LocalIngestor::with_pdfium)
+    installed(&library_file("pdfium")).map(LocalIngestor::with_pdfium)
 }
 
-/// Nombre con el que el manifiesto instala PDFium en esta plataforma.
-fn pdfium_file() -> String {
-    format!("{DLL_PREFIX}pdfium{DLL_SUFFIX}")
+/// Archivos del detector que instala `init-models`. Tampoco comprueba si están.
+fn detector_files() -> Option<DetectorFiles> {
+    Some(DetectorFiles {
+        library: installed(&library_file("onnxruntime"))?,
+        model: installed("comic-detector")?,
+    })
+}
+
+/// Ruta de un recurso instalado. Es absoluta: una relativa dependería de la
+/// carpeta actual al cargarlo.
+fn installed(name: &str) -> Option<PathBuf> {
+    path::absolute(Path::new(MODELS).join("downloads").join(name)).ok()
+}
+
+/// Nombre con el que el manifiesto instala una biblioteca en esta plataforma.
+fn library_file(name: &str) -> String {
+    format!("{DLL_PREFIX}{name}{DLL_SUFFIX}")
 }
 
 fn dispatch<R: Read, S: FnMut(&str) -> Result<R>>(

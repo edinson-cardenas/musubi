@@ -16,8 +16,10 @@
 mod support;
 
 use StageKind::*;
+use musubi_domain::Polygon;
 use musubi_domain::stages::translation::GlossaryEntry;
 use musubi_domain::style::FontSizeRange;
+use musubi_pipeline::DetectionSettings;
 use support::chain::*;
 use support::*;
 
@@ -303,6 +305,33 @@ fn row_region_geometry() {
         |chain| resize_bubble_1(chain, 100.0, 400.0),
         |set| geometry_of_bubble_1(set).batch(P1),
     );
+    // La máscara de texto y los globos de las otras regiones solo leen la caja.
+    check(
+        "contorno dibujado en la misma caja",
+        |chain| {
+            let bubble = chain.bubble(P1);
+            chain.edit_region(bubble, |region| {
+                let bbox = region.geometry().value().bbox();
+                let corners = [
+                    (bbox.x(), bbox.y()),
+                    (bbox.right(), bbox.y()),
+                    (bbox.x(), bbox.bottom()),
+                ];
+                let points = corners.map(|(x, y)| Point::new(x, y).unwrap());
+                let polygon = Polygon::new(points.to_vec()).unwrap();
+                let geometry = RegionGeometry::new(bbox, Some(polygon)).unwrap();
+                region.geometry_mut().set_by_human(geometry, None);
+            });
+        },
+        |set| {
+            let [bubble, label] = [set.chain.bubble(P1), set.chain.label(P1)];
+            let mut set = geometry_of_bubble_1(set);
+            for (stage, region) in [(Detect, bubble), (BubbleSeg, label)] {
+                assert!(set.keys.remove(&unit_key(stage, UnitScope::Region(region))));
+            }
+            set
+        },
+    );
 }
 
 // -- Máscara de texto o de globo -------------------------------------------
@@ -347,7 +376,28 @@ fn row_masks() {
         |chain| set_mask(chain, AssetRole::TextMask),
         |set| {
             let bubble = set.chain.bubble(P1);
-            bubble_mask_of_bubble_1(set).regions(BubbleSeg, &[bubble])
+            // Su cálculo pasa a omitirse.
+            bubble_mask_of_bubble_1(set)
+                .regions(Detect, &[bubble])
+                .regions(BubbleSeg, &[bubble])
+        },
+    );
+    // Mientras se omite, mover la caja no la vuelve a calcular.
+    let mut chain = ChainProject::completed();
+    set_mask(&mut chain, AssetRole::TextMask);
+    chain.run(&RunOptions::default());
+    check_from(
+        chain,
+        "caja movida con la máscara de texto del editor",
+        |chain| resize_bubble_1(chain, 120.0, 200.0),
+        |set| {
+            let bubble = set.chain.bubble(P1);
+            let mut set = geometry_of_bubble_1(set);
+            assert!(
+                set.keys
+                    .remove(&unit_key(Detect, UnitScope::Region(bubble)))
+            );
+            set
         },
     );
     // Una máscara provisional no permite limpiar por sí sola, y eso puede
@@ -411,7 +461,8 @@ fn row_masks() {
             });
         },
         |set| {
-            set.regions(EffectiveClassification, &[bubble])
+            set.regions(Detect, &[bubble])
+                .regions(EffectiveClassification, &[bubble])
                 .page(Clean, P1)
                 .page(Typeset, P1)
                 .export()
@@ -647,6 +698,77 @@ fn row_region_kind() {
                 .page(SfxAnchor, P1)
                 .page(Typeset, P1)
                 .export()
+        },
+    );
+}
+
+/// Descartar una región omite además su máscara de texto, y recuperarla la
+/// calcula. Cambiar entre otros dos tipos no la toca.
+#[test]
+fn row_ignored_region() {
+    fn kind(set: Expected<'_>) -> Expected<'_> {
+        let label = set.chain.label(P1);
+        set.regions(Detect, &[label])
+            .prefix()
+            .page(Clean, P1)
+            .regions(Budget, &[label])
+            .page(SfxAnchor, P1)
+            .page(Typeset, P1)
+            .export()
+    }
+    let set_kind = |chain: &mut ChainProject, kind| {
+        let label = chain.label(P1);
+        chain.edit_region(label, |region| region.kind_mut().set_by_human(kind, None));
+    };
+    check(
+        "región descartada",
+        |chain| set_kind(chain, RegionKind::Ignore),
+        kind,
+    );
+    let mut chain = ChainProject::completed();
+    set_kind(&mut chain, RegionKind::Ignore);
+    chain.run(&chain.authorized().relaunch_stale());
+    check_from(
+        chain,
+        "región recuperada",
+        |chain| set_kind(chain, RegionKind::SfxFloating),
+        kind,
+    );
+}
+
+/// La versión de las cajas y la de la máscara son independientes. Con las mismas
+/// máscaras, la segunda no llega a las etapas siguientes.
+#[test]
+fn row_detection_versions() {
+    let chain = ChainProject::completed();
+    let before = key_map(&chain.plan());
+    // Solo se compara el plan: al repetir la detección, el tipo que propone
+    // sustituye hoy al de `classify` (pendiente en S3.4).
+    let changed = |change: fn(&mut PipelineConfig)| {
+        let mut config = chain.config.clone();
+        change(&mut config);
+        let plan = plan_project(&chain.project, &config).unwrap();
+        changed_keys(&before, &key_map(&plan))
+    };
+    let pages = Expected::new(&chain).pages(Detect).keys;
+    let version = changed(|config| {
+        config.set_version(StageVersion::new(Detect, "2", "", "", ""));
+    });
+    assert_eq!(version, pages);
+    let setting = changed(|config| {
+        config.set_detection(DetectionSettings {
+            min_confidence: Confidence::new(0.5).unwrap(),
+        });
+    });
+    assert_eq!(setting, pages);
+    check(
+        "versión de la máscara de texto",
+        |chain| {
+            chain.config.set_text_mask_version(OTHER_TEXT_MASK);
+        },
+        |set| {
+            let all = all_regions(set.chain);
+            set.regions(Detect, &all)
         },
     );
 }

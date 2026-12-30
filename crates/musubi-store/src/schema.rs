@@ -504,6 +504,52 @@ ALTER TABLE import_slots ADD COLUMN annotations INTEGER NOT NULL DEFAULT 0
     CHECK (annotations = 0 OR confirmed_page IS NOT NULL);
 "#;
 
+/// Rol `detections` de los recursos de una unidad (S3.2).
+///
+/// SQLite no puede cambiar un `CHECK`, así que `work_unit_outputs` se crea de
+/// nuevo con sus filas, sus claves foráneas y sus disparadores. Ninguna otra
+/// tabla la referencia, y `DROP TABLE` borra sus disparadores sin ejecutarlos.
+///
+/// Repetida, la sustitución funcionaría sin avisar. La primera inserción lo
+/// impide: si el rol ya existe, añade una fila sin etapa, que se rechaza.
+const PROJECT_V6: &str = r#"
+CREATE TABLE work_unit_outputs_v6 (
+    stage TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    position INTEGER NOT NULL CHECK (position >= 0),
+    page_id TEXT NOT NULL,
+    fingerprint BLOB NOT NULL,
+    role TEXT NOT NULL CHECK (role IN (
+        'source_image', 'clean_art', 'text_mask', 'bubble_mask', 'patch_mask', 'patch_paint',
+        'detections')),
+    PRIMARY KEY (stage, scope, position),
+    FOREIGN KEY (stage, scope) REFERENCES work_units(stage, scope) ON DELETE CASCADE,
+    FOREIGN KEY (page_id, fingerprint) REFERENCES assets(page_id, fingerprint)
+) STRICT, WITHOUT ROWID;
+
+INSERT INTO work_unit_outputs_v6(stage)
+SELECT NULL FROM sqlite_schema
+WHERE name = 'work_unit_outputs' AND instr(sql, '''detections''') > 0;
+
+INSERT INTO work_unit_outputs_v6(stage, scope, position, page_id, fingerprint, role)
+SELECT stage, scope, position, page_id, fingerprint, role FROM work_unit_outputs;
+DROP TABLE work_unit_outputs;
+ALTER TABLE work_unit_outputs_v6 RENAME TO work_unit_outputs;
+
+CREATE TRIGGER ingest_outputs_insert BEFORE INSERT ON work_unit_outputs
+WHEN NEW.stage = 'ingest' AND NOT (
+    NEW.position = 0 AND NEW.role = 'source_image' AND EXISTS (
+        SELECT 1 FROM pages
+        WHERE id = NEW.page_id AND NEW.scope = 'page:' || id AND source_fp = NEW.fingerprint))
+BEGIN SELECT RAISE(ABORT, 'slot'); END;
+CREATE TRIGGER ingest_outputs_update BEFORE UPDATE ON work_unit_outputs
+WHEN OLD.stage = 'ingest' OR NEW.stage = 'ingest'
+BEGIN SELECT RAISE(ABORT, 'slot'); END;
+CREATE TRIGGER ingest_outputs_delete BEFORE DELETE ON work_unit_outputs
+WHEN OLD.stage = 'ingest'
+BEGIN SELECT RAISE(ABORT, 'slot'); END;
+"#;
+
 /// Esquema inicial de `series.sqlite`. Cada versión confirmada de la serie
 /// guarda su instantánea completa, que los capítulos copian al adoptarla.
 const SERIES_V1: &str = r#"
@@ -554,6 +600,7 @@ const PROJECT_MIGRATIONS: &[M<'static>] = &[
     M::up(PROJECT_V3),
     M::up(PROJECT_V4),
     M::up(PROJECT_V5),
+    M::up(PROJECT_V6),
 ];
 const SERIES_MIGRATIONS: &[M<'static>] = &[M::up(SERIES_V1)];
 

@@ -207,6 +207,15 @@ impl<B: InferenceBackend> Engine<B> {
             }
         }
         engine.session(&mut state)?;
+        let providers = &state.providers;
+        tracing::info!(
+            model = spec.id,
+            requested = %providers.requested,
+            active = %providers.active,
+            nodes = ?providers.nodes,
+            cause = providers.fallback.as_ref().map(tracing::field::display),
+            "modelo cargado"
+        );
         drop(state);
         Ok(engine)
     }
@@ -228,7 +237,16 @@ impl<B: InferenceBackend> Engine<B> {
             Err(cause) if state.providers.active == Provider::Cpu => {
                 return Err(self.cpu_failure(&state.providers, cause));
             }
-            Err(cause) => state.fall_back(cause),
+            Err(cause) => {
+                tracing::warn!(
+                    model = self.spec.id,
+                    requested = %state.providers.requested,
+                    active = %Provider::Cpu,
+                    %cause,
+                    "falló el acelerador y el modelo pasa a CPU"
+                );
+                state.fall_back(cause);
+            }
         }
         let second = self.attempt(self.session(&mut state)?, inputs, &sizes);
         second.map_err(|cause| self.cpu_failure(&state.providers, cause))

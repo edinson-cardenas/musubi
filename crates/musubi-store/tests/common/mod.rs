@@ -7,6 +7,7 @@
 //! `cargo test -p musubi-store --test <archivo> <prueba>`.
 #![allow(dead_code)]
 
+use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
@@ -538,18 +539,89 @@ pub fn stage_units(project: &Project) -> Vec<StoredUnit> {
     units
 }
 
-/// Devuelve la base a la versión 1, 2, 3 o 4 del esquema. Al abrirla, el almacén
-/// exige que sus tablas coincidan exactamente con las de esa versión, así que
-/// la prueba parte de una base auténtica.
+/// Versión del esquema de `project.sqlite`.
+pub fn schema_version(root: &Path) -> i64 {
+    rusqlite::Connection::open(root.join(PROJECT_DATABASE))
+        .unwrap()
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap()
+}
+
+/// Todas las filas de todas las tablas, sin las columnas `without`.
+pub fn rows(root: &Path, without: &[&str]) -> BTreeMap<String, Vec<String>> {
+    let raw = rusqlite::Connection::open(root.join(PROJECT_DATABASE)).unwrap();
+    let list = |sql: &str| -> Vec<String> {
+        raw.prepare(sql)
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    let tables = list("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name");
+    let dump = |table: String| {
+        let columns = list(&format!("SELECT name FROM pragma_table_info('{table}')"));
+        let values: Vec<String> = columns
+            .iter()
+            .filter(|column| !without.contains(&column.as_str()))
+            .map(|column| format!("quote({column})"))
+            .collect();
+        let values = values.join(" || ',' || ");
+        let rows = list(&format!("SELECT {values} AS row FROM {table} ORDER BY row"));
+        (table, rows)
+    };
+    tables.into_iter().map(dump).collect()
+}
+
+/// Quita el rol `detections` de `work_unit_outputs`, como era hasta la versión
+/// 5, y conserva sus filas y sus disparadores.
+fn remove_detections_role(connection: &rusqlite::Connection) {
+    let sql = |name: &str| -> String {
+        connection
+            .query_row(
+                "SELECT sql FROM sqlite_schema WHERE name = ?1",
+                [name],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    let table = sql("work_unit_outputs")
+        .replace("\"work_unit_outputs\"", "work_unit_outputs")
+        .replace(",\n        'detections'", "");
+    let triggers =
+        ["insert", "update", "delete"].map(|kind| sql(&format!("ingest_outputs_{kind}")));
+    connection
+        .execute_batch(&format!(
+            "PRAGMA foreign_keys = OFF;
+             CREATE TEMP TABLE saved AS SELECT * FROM work_unit_outputs;
+             DROP TABLE work_unit_outputs;
+             {table};
+             INSERT INTO work_unit_outputs SELECT * FROM saved;
+             DROP TABLE saved;
+             {};
+             PRAGMA foreign_keys = ON;",
+            triggers.join(";\n")
+        ))
+        .unwrap();
+}
+
+/// Devuelve la base a una versión del esquema, de la 1 a la 5. Al abrirla, el
+/// almacén exige que sus tablas coincidan exactamente con las de esa versión,
+/// así que la prueba parte de una base auténtica.
 pub fn downgrade(root: &Path, version: i64) {
     let connection = rusqlite::Connection::open(root.join(PROJECT_DATABASE)).unwrap();
-    if version == 4 {
+    remove_detections_role(&connection);
+    if version >= 4 {
+        if version == 4 {
+            connection
+                .execute_batch(
+                    "ALTER TABLE import_slots DROP COLUMN annotations;
+                     ALTER TABLE import_slots DROP COLUMN reduced_dpi;",
+                )
+                .unwrap();
+        }
         connection
-            .execute_batch(
-                "ALTER TABLE import_slots DROP COLUMN annotations;
-                 ALTER TABLE import_slots DROP COLUMN reduced_dpi;
-                 PRAGMA user_version = 4;",
-            )
+            .pragma_update(None, "user_version", version)
             .unwrap();
         return;
     }

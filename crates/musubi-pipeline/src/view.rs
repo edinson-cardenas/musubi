@@ -21,8 +21,19 @@ const READ_ATTEMPTS: usize = 8;
 /// Estados de unidad guardados en una confirmación.
 pub(crate) type CommittedUnits = Committed<ProjectRevision, Vec<StoredUnit>>;
 
+/// Qué escribió una confirmación propia.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Wrote {
+    /// Solo estados de unidad.
+    States,
+    /// El resultado de una unidad, cuyas salidas se acaban de publicar.
+    /// `only_pages` indica que no tocó notas, parches ni el capítulo.
+    Unit { only_pages: bool },
+}
+
 /// Contenido del capítulo en una misma revisión. Lo comparten los
 /// trabajadores.
+#[derive(Clone)]
 pub(crate) struct ChapterSnapshot {
     pub(crate) content: ChapterContent,
     pub(crate) conflicts: BTreeMap<PageId, PageConflicts>,
@@ -38,6 +49,10 @@ pub(crate) struct ChapterView {
     pub(crate) states: UnitStates,
     checks: OutputChecks,
     synced: ProjectRevision,
+    /// Desde la lectura, una confirmación propia cambió algo que
+    /// [`Self::reread_pages`] no puede incorporar. Hasta la siguiente lectura
+    /// completa no se da por al día ninguna página.
+    outdated: bool,
 }
 
 impl ChapterView {
@@ -50,6 +65,7 @@ impl ChapterView {
             states: verified_states(stored, &mut checks, project),
             checks,
             synced,
+            outdated: false,
         })
     }
 
@@ -89,6 +105,7 @@ impl ChapterView {
         }
         let (snapshot, stored) = read(project)?;
         self.synced = snapshot.revisions.commit();
+        self.outdated = false;
         self.snapshot = Arc::new(snapshot);
         self.states = verified_states(stored, &mut self.checks, project);
         Ok(())
@@ -106,35 +123,85 @@ impl ChapterView {
         project: &Project,
     ) -> Result<Option<BTreeSet<RevisionScope>>, PipelineError> {
         let current = project.revisions()?;
-        if current.commit() != self.synced {
-            return Ok(None);
-        }
-        let known = self.snapshot.revisions.scopes();
-        Ok(Some(
-            current
-                .scopes()
-                .iter()
-                .filter(|(scope, revision)| known.get(scope) != Some(revision))
-                .map(|(scope, _)| *scope)
-                .chain(
-                    known
-                        .keys()
-                        .filter(|scope| current.get(**scope).is_none())
-                        .copied(),
-                )
-                .collect(),
-        ))
+        Ok((current.commit() == self.synced).then(|| self.changes_in(&current)))
     }
 
-    /// Incorpora los estados que acaba de confirmar esta ejecución.
-    /// `published` indica que sus salidas se acaban de publicar; si no,
-    /// conservan el daño que tuvieran. Si otra conexión confirmó algo entre
-    /// medias, la vista queda atrasada y la siguiente actualización vuelve a
-    /// leer los estados.
+    /// Alcances de `current` que no son los del contenido leído.
+    fn changes_in(&self, current: &Revisions) -> BTreeSet<RevisionScope> {
+        let known = self.snapshot.revisions.scopes();
+        current
+            .scopes()
+            .iter()
+            .filter(|(scope, revision)| known.get(scope) != Some(revision))
+            .map(|(scope, _)| *scope)
+            .chain(
+                known
+                    .keys()
+                    .filter(|scope| current.get(**scope).is_none())
+                    .copied(),
+            )
+            .collect()
+    }
+
+    /// Incorpora al contenido las páginas que cambió la última confirmación de
+    /// esta ejecución, ya anotada con [`Self::confirmed`], y devuelve sus
+    /// alcances. Evita leer el capítulo entero tras cada unidad.
+    ///
+    /// Si alguna confirmación propia tocó desde la lectura notas, parches o el
+    /// capítulo, o si otra conexión confirmó algo entre medias, no incorpora
+    /// nada: los alcances siguen en [`Self::changed_scopes`] hasta la siguiente
+    /// actualización.
+    pub(crate) fn reread_pages(
+        &mut self,
+        project: &Project,
+    ) -> Result<BTreeSet<RevisionScope>, PipelineError> {
+        let current = project.revisions()?;
+        let changed = self.changes_in(&current);
+        if current.commit() != self.synced || changed.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let ids: Option<Vec<PageId>> = changed
+            .iter()
+            .map(|scope| match scope {
+                RevisionScope::Page(id) => Some(*id),
+                RevisionScope::Chapter => None,
+            })
+            .collect();
+        let Some(ids) = ids.filter(|_| !self.outdated) else {
+            return Ok(BTreeSet::new());
+        };
+        let mut pages = Vec::with_capacity(ids.len());
+        for id in ids {
+            pages.push((project.page(id)?.0, project.conflicts(id)?.0));
+        }
+        // El contador global solo avanza: nadie confirmó nada durante la
+        // lectura.
+        if project.revision()? != self.synced {
+            return Ok(BTreeSet::new());
+        }
+        let snapshot = Arc::make_mut(&mut self.snapshot);
+        for (page, conflicts) in pages {
+            let id = page.page.id();
+            snapshot.conflicts.insert(id, conflicts);
+            for known in &mut snapshot.content.pages {
+                if known.page.id() == id {
+                    known.clone_from(&page);
+                }
+            }
+        }
+        snapshot.revisions = current;
+        Ok(changed)
+    }
+
+    /// Incorpora los estados que acaba de confirmar esta ejecución. Todas sus
+    /// confirmaciones pasan por aquí. Si no publicó sus salidas, conservan el
+    /// daño que tuvieran. Si otra conexión confirmó algo entre medias, la vista
+    /// queda atrasada y la siguiente actualización vuelve a leer los estados.
     ///
     /// Una confirmación que no cambió nada no avanza la revisión, pero sus
     /// salidas pueden haberse vuelto a publicar.
-    pub(crate) fn confirmed(&mut self, committed: CommittedUnits, published: bool) {
+    pub(crate) fn confirmed(&mut self, committed: CommittedUnits, wrote: Wrote) {
+        self.outdated |= wrote == Wrote::Unit { only_pages: false };
         let Committed {
             version,
             changed,
@@ -145,7 +212,7 @@ impl ChapterView {
         }
         for unit in units {
             let key = UnitKey::new(unit.state.stage, unit.state.scope.clone());
-            let damaged = !published && self.states.is_damaged(&key);
+            let damaged = wrote == Wrote::States && self.states.is_damaged(&key);
             self.states.insert(unit, damaged);
         }
         self.synced = version;

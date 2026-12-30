@@ -27,6 +27,9 @@ pub enum UnitOutcome {
     /// No se despachó: una dependencia no está vigente o, en una remota, sus
     /// entradas siguieron cambiando antes de cada envío.
     Blocked,
+    /// Falta el modelo de su etapa. La unidad queda como estaba y se ejecuta
+    /// cuando esté disponible.
+    ModelUnavailable,
     /// Etapa remota sin consentimiento; queda pendiente.
     PendingConsent,
     /// Unidad remota obsoleta o con salidas perdidas. El consentimiento no
@@ -54,6 +57,7 @@ impl UnitOutcome {
             Self::Uncertain => UnitProgress::Uncertain,
             Self::Discarded => UnitProgress::Discarded,
             Self::Blocked => UnitProgress::Blocked,
+            Self::ModelUnavailable => UnitProgress::ModelUnavailable,
             Self::PendingConsent | Self::PendingRelaunch => UnitProgress::Pending,
             Self::DeferredRemote | Self::DeferredExport => UnitProgress::Deferred,
             Self::Cancelled => UnitProgress::Cancelled,
@@ -72,6 +76,9 @@ pub struct UnitReport {
     /// confirmado. Acompaña también a un resultado remoto que llegó y se
     /// descartó o canceló, porque su coste pudo producirse.
     pub uncertain: bool,
+    /// Falló porque la imagen de la página supera el tamaño que admite la etapa
+    /// ([`crate::StageError::ImageTooLarge`]): repetirla no lo resuelve.
+    pub too_large: bool,
 }
 
 /// Informe de una ejecución. Cada unidad aparece una vez, con su resultado
@@ -88,6 +95,7 @@ pub struct RunReport {
     pub uncertain: usize,
     pub discarded: usize,
     pub blocked: usize,
+    pub model_unavailable: usize,
     pub pending_consent: usize,
     pub pending_relaunch: usize,
     pub deferred_remote: usize,
@@ -126,6 +134,7 @@ impl ReportBuilder {
             input_key: unit.input_key,
             outcome,
             uncertain,
+            too_large: false,
         };
         match self.index.get(&unit.key) {
             Some(index) => self.units[*index] = entry,
@@ -133,6 +142,13 @@ impl ReportBuilder {
                 self.index.insert(unit.key.clone(), self.units.len());
                 self.units.push(entry);
             }
+        }
+    }
+
+    /// Anota la causa del fallo que se acaba de registrar.
+    pub(crate) fn mark_too_large(&mut self, key: &UnitKey) {
+        if let Some(index) = self.index.get(key) {
+            self.units[*index].too_large = true;
         }
     }
 
@@ -151,6 +167,7 @@ impl ReportBuilder {
             uncertain: self.units.iter().filter(|entry| entry.uncertain).count(),
             discarded: count(UnitOutcome::Discarded),
             blocked: count(UnitOutcome::Blocked),
+            model_unavailable: count(UnitOutcome::ModelUnavailable),
             pending_consent: count(UnitOutcome::PendingConsent),
             pending_relaunch: count(UnitOutcome::PendingRelaunch),
             deferred_remote: count(UnitOutcome::DeferredRemote),
