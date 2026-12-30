@@ -1,6 +1,6 @@
 # MUSUBI — Especificación Técnica y Contexto de Desarrollo
 
-> **Versión:** 2.3 · **Fecha:** 2026-12-01, actualizada el 2026-12-03 con la decisión de S0.5 y el 2026-12-23 con D8 · **Estado:** borrador de especificación
+> **Versión:** 2.3 · **Fecha:** 2026-12-01, actualizada el 2026-12-03 con la decisión de S0.5, el 2026-12-23 con D8 y el 2026-12-30 con D9 · **Estado:** borrador de especificación
 >
 > Esta es la especificación de Musubi para el equipo editorial y de desarrollo. Las reglas **DEBE / NUNCA** y las decisiones confirmadas (§11.1) rigen la implementación. Las decisiones y validaciones pendientes tienen la evidencia esperada en §11.2. El [plan de trabajo](plan-de-trabajo.md) mantiene la secuencia de implementación, sus dependencias y sus criterios de cierre.
 
@@ -34,6 +34,7 @@
 **Musubi** (結び — *unión, vínculo*) es una aplicación de escritorio Open Source en **Rust** para optimizar la traducción y maquetación editorial de manga, manhwa y novelas ligeras, con independencia de su origen o procedencia.
 
 * **Modelo operativo — Human-in-the-Loop:** la IA hace ingesta, detección, clasificación, OCR, limpieza de globos, traducción contextual y pre-maquetación. El editor humano revisa el guion, corrige cajas y etiquetas en un canvas y aprueba las notas culturales antes de exportar. **Toda salida automática es una propuesta; ninguna exportación final se genera sin aprobación humana.** Sin ella solo se permiten borradores con marca de agua (§6.6).
+* **Herramientas para cualquiera:** Musubi es de código abierto y busca que cualquier persona con ganas de trabajar tenga con qué hacerlo. Cada una elige qué servicio o modelo usa (D9). Decisión del usuario del 2026-12-30. En la práctica, las funciones obligatorias funcionan sin GPU dedicada y el trabajo a mano no exige cuenta.
 * **Alcance por fases:**
   * **Fase 1 (MVP):** Manga (~25 páginas por capítulo) + CLI + Editor Desktop.
   * **Fase 2:** Manhwa / Webtoon (*Smart-Slicer* vertical, lectura arriba→abajo, a color) y OCR coreano.
@@ -42,7 +43,7 @@
 ### 1.1 No-objetivos del MVP
 
 * No redibuja ni borra SFX ni texto integrado en el arte.
-* La traducción automática requiere un proveedor remoto en el MVP. La edición manual se puede hacer sin conexión (§6.5).
+* La traducción automática requiere un proveedor remoto con clave propia en el MVP. Los modelos locales y el uso con la cuenta de un servicio llegan después (D9, §6.5). La edición manual se puede hacer sin conexión (§6.5).
 * No genera PDF/X certificado para imprenta en el MVP (ver §6.6).
 
 ### 1.2 Restricciones
@@ -51,6 +52,7 @@
   * macOS 13.4+ **solo Apple Silicon** (`aarch64-apple-darwin`): futuro.
   * Linux x64: futuro.
 * Todo `crates/*` DEBE mantener una ruta de compilación en CPU para las tres plataformas. La CI empieza en Windows y amplía la matriz antes de cerrar la Fase 1. La distribución de Desktop para macOS y Linux queda para después. Los condicionales de plataforma se concentran en los adaptadores de inferencia y Desktop. `musubi-agents` puede seleccionar por plataforma el backend de credenciales para ofrecer la misma interfaz a CLI y Desktop.
+* La GPU acelera, pero nunca es un requisito: toda función obligatoria tiene una ruta en CPU (D9).
 
 ---
 
@@ -284,7 +286,7 @@ pub struct CleanPatch {
 }
 ```
 
-Las viñetas (`Panel`) también llevan geometría `Tracked`. Cada página conserva las secuencias de IDs de regiones y viñetas que haya fijado el editor. El ordinal es derivado y se puede renumerar al insertar elementos, respetando esas secuencias. Se guarda también cualquier ajuste humano a la posición de la banda de notas.
+Las viñetas (`Panel`) también llevan geometría `Tracked`. Cada página conserva las secuencias de IDs de regiones y viñetas que haya fijado el editor. El ordinal es derivado y se puede renumerar al insertar elementos, respetando esas secuencias. Se guarda también cualquier ajuste humano a la posición de la banda de notas y, desde S6.2, el tamaño común de los diálogos, con su procedencia y si está fijado (§6.6).
 
 Las notas pertenecen al capítulo y conservan la región que originó la propuesta, aunque su llamada termine en otra. El MVP admite una llamada de nota por región. Si dos términos compiten por ella, el editor decide cuál incluir o dónde colocar la otra.
 
@@ -395,13 +397,20 @@ Se invalidan las unidades que leen el valor cambiado. Si una salida derivada cam
 | Orden, pertenencia a una viñeta o texto fuente usado como contexto | Biblia y todos los lotes cuando cambia el guion del prefijo. También se revisan el orden, anclaje y alcance de las notas afectadas |
 | Tipo efectivo, tratamiento de fondo o `max_chars` | Derivados locales que usen ese valor. En B se invalida el lote afectado si cambia solo su entrada variable. Un cambio en el prefijo afecta a todos los lotes |
 | Biblia, glosario aplicado, idioma de destino o guía lingüística | Cada pasada que consuma el dato, con alcance de capítulo si se usa en el prefijo |
-| Traducción, ancla manual o zona ocupada | Escena y, cuando cambian medidas u obstáculos, anclas automáticas de la página. Un cambio de término u orden vuelve a resolver las notas afectadas |
+| Traducción, ancla manual o zona ocupada | Escena, el tamaño de los diálogos de la página si aún no está fijado (§6.6) y, cuando cambian medidas u obstáculos, anclas automáticas de la página. Un cambio de término u orden vuelve a resolver las notas afectadas |
 | Contenido, inclusión, exclusión, anclaje o destino de una nota. Posición de banda o modo de notas | Banda y llamadas de las páginas afectadas. Con numeración por capítulo, también las llamadas y páginas de notas que cambien. Una aprobación sin cambio de presentación actualiza solo la elegibilidad de exportación |
-| Fuente, tamaño o guía tipográfica | Presupuestos, etiquetas y escenas que usen esa configuración. B queda obsoleta solo en las unidades cuyas entradas efectivas cambien |
-| Estilo de rotulación de una región, sugerido o humano | Presupuesto de la región si cambian la fuente o el énfasis. Etiqueta y escena de la página. B queda obsoleta solo si cambia `max_chars`, y el tamaño nunca lo cambia |
+| Fuente, tamaño o guía tipográfica | Presupuestos, tamaño común de las páginas (§6.6), etiquetas y escenas que usen esa configuración. B queda obsoleta solo en las unidades cuyas entradas efectivas cambien |
+| Estilo de rotulación de una región, sugerido o humano | Presupuesto de la región si cambian la fuente o el énfasis. Etiqueta y escena de la página y, si aún no está fijado, el tamaño común de sus diálogos (§6.6). B queda obsoleta solo si cambia `max_chars`, y el tamaño nunca lo cambia |
 | Parche de limpieza | Arte limpio y revisión de la página, según la base de arte que se incluya en la escena |
 
-`bible` y `translate` se relanzan solo a petición del usuario. Autorizar el envío remoto no equivale a esa petición: la autorización permite enviar las unidades pendientes, y las obsoletas requieren además pedir su relanzamiento (decisión del 2026-12-22). Cuando una dependencia queda obsoleta se retiran las aprobaciones afectadas antes de permitir una exportación final. Qué aprobaciones de traducciones y notas automáticas se ven afectadas lo fija §4.4.
+`bible` y `translate` se relanzan solo a petición del usuario. Autorizar el envío remoto no equivale a esa petición: la autorización permite enviar las unidades pendientes, y las obsoletas requieren además pedir su relanzamiento (decisión del 2026-12-22). El usuario puede pedir el relanzamiento de un texto, de una página o del capítulo (decisión del 2026-12-30). Precisiones de implementación:
+* Una petición expresa repite también unidades vigentes, sin reutilizar su resultado guardado.
+* Un texto o una página forman un lote propio, identificado por sus regiones. Su resultado sustituye la propuesta de esas regiones, y el lote original sigue valiendo para las demás.
+* La petición lleva el prefijo actual, con el guion completo, aunque se pida un solo texto. La interfaz lo indica.
+* Nunca sustituye un valor humano. Una traducción automática aprobada solo entra si el editor la incluye expresamente.
+* Como cualquier lote, exige una biblia vigente. Si al corregir un original se puede usar la biblia anterior queda por decidir (§11.2).
+
+Cuando una dependencia queda obsoleta se retiran las aprobaciones afectadas antes de permitir una exportación final. Qué aprobaciones de traducciones y notas automáticas se ven afectadas lo fija §4.4.
 
 ---
 
@@ -440,6 +449,12 @@ Sin dependencias de E/S. El dominio contiene las reglas puras de edición, recon
   * Cada página se lee, se normaliza y se confirma por separado, con concurrencia acotada. Una página dañada, demasiado grande, ilegible o de una variante no admitida no impide importar las demás: el proyecto se crea, esa página conserva su número y su ID como unidad `ingest` fallida, y la importación termina con error e indica el archivo. Decisión del usuario del 2026-12-24.
   * Repetir la importación solo procesa las páginas sin confirmar, cuyo archivo se puede sustituir. Si cambia, falta o sobra alguna página respecto de las confirmadas, se rechaza sin cambiar nada. Decisión del usuario del 2026-12-24.
   * Mientras falte una página por confirmar, el capítulo no se procesa ni se exporta: la biblia y la traducción necesitan el guion completo. `inspect` sí lo muestra. La cantidad de páginas se fija al empezar a importar; para prescindir de una página o importar otra cantidad se crea otro proyecto. Decisiones del usuario del 2026-12-25.
+* **CBZ y ZIP** (desde S6.9). Decisión del usuario del 2026-12-30, con estas precisiones de implementación:
+  * Se importan con las mismas reglas que una carpeta: formatos admitidos, orden natural, fallos por página, reanudación y rechazo de imágenes que no se pueden importar. Si las imágenes están en carpetas internas, se ordenan por la ruta completa. Los demás archivos se ignoran.
+  * Admite hasta 2 GiB de archivo y 10 000 páginas, como un PDF, y los límites de imagen de una carpeta. Limita también el total descomprimido y el número de entradas del índice, incluidas las ignoradas, antes de cargarlo entero; S6.9 fija ambos valores. Si el total declarado ya supera el límite, se rechaza antes de crear nada. El tamaño se comprueba también al descomprimir, sin fiarse del declarado. Si el total se supera a mitad, la importación se detiene, conserva las páginas confirmadas e informa.
+  * Las imágenes se leen en memoria: el nombre de una entrada nunca se usa como ruta en disco. Las entradas ignoradas no se descomprimen, tampoco los archivos comprimidos que haya dentro. Un enlace a una imagen se rechaza, como en una carpeta.
+  * Se rechaza antes de crear nada un archivo con el índice ilegible, con alguna imagen cifrada o con nombres repetidos. Los nombres se comparan con los separadores unificados y sin distinguir mayúsculas, y al mostrarlos se escapan los caracteres de control. Una imagen que no se puede descomprimir o cuyo CRC no coincide es una página dañada. Al reanudar se compara la huella de cada imagen, no la del archivo.
+  * RAR y CBR no se admiten, porque la licencia de UnRAR, su descompresor de referencia, no es libre. El error propone convertirlo a CBZ.
 * **Normalización de imágenes:**
   * El recurso de origen es la imagen normalizada: PNG de 8 bits en gris o RGB, sin metadatos, con la orientación ya aplicada. Se guarda además la huella del archivo original, para compararlo al reanudar. Decisión del usuario del 2026-12-24. Los proyectos anteriores a S2.1 conservan como origen la copia exacta de su PNG.
   * Una página admite hasta 128 MiB de archivo y 128 MiB de imagen sin comprimir, y la memoria que ocupa al leerla también está limitada, con las excepciones de los PDF. Lo que supere un límite es una página demasiado grande.
@@ -454,6 +469,7 @@ Sin dependencias de E/S. El dominio contiene las reglas puras de edición, recon
 **Inferencia:**
 * La versión candidata es `ort = "=2.0.0-rc.15"` con ONNX Runtime 1.31. La librería queda detrás de un trait interno `InferenceBackend`. Fijar el toolchain y confirmar el mínimo de Rust del workspace al resolver las dependencias del Sprint 0. [Publicaciones de ort](https://github.com/pykeio/ort/releases/tag/v2.0.0-rc.15).
 * En Windows, usar CUDA si se ha seleccionado y el binario y el hardware lo soportan. DirectML es el acelerador previsto por defecto de los paquetes que lo incluyan. CPU es la base de la CI y la salida cuando no hay un acelerador utilizable. Registrar el proveedor activo por modelo. CoreML se puede probar cuando se prepare la distribución para macOS. [Estado de DirectML](https://learn.microsoft.com/en-us/windows/ai/directml/dml#summary).
+* Después del MVP, el usuario podrá elegir entre los aceleradores utilizables y la CPU (D9, P4 del plan). En Windows, DirectML sirve para GPU de NVIDIA, AMD e Intel, y CUDA solo para NVIDIA. ROCm y Vulkan llegan con los modelos de lenguaje locales (§6.5), no por ONNX Runtime: su documentación da ROCm por obsoleto y no incluye Vulkan entre los proveedores (consultada el 2026-12-30). [Proveedores de ejecución](https://onnxruntime.ai/docs/execution-providers/).
 * El Sprint 0 debe comprobar la ruta CPU en Windows y documentar las variantes de aceleración que se hayan probado. La distribución de CUDA y DirectML y sus requisitos de bibliotecas quedan sujetos a esa evidencia (§11.2).
 
 **Modelos** (declarados en `models/manifest.toml` con SHA-256; ver Apéndice B):
@@ -506,9 +522,10 @@ Cada rasgo lleva su confianza. Si falta la máscara o la confianza es baja, el r
 **Limpieza híbrida** (solo `DialogueBubble`, `ThoughtBubble` y `NarrationBox`):
 1. **Área autorizada** = máscara de texto dilatada (2–4 px en la resolución de referencia de 300 DPI), intersectada con la máscara apta del globo y recortada para excluir zonas protegidas. Son zonas protegidas las SFX, el texto de fondo, las regiones que podrían pertenecer a esos tipos y las regiones descartadas por el editor. Si su máscara de texto no es fiable, se protege su caja.
 2. **Relleno plano:** si más del 92 % (configurable) de los píxeles del anillo alrededor del texto son uniformes, se rellena con el color dominante en CPU.
-3. **Si no (tramas o degradados):** LaMa sobre un recorte con margen (≥ 32 px o 25 %), escalado a la entrada del modelo. Al volver, se recomponen **solo** los píxeles enmascarados.
-4. La limpieza automática NUNCA modifica píxeles fuera del área autorizada. Si la protección impide cubrir el texto de un globo, se registra `ProtectedArtOverlap` para revisar cajas o máscaras.
-5. Los `CleanPatch` humanos se reaplican al final. Pueden superar el área automática dentro de la página, respetando las zonas protegidas y conservando el original.
+3. **Relleno de degradado:** un degradado suave se rellena en CPU, sin modelo (decisión del usuario del 2026-12-30). Se reconoce porque el anillo pasa a ser uniforme, con la misma proporción, al restarle el degradado ajustado a sus píxeles. Una trama no cuenta como degradado. Esta regla no cambia el desglose de fondos de §9.
+4. **Si no (tramas o dibujo):** LaMa sobre un recorte con margen (≥ 32 px o 25 %). S4.3 compara escalar el recorte a la entrada del modelo con trabajar a la escala de la página, y fija el margen y la escala con el resultado. Al volver, se recomponen **solo** los píxeles enmascarados.
+5. La limpieza automática NUNCA modifica píxeles fuera del área autorizada. Si la protección impide cubrir el texto de un globo, se registra `ProtectedArtOverlap` para revisar cajas o máscaras.
+6. Los `CleanPatch` humanos se reaplican al final. Pueden superar el área automática dentro de la página, respetando las zonas protegidas y conservando el original.
 
 **Ancla SFX:**
 * Recibe las medidas de las etiquetas traducidas de SFX y texto de fondo tratado como etiqueta, calculadas por `typeset`.
@@ -518,7 +535,7 @@ Cada rasgo lleva su confianza. Si falta la máscara o la confianza es baja, el r
 
 ### 6.5 `musubi-agents`
 
-**Proveedor y consentimiento.** El trait `TranslationProvider` abstrae DeepSeek y el adaptador compatible con la API de OpenAI del Sprint 5. Modelo, URL base, capacidades y tarifas se definen en la configuración. El proveedor local queda para después del MVP (D4).
+**Proveedor y consentimiento.** El trait `TranslationProvider` abstrae DeepSeek y el adaptador compatible con la API de OpenAI del Sprint 5. Modelo, URL base, capacidades y tarifas se definen en la configuración. El proveedor local queda para después del MVP (D4, D9).
 
 * Por defecto, el proyecto trabaja con el envío remoto desactivado. El consentimiento identifica proyecto, destino efectivo y modalidad autorizada. La interfaz indica el proveedor, la URL de destino y qué se enviará. Las imágenes requieren una autorización independiente de la de texto. Se valida el permiso antes de cada envío, incluidos los reintentos. El pipeline pasa la autorización en cada petición y el adaptador la vuelve a comprobar antes de cada intento, reintento o lote subdividido. Cambiar de destino requiere una autorización para el nuevo destino. Un proyecto admite una sola ejecución remota a la vez (decisión del 2026-12-22).
 * Sin consentimiento de texto, las pasadas remotas quedan pendientes. La CLI devuelve un error claro si se solicitan. Se puede continuar en modo local (§6.8).
@@ -529,7 +546,12 @@ Cada rasgo lleva su confianza. Si falta la máscara o la confianza es baja, el r
 1. Validar JSON, esquema local (`prompts/schemas/*.json`) y referencias semánticas según el Apéndice A. Aplicar el resultado en una transacción solo después de que la unidad completa sea válida.
 2. Aplicar tiempos de espera, concurrencia limitada y hasta dos reintentos por petición si la salida está vacía, es inválida o hay un fallo recuperable. Enviar al modelo solo códigos y campos del error como retroalimentación. Un envío de resultado incierto sigue la regla de reanudación de §5.
 3. Con `finish_reason = "length"` se subdivide solo un lote de la pasada B que contiene varias regiones, respetando un límite total configurable de peticiones por ejecución. Una respuesta truncada en la pasada A o en un lote indivisible se reporta como fallo. En B se registra `TranslationFailed` para las regiones sin traducción vigente y se conservan los resultados ya confirmados y las ediciones del editor.
-4. Se puede evaluar el modo estricto de herramientas en el Sprint 5. La validación local se aplica a cualquier modo y a cualquier proveedor.
+4. Un rechazo del contenido por parte del proveedor (`finish_reason = "content_filter"` o su equivalente) no debe detener todo el capítulo si se puede evitar (decisión del usuario del 2026-12-30). Precisiones de implementación:
+   * No se repite la misma petición. Un lote de B con varias regiones se subdivide, con un límite propio dentro del total y comprobando la autorización antes de cada sublote.
+   * Cada sublote reenvía el guion completo en su prefijo. Por eso dividir solo ayuda si el rechazo se debe a las regiones del lote o a la respuesta. Si se rechazan todos los sublotes de una división, se deja de dividir y se informa, igual que en la pasada A.
+   * Una región rechazada sin traducción vigente queda con `TranslationFailed`. Las demás conservan la suya. Se descarta cualquier respuesta parcial, y la causa se registra como un código cerrado, nunca con el mensaje del proveedor.
+   * El editor puede cambiar de proveedor, con su autorización, o seguir a mano. Musubi no altera ni omite texto para esquivar el filtro.
+5. Se puede evaluar el modo estricto de herramientas en el Sprint 5. La validación local se aplica a cualquier modo y a cualquier proveedor.
 
 **Pasada A — Biblia del capítulo** (una unidad con el guion disponible y ordenado):
 * Personajes que aparecen, con su género y relaciones.
@@ -553,6 +575,21 @@ Cada rasgo lleva su confianza. Si falta la máscara o la confianza es baja, el r
 
 **Imágenes al LLM.** `deepseek-flash` admite imágenes. El modo visual se habilita por proyecto con su autorización aparte y una política explícita de qué páginas se adjuntan y en qué pasada. En el Sprint 5 se compara atribución de hablantes, aceptación editorial, latencia y coste con y sin imágenes sobre la misma muestra. D2 fija el valor inicial desactivado. [Entrada de imágenes de DeepSeek](https://api-docs.deepseek.com/guides/vision/).
 
+**Libertad de elección (D9).** Cada persona elige el servicio o el modelo con el que trabaja, por API, con su cuenta o en su equipo. Decisión del usuario del 2026-12-30. También puede no usar ninguno y trabajar a mano. La tabla y las reglas son precisiones de implementación.
+
+| Vía | Cómo se conecta | Cuándo |
+|-----|-----------------|--------|
+| API con clave propia | DeepSeek y cualquier servicio compatible con la API de OpenAI | MVP |
+| Más servicios por API | Lista de perfiles listos para usar y adaptadores para los que no sean compatibles | Después del MVP |
+| Modelo local | Un servidor en el equipo, como Ollama, LM Studio o llama.cpp, con CUDA, ROCm, Vulkan o CPU, según lo que admita ese servidor | Después del MVP. El adaptador compatible puede funcionar antes, sin soporte |
+| Cuenta del usuario | Inicio de sesión con el plan que ya tiene: ChatGPT o GitHub Copilot, y Grok cuando se confirme que su proveedor lo permite | Después del MVP |
+
+* Los contratos, los prompts, los esquemas y los datos guardados no dependen de un proveedor. Todas las vías pasan por la misma validación, el mismo consentimiento y la misma revisión humana.
+* Una cuenta solo se conecta por el método que su proveedor documente para aplicaciones de terceros, con el nombre de Musubi. Musubi NUNCA pide contraseñas ni *cookies* de sesión, no usa el identificador de otro programa y no emplea el plan de una persona para el trabajo de otra. Los *tokens* se guardan como los demás secretos.
+* Un servidor en el propio equipo puede reenviar las peticiones: Ollama, por ejemplo, ofrece modelos en su nube desde la API local. Por eso `localhost` se trata como un destino que requiere la misma autorización. Autorizarlo cubre cualquier modelo que sirva, también en la nube, y la interfaz lo dice. El destino `Local`, que no la requiere, queda para un modelo que ejecute el propio Musubi.
+* `http://` solo se admite para el propio equipo (`localhost`, `127.0.0.0/8` y `::1`). Cualquier otro destino exige `https://` con un certificado válido. No se siguen redirecciones a otro destino. Cada clave se guarda ligada a su destino y no se envía a otro.
+* La interfaz no recomienda un proveedor sin una medida propia que lo respalde, y muestra si el modelo elegido admite imágenes, JSON y el contexto necesario.
+
 **Secretos:** la API key se guarda en el almacén de credenciales del SO (crate `keyring`). Nunca va en texto plano, ni en SQLite, ni en logs.
 
 **Coste estimado.** Las tarifas de referencia consultadas el 2026-12-01 para `deepseek-flash` fuera de hora punta son USD 0,15 por millón de tokens de entrada sin caché, USD 0,003 con caché y USD 0,60 de salida. En hora punta se duplican. La estimación se calcula con las tarifas configuradas y el consumo observado, y distingue reintentos y modo visual. El Sprint 5 mide el coste por capítulo antes de presentar una referencia editorial. [Tarifas de DeepSeek](https://api-docs.deepseek.com/quick_start/pricing/).
@@ -568,8 +605,13 @@ Cada rasgo lleva su confianza. Si falta la máscara o la confianza es baja, el r
 1. El área útil parte de la máscara del globo y reserva un margen interior. El valor inicial para la prueba es 12 % del lado menor de su caja, ajustable en la guía.
 2. Para cada línea se busca un tramo continuo que quepa a lo largo de su altura dentro del área útil. Se comprueba también la huella dibujada de sus glifos.
 3. El cortador mide las líneas candidatas, obtiene los puntos de corte con `unicode-linebreak` y guionado, y elige una partición que quepa. El perfil depende de la altura del bloque centrado, por lo que se prueban números de líneas compatibles con la máscara.
-4. Se elige el mayor tamaño comprobado entre `max_pt` y `min_pt` de la `StyleGuide`, con búsqueda acotada. Si se usa búsqueda binaria, se verifica el resultado ante cambios de partición.
+4. Para cada región se busca el mayor tamaño comprobado que cabe entre `max_pt` y `min_pt` de la `StyleGuide`, con búsqueda acotada. Si se usa búsqueda binaria, se verifica el resultado ante cambios de partición.
 5. Si a `min_pt` no cabe, se añade la incidencia `Overflow`. **NUNCA** se baja del mínimo en silencio.
+6. **Tamaño común por página.** Los diálogos, pensamientos y narraciones de una página comparten tamaño, como en una rotulación profesional. Decisión del usuario del 2026-12-30, con estas precisiones de implementación:
+   * El tamaño de la página es la mediana de los tamaños del punto 4, entre los textos que caben. Cada texto usa el menor entre ese y el suyo, sin bajar de `min_pt`. Así ninguno se sale de su globo.
+   * Un texto supera el tamaño común, hasta el suyo del punto 4, si su letra original es claramente mayor que la de la página, como en un grito (D8). Un tamaño fijado por el editor en un texto sigue la regla de D8.
+   * Se recalcula hasta la primera aprobación de un texto en la página, y entonces queda fijado. Sigue fijado aunque esa aprobación se retire o se deshaga. Así, corregir un globo no cambia los demás ni les retira la aprobación.
+   * El editor puede cambiarlo o volver a calcularlo. Si cambian la fuente, `min_pt` o `max_pt` de la guía, también se recalcula, salvo que lo haya puesto el editor: entonces se conserva, sin bajar de `min_pt`, y se marca para revisión. Cambiar el estilo de un solo texto no recalcula un tamaño ya fijado. Las aprobaciones siguen §4.4.
 
 **Presupuesto (`budget`):** el mismo perfil de anchos, con el ancho medio de carácter de la fuente en `min_pt`, da `max_chars`. Es orientativo: el layout real decide.
 
@@ -612,7 +654,7 @@ Cada rasgo lleva su confianza. Si falta la máscara o la confianza es baja, el r
 * **Borrador.** Puede usar el arte original, decodificado y vuelto a codificar, y las capas disponibles en las páginas ingeridas. Cada página lleva una marca de agua visible y `BORRADOR` en el nombre de salida y en los metadatos del formato.
 * Si se necesita linealización web (*Fast Web View*), se puede evaluar una etapa opcional con `qpdf`.
 * PDF/X queda fuera del MVP.
-* También se exporta a PNG por página. La exportación por capas (PSD/TIFF) queda para una fase posterior.
+* También se exporta a PNG por página y, desde S6.9, a CBZ, que reúne esas mismas imágenes en un archivo para lectores de cómics. El CBZ cumple las mismas reglas de versión final y de borrador. Sus entradas llevan nombres neutros, sin rutas ni datos del usuario, y en un borrador incluyen `BORRADOR`. La exportación por capas (PSD/TIFF) queda para una fase posterior.
 
 ### 6.7 `musubi-pipeline`
 * Orquesta las etapas del §5 y gestiona la caché, la reanudación, los eventos de progreso y la cancelación.
@@ -635,12 +677,12 @@ musubi bench --dataset <dir_privado>               # métricas del §9
 ```
 
 * `init-models` instala los modelos y las bibliotecas nativas del manifiesto y verifica su SHA-256 antes de activarlos. Con `--verify` solo comprueba los recursos locales.
-* `--input` admite una carpeta de imágenes o un archivo PDF (§6.3).
+* `--input` admite una carpeta de imágenes o un archivo PDF y, desde S6.9, CBZ o ZIP (§6.3).
 * `run` crea un proyecto con `--input` o reanuda el proyecto existente. Al crear, `--series` indica el archivo de la serie, que se crea si no existe y pueden compartir varios capítulos. Sin esa opción se crea una serie nueva junto al proyecto, con su mismo nombre. Si ya existe ese archivo, se reutiliza y la CLI avisa de ello. Decisiones del usuario del 2026-12-23.
 * `--from` fija la primera etapa que se puede ejecutar y comprueba que estén vigentes las salidas previas que necesitan todas las unidades de esa primera etapa. No repite lo que está vigente: solo se rehace lo pendiente u obsoleto. Decisión del usuario del 2026-12-23.
-* El proyecto y la serie deben estar en un disco local (§4.5). `--input`, `--out` y `--report` admiten rutas de red. Ni el informe ni el borrador pueden sustituir la entrada, la serie ni archivos internos del proyecto, salvo dentro de su carpeta `exports`. Tampoco un archivo que ya sea una base de SQLite, un PDF que no sea un borrador de Musubi, un PNG, un JPEG o un WEBP, ni uno que no se pueda leer. Las rutas de dispositivo de Windows (`\\.\...`) se rechazan en todas las opciones.
+* El proyecto y la serie deben estar en un disco local (§4.5). `--input`, `--out` y `--report` admiten rutas de red. Ni el informe ni el borrador pueden sustituir la entrada, la serie ni archivos internos del proyecto, salvo dentro de su carpeta `exports`. Tampoco un archivo que ya sea una base de SQLite, un PDF, un ZIP o un CBZ que no sean un borrador de Musubi, un PNG, un JPEG o un WEBP, ni uno que no se pueda leer. Las rutas de dispositivo de Windows (`\\.\...`) se rechazan en todas las opciones.
 * `--local-only` limita la ejecución al trabajo local y es incompatible con las opciones de envío remoto. Para detenerse tras limpiar de forma local se usa `--local-only --until clean`. Con `--draft` publica un borrador posterior al procesamiento y exige `--out`.
-* Las unidades remotas obsoletas solo se relanzan si se pide expresamente (§5.1). S5.4 añade la opción de `run` para pedirlo.
+* Las unidades remotas obsoletas solo se relanzan si se pide expresamente (§5.1). S5.4 añade la opción de `run` para pedirlo, que se puede limitar a unas páginas.
 * `--allow-remote-llm` da consentimiento de texto para esa ejecución del proyecto y el destino resuelto en su configuración. La CLI muestra el destino efectivo antes del primer envío. Habilitar imágenes en la configuración requiere también `--allow-remote-images` para enviarlas.
 * `export-annotations` exporta las anotaciones de un proyecto completamente importado al formato versionado del corpus (`manifest.json` y `pages/*.json`) bajo `--out`, usando `--alias` (identificador ASCII, nunca el nombre de la carpeta) y `--split` (`calibration` o `evaluation`). No modifica el proyecto ni archivos existentes. Rechaza una salida dentro de un proyecto de Musubi o de un repositorio de Git, porque el guion podría acabar en un commit. Decisiones del usuario del 2026-12-29.
 * `export` lee un proyecto existente. Sin `--draft` exige aprobaciones vigentes. La CLI de procesamiento no aprueba automáticamente materiales.
@@ -651,6 +693,12 @@ musubi bench --dataset <dir_privado>               # métricas del §9
   * Canvas por capas: `Original`, `Limpio`, `Diálogos`, `SFX`, `Notas al pie`, `Viñetas/Orden`.
   * Permite editar cajas, anclas y orden de lectura, y repintar o restaurar la limpieza.
 * **Panel derecho:** guion sincronizado en ambos sentidos con el canvas, glosario de la serie, revisión de notas y vista de la biblia. Al seleccionar un texto se muestra su estilo, si es sugerido, manual o de la guía, y se puede cambiar (D8). La cola enlaza cada incidencia con el elemento y la revisión que el editor puede aprobar.
+* **Repetir un trabajo:** en un texto se puede pedir de nuevo su máscara, su lectura o su traducción. En una página, también la detección y la limpieza. Se conserva el trabajo humano (§4.4), y repetir una traducción sigue §5.1.
+* **Buscar y reemplazar:** en los originales, las traducciones o ambos, en todo el capítulo. Muestra cada cambio antes de hacerlo y permite aplicarlos de uno en uno o todos a la vez, con un solo paso para deshacer. Un texto cambiado pasa a ser humano y vuelve a revisión.
+* **Aplicar un estilo:** el estilo de un texto se puede aplicar a todos los de su tipo, en la página o en el capítulo. Un rasgo fijado a mano en otro texto solo cambia si el editor lo incluye.
+* **Lectura:** vista del capítulo sin herramientas, a una o dos páginas y en el sentido de la obra. La primera página puede ir sola para cuadrar los pares.
+* **Procesos largos:** mientras el pipeline trabaja, el equipo no entra en suspensión. La pantalla sí puede apagarse.
+* Estas cinco funciones son decisión del usuario del 2026-12-30. Sus detalles son precisiones de implementación.
 * **Técnico:**
   * Las imágenes se sirven con un protocolo URI propio (*custom protocol*) o con el *asset protocol* de Tauri, **no** por IPC en base64.
   * Tipos Rust→TS generados automáticamente (`tauri-specta` o `ts-rs`) para que el contrato no se desincronice.
@@ -668,6 +716,7 @@ musubi bench --dataset <dir_privado>               # métricas del §9
 ## 7. Proyectos de referencia
 
 * **Koharu** es una referencia en Rust para la representación de escenas y la rotulación. La versión 0.103.1 declara `MIT OR Apache-2.0` y contiene `koharu-canvas`, `koharu-scene`, `koharu-renderer` y `koharu-psd`. El Sprint 0 documenta qué patrones puede adoptar Musubi y el coste de reutilizar sus crates. El workspace fija `publish = false`. Cualquier incorporación de código requiere fijar la revisión, revisar sus dependencias y conservar los avisos de licencia. [Workspace de Koharu 0.103.1](https://raw.githubusercontent.com/koharu-rs/koharu/0.103.1/Cargo.toml).
+  El [análisis de Koharu](docs/analisis-koharu.md) del 2026-12-30 recoge qué ideas se adoptan, cuáles esperan y por qué.
 * **BallonsTranslator** y **manga-image-translator** sirven de referencia para detección, OCR y limpieza. Musubi se centra en el flujo editorial en español, con guía de estilo, arte original protegido, revisión de notas y aprobación de la rotulación.
 
 ---
@@ -726,15 +775,16 @@ El [plan de trabajo](plan-de-trabajo.md) describe los sprints 0–7, las pruebas
 | D1 | Destino principal de la exportación | `web` primero y por defecto; `print` después | §6.6, Sprint 6 |
 | D2 | Página como imagen al LLM | Desactivado por defecto, con consentimiento aparte; se compara en el Sprint 5 | §6.5 |
 | D3 | Honoríficos | Configurables por serie. Por defecto se conservan y van en minúscula cuando van solos, salvo al inicio de frase | §2.2 |
-| D4 | Proveedor LLM alternativo o local | Adaptador compatible con OpenAI en el Sprint 5; LLM local después del MVP | §6.5 |
+| D4 | Proveedor LLM alternativo o local | Adaptador compatible con OpenAI en el Sprint 5; LLM local después del MVP. D9 la amplía | §6.5 |
 | D5 | Notas al pie | `*` con una nota en la página y números con dos o más; cintillo por página, con opción de agruparlas al final del capítulo | §2.5, §6.6 |
 | D6 | Licencia del proyecto | `MIT OR Apache-2.0` (dual, a elección de quien lo use) | §8, Sprint 0 |
 | D7 | `comic-text-detector` | No se usa; se descarta definitivamente si el umbral adaptativo alcanza las métricas | §6.4, Sprint 3 |
 | D8 | Estilo de rotulación a partir del texto original | Incluido en el MVP (2026-12-23). Se sugieren fuente, color, contorno y demás rasgos antes de traducir, y el tamaño se ajusta al colocar la traducción. El editor decide | §4.3, §6.4, §6.6, Sprint 6 |
+| D9 | Libertad para elegir servicio o modelo | Cada persona elige: API con clave propia, cuenta de un servicio o modelo local, con GPU o sin ella (2026-12-30). El MVP prepara los contratos y ofrece API. Las cuentas, los modelos locales y la lista de servicios llegan después. La CPU sigue siendo suficiente para las funciones obligatorias | §1, §6.4, §6.5, Sprint 5 y [después del MVP](plan-de-trabajo.md#después-del-mvp) |
 
 ### 11.2 Decisiones abiertas y validaciones técnicas
 
-Las decisiones de producto D1–D8 están confirmadas. Una nueva decisión de producto se documenta con el siguiente ID, su motivo y la evidencia para confirmarla. Las siguientes elecciones técnicas se cierran con las pruebas del [plan de trabajo](plan-de-trabajo.md).
+Las decisiones de producto D1–D9 están confirmadas. Una nueva decisión de producto se documenta con el siguiente ID, su motivo y la evidencia para confirmarla. Las siguientes elecciones técnicas se cierran con las pruebas del [plan de trabajo](plan-de-trabajo.md).
 
 | Elección pendiente | Evidencia para decidir |
 |--------------------|------------------------|
@@ -742,6 +792,7 @@ Las decisiones de producto D1–D8 están confirmadas. Una nueva decisión de pr
 | Adaptador PDF y representación de vista previa | **Cerrada en S0.5 (2026-12-03):** `krilla`, vista previa rasterizada por el backend y extracción normativa con `pdftotext -raw`. Evidencia en [la validación del Sprint 0](docs/validacion/sprint-0.md#s05-escena-pdf-y-segmentación-preliminar) |
 | Umbral adaptativo para la máscara de texto | Sprint 3. Informar cobertura y precisión sobre máscaras anotadas y resolver D7 con evidencia. Sprint 4 verifica que la limpieza respeta el área autorizada |
 | Aporte de las imágenes al proveedor remoto | Sprint 5. Comparación pareada con y sin imágenes sobre material autorizado. D2 sigue vigente |
+| Biblia al retraducir un solo texto | Decisión del usuario antes de S5.4. Corregir un original deja obsoleta la biblia. Hay que elegir entre relanzarla antes, con otra petición y posibles aprobaciones retiradas, o permitir la anterior con un aviso. Hasta entonces se exige vigente |
 | Clasificación de la letra original (D8) | Sprint 6. Comparar reglas sobre el trazo con un clasificador local de licencia verificada, sobre recortes anotados, y medir exactitud, confianza y tiempo en CPU |
 
 ---
