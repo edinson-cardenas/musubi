@@ -1,6 +1,7 @@
 //! Máscaras en PNG.
 //!
-//! * Las del proyecto, de 1 bit, que escriben las etapas ([`encode_mask`]).
+//! * Las del proyecto, de 1 bit, que escriben las etapas ([`encode_mask`]) y leen
+//!   las siguientes ([`decode_mask`]).
 //! * Las del corpus de anotaciones (`docs/anotacion.md`), que se pintan con otro
 //!   programa y se guardan en gris de 8 bits, del tamaño de la página. Pueden
 //!   venir de otra persona.
@@ -8,10 +9,17 @@
 use std::io::Cursor;
 
 use musubi_domain::stages::AdapterFailure;
-use musubi_domain::{MaskBitmap, PixelSize};
-use png::{BitDepth, ColorType, Compression, Decoder, Encoder, EncodingError, Filter, Limits};
+use musubi_domain::{MaskBitmap, MaskExtent, PixelSize};
+use png::{
+    BitDepth, ColorType, Compression, Decoder, Encoder, EncodingError, Filter, Limits,
+    Transformations,
+};
 
 const MAX_DECODED_BYTES: u64 = 128 * 1024 * 1024;
+
+/// Tamaño máximo del PNG de una máscara del proyecto: el doble de lo que ocupa la
+/// mayor sin comprimir, por el byte de filtro que lleva cada fila.
+pub(crate) const MAX_MASK_BYTES: u64 = 2 * MAX_DECODED_BYTES / 8 + 1024 * 1024;
 
 /// PNG en gris de 1 bit con los píxeles de una máscara, del tamaño de su
 /// cobertura: blanco es dentro y negro, fuera (§4.2). La misma máscara da
@@ -43,6 +51,40 @@ pub(crate) fn encode_mask(mask: &MaskBitmap) -> Result<Vec<u8>, AdapterFailure> 
         Ok(png)
     };
     write().map_err(|_| AdapterFailure::Other)
+}
+
+/// Lee una máscara de [`encode_mask`] con esa cobertura. El proyecto puede venir
+/// de otra persona: formato y tamaño se comprueban antes de reservar memoria.
+/// `None` si no es una máscara de una página de ese tamaño o está dañada.
+pub(crate) fn decode_mask(bytes: &[u8], extent: MaskExtent, page: PixelSize) -> Option<MaskBitmap> {
+    if !extent.fits_within(page) {
+        return None;
+    }
+    let size = extent.pixel_size(page);
+    let mut decoder = Decoder::new(Cursor::new(bytes));
+    decoder.set_transformations(Transformations::IDENTITY);
+    decoder.set_ignore_text_chunk(true);
+    decoder.set_ignore_iccp_chunk(true);
+    let mut reader = decoder.read_info().ok()?;
+    let info = reader.info();
+    let is_mask = info.color_type == ColorType::Grayscale
+        && info.bit_depth == BitDepth::One
+        && info.trns.is_none()
+        && info.animation_control.is_none()
+        && (info.width, info.height) == (size.width(), size.height());
+    if !is_mask || size.pixel_count() > MAX_DECODED_BYTES {
+        return None;
+    }
+    let mut packed = vec![0; reader.output_buffer_size()?];
+    reader.next_frame(&mut packed).ok()?;
+    // Un archivo cortado después de los píxeles también está dañado.
+    reader.finish().ok()?;
+    let width = size.width() as usize;
+    let mut bits = Vec::with_capacity(width * size.height() as usize);
+    for row in packed.chunks_exact(width.div_ceil(8)) {
+        bits.extend((0..width).map(|x| row[x / 8] & (0x80 >> (x % 8)) != 0));
+    }
+    MaskBitmap::new(extent, page, bits).ok()
 }
 
 /// Medidas de una máscara de texto.
@@ -186,7 +228,7 @@ fn decode(bytes: &[u8], expected: PixelSize) -> Result<Vec<u8>, MaskError> {
 
 #[cfg(test)]
 mod tests {
-    use musubi_domain::{MaskExtent, PixelPoint, PixelRect};
+    use musubi_domain::{PixelPoint, PixelRect};
 
     use super::*;
 
@@ -216,6 +258,29 @@ mod tests {
             assert_eq!(read.dimensions(), (width, height));
             let read: Vec<bool> = read.into_raw().iter().map(|value| *value == 255).collect();
             assert_eq!(read, bits, "{width}x{height}");
+            assert_eq!(decode_mask(&png, extent, page), Some(mask));
         }
+    }
+
+    #[test]
+    fn only_a_complete_one_bit_png_of_that_size_is_read() {
+        let page = PixelSize::new(40, 30).unwrap();
+        let full = MaskExtent::FullPage;
+        let mask = MaskBitmap::new(full, page, vec![true; 1200]).unwrap();
+        let png = encode_mask(&mask).unwrap();
+        assert!(decode_mask(&png, full, page).is_some());
+
+        let other = PixelSize::new(41, 30).unwrap();
+        assert_eq!(decode_mask(&png, full, other), None);
+        let outside = PixelRect::new(PixelPoint { x: 1, y: 0 }, page).unwrap();
+        assert_eq!(decode_mask(&png, MaskExtent::Crop(outside), page), None);
+        for length in [0, 20, png.len() / 2, png.len() - 12, png.len() - 1] {
+            assert_eq!(decode_mask(&png[..length], full, page), None, "{length}");
+        }
+        let mut gray = Cursor::new(Vec::new());
+        image::GrayImage::new(40, 30)
+            .write_to(&mut gray, image::ImageFormat::Png)
+            .unwrap();
+        assert_eq!(decode_mask(&gray.into_inner(), full, page), None);
     }
 }

@@ -1,31 +1,44 @@
-//! Cuántas veces se decodifica cada página al detectar un capítulo (§5, §6.3).
+//! Cuántas veces se decodifica cada página al detectar un capítulo y se resumen sus
+//! cajas al segmentarlo (§5, §6.3).
 //!
-//! Se cuentan los tramos `pipeline.page_image` con un suscriptor para todo el
+//! Se cuentan los tramos de cada trabajo con un suscriptor para todo el
 //! proceso, así que las pruebas y las mediciones de este binario se turnan.
 
 mod support;
 
 use musubi_domain::stages::vision::{
-    DetectInput, DetectOutput, Detection, DetectionClass, Detector, MaskProposal, TextMaskInput,
-    VisionError,
+    BubbleSegmentInput, BubbleSegmenter, DetectInput, DetectOutput, Detection, DetectionClass,
+    Detector, MaskProposal, TextMaskInput, VisionError,
 };
 use musubi_domain::{MaskBitmap, PixelPoint, PixelRect};
-use musubi_pipeline::DetectStage;
+use musubi_pipeline::{BubbleSegStage, DetectStage};
 use support::*;
 
 static DECODED: AtomicUsize = AtomicUsize::new(0);
-/// La tiene quien usa el contador.
+/// Veces que se resumieron las cajas de una página.
+static BOXES_HASHED: AtomicUsize = AtomicUsize::new(0);
+/// La tiene quien usa los contadores.
 static TURN: Mutex<()> = Mutex::new(());
 
-struct CountDecodings;
+struct CountWork;
 
-impl tracing::Subscriber for CountDecodings {
+fn counter(span: &str) -> Option<&'static AtomicUsize> {
+    match span {
+        "pipeline.page_image" => Some(&DECODED),
+        "pipeline.text_boxes" => Some(&BOXES_HASHED),
+        _ => None,
+    }
+}
+
+impl tracing::Subscriber for CountWork {
     fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-        metadata.name() == "pipeline.page_image"
+        counter(metadata.name()).is_some()
     }
 
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        DECODED.fetch_add(1, Ordering::SeqCst);
+    fn new_span(&self, span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        if let Some(counter) = counter(span.metadata().name()) {
+            counter.fetch_add(1, Ordering::SeqCst);
+        }
         tracing::span::Id::from_u64(1)
     }
 
@@ -76,10 +89,17 @@ impl Detector for Grid {
     }
 }
 
+impl BubbleSegmenter for Grid {
+    fn segment(&self, input: &BubbleSegmentInput<'_>) -> Result<Option<MaskProposal>, VisionError> {
+        assert_eq!(input.other_text_boxes.len(), self.0 as usize - 1);
+        Ok(None)
+    }
+}
+
 /// Detecta un capítulo nuevo y devuelve las páginas decodificadas y el tiempo.
 fn detect(pages: usize, regions: u32, size: [u32; 2], limits: [usize; 2]) -> (usize, Duration) {
     let _turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let _ = tracing::subscriber::set_global_default(CountDecodings);
+    let _ = tracing::subscriber::set_global_default(CountWork);
     let folder = tempfile::tempdir().unwrap();
     let input = folder.path().join("entrada");
     std::fs::create_dir(&input).unwrap();
@@ -131,6 +151,45 @@ fn a_page_is_decoded_once_to_detect_it_and_its_masks() {
         let (decoded, _) = detect(6, 5, [200, 300], limits);
         assert_eq!(decoded, 6, "{limits:?}");
     }
+}
+
+/// Tras confirmar cada globo se vuelve a planificar su página. El plan no puede
+/// recorrer todas las cajas por cada región, o una página con miles no terminaría.
+#[test]
+fn the_boxes_of_a_page_are_hashed_once_per_plan() {
+    let _turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _ = tracing::subscriber::set_global_default(CountWork);
+    const REGIONS: u32 = 60;
+    let folder = tempfile::tempdir().unwrap();
+    let input = folder.path().join("entrada");
+    std::fs::create_dir(&input).unwrap();
+    std::fs::write(input.join("1.png"), png(200, 1200, 200)).unwrap();
+    let request = ImportRequest {
+        project: folder.path().join("cap01.musubi"),
+        input,
+        series: None,
+        source_language: SourceLanguage::Japanese,
+        target_language: TargetLanguage::LatinAmericanSpanish,
+        from: None,
+    };
+    let mut project = import_project(&request, &CancellationToken::new())
+        .unwrap()
+        .project;
+    let vision = Arc::new(Grid(REGIONS));
+    let mut orchestrator =
+        Orchestrator::new(PipelineConfig::new(ConcurrencyLimits::new(1, 1).unwrap()));
+    orchestrator
+        .register(DetectStage::new(vision.clone()))
+        .register(BubbleSegStage::new(vision));
+    BOXES_HASHED.store(0, Ordering::SeqCst);
+    let report = orchestrator
+        .run_blocking(&mut project, &RunOptions::default(), None)
+        .unwrap();
+    let regions = REGIONS as usize;
+    assert_eq!(report.executed, 1 + 2 * regions);
+    let hashed = BOXES_HASHED.load(Ordering::SeqCst);
+    // Un plan por confirmación, y los de empezar y terminar.
+    assert!((1..regions + 10).contains(&hashed), "{hashed}");
 }
 
 #[test]

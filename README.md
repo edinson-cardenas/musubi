@@ -10,7 +10,7 @@
 **Traduce y rotula manga al español sin perder el arte original**
 
 <img alt="Estado de la CI" src="https://img.shields.io/github/actions/workflow/status/edinson-cardenas/musubi/ci.yml?branch=main&label=CI&style=for-the-badge">
-<img alt="Avance: 17 de 47 tareas" src="https://img.shields.io/badge/avance-17%20de%2047-ff8a3c?style=for-the-badge">
+<img alt="Avance: 18 de 47 tareas" src="https://img.shields.io/badge/avance-18%20de%2047-ff8a3c?style=for-the-badge">
 <img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-10668c?style=for-the-badge">
 <img alt="Licencia MIT o Apache 2.0" src="https://img.shields.io/badge/licencia-MIT%20%7C%20Apache--2.0-5a1a5c?style=for-the-badge">
 
@@ -190,9 +190,9 @@ Las comprobaciones completas y la preparación del entorno se describen en [docs
 | 0 | Base técnica y pruebas de riesgo | 6 de 6 |
 | 1 | Proyectos, historial, reanudación y CLI | 6 de 6 |
 | 2 | Importación, anotador y corpus de prueba | 3 de 4 |
-| 3 | Detección, OCR japonés y medición | 2 de 6 |
+| 3 | Detección, OCR japonés y medición | 3 de 6 |
 
-De S2.4 están listos el formato del corpus y su exportación, probados con un capítulo real en inglés. Falta completar la muestra anotada. `run` ya detecta globos y textos en CPU. El OCR japonés también se ejecuta en CPU, pero todavía no forma parte del procesamiento. El recorrido completo se prueba con etapas sintéticas hasta que lleguen el OCR, la limpieza y la traducción.
+De S2.4 están listos el formato del corpus y su exportación, probados con un capítulo real en inglés. Falta completar la muestra anotada. `run` ya detecta globos y textos en CPU y calcula sus máscaras. El OCR japonés también se ejecuta en CPU, pero todavía no forma parte del procesamiento. El recorrido completo se prueba con etapas sintéticas hasta que lleguen el OCR, la limpieza y la traducción.
 
 <details>
 <summary>Detalle por tarea</summary>
@@ -217,6 +217,7 @@ De S2.4 están listos el formato del corpus y su exportación, probados con un c
 | S2.4 Corpus y prueba de capítulo completo | Abierta: falta completar la muestra |
 | S3.1 Adaptador de inferencia y modelos de visión | Verificada |
 | S3.2 Detección y máscaras de texto | Verificada |
+| S3.3 Segmentación de globos | Verificada |
 
 </details>
 

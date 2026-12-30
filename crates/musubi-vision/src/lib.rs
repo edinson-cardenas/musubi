@@ -8,6 +8,7 @@
 //! - [`comic_detector`]: cajas de globos y textos.
 //! - [`manga_ocr`]: codificador, atención cruzada y paso del descodificador.
 //! - [`detector`]: adaptador del dominio, con carga diferida y máscara de texto.
+//! - [`ClassicBubbleSegmenter`]: interior de los globos, sin modelo.
 //! - [`identity`]: modelo mínimo para ensayar la instalación.
 //!
 //! **Bloqueo.** Cargar la biblioteca, abrir un modelo, ejecutarlo y consultar su
@@ -23,12 +24,14 @@ pub mod detector;
 pub mod identity;
 pub mod manga_ocr;
 
+mod bubble;
 mod detections;
 mod known;
 mod lazy;
 mod model;
 mod onnx;
 mod provider;
+mod raster;
 mod resize;
 mod resource;
 mod runtime;
@@ -38,6 +41,7 @@ mod text_mask;
 #[cfg(test)]
 mod tests;
 
+pub use bubble::{BUBBLE_SEG_VERSION, ClassicBubbleSegmenter};
 pub use detector::ComicTextDetector;
 pub use known::{CheckError, Mismatch};
 pub use lazy::{InferenceConfig, LoadError, default_threads};

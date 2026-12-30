@@ -34,6 +34,9 @@ fn it_shows_the_chapter_and_each_page_without_changing_them() {
         "Contenido: 3 regiones, 0 viñetas, 3 notas",
         "ocr: 3 vigentes",
         "effective_classification: 3 pendientes",
+        // Las etapas de prueba no proponen ninguna máscara.
+        "Incidencias: sin máscara de globo (3), sin máscara de texto (3)",
+        "página 1, región 1: pendiente, sin máscara de globo, sin máscara de texto",
         "Conflictos: ninguno",
         "Revisión: pendiente (6)",
         "Recursos: completos",

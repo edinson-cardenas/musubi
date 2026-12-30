@@ -1,6 +1,7 @@
 //! Las pruebas con modelos reales leen `models/downloads` y comparten la
 //! biblioteca, los hilos y los modelos abiertos, que son únicos por proceso.
 
+mod bubble;
 mod constants;
 mod detections;
 mod detector;
@@ -13,6 +14,7 @@ mod outline;
 mod resize;
 mod tensors;
 mod text_mask;
+mod window;
 
 use std::fmt::Display;
 use std::num::NonZeroU16;

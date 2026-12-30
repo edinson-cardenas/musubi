@@ -17,7 +17,7 @@
 //! **Etapas sin despacho.** La importación escribe las unidades `Ingest`, una
 //! por página, y [`compute_plan`] no las incluye. `Export` conserva huella y
 //! plan, pero la ejecución difiere su despacho (`UnitOutcome::DeferredExport`)
-//! hasta que S6.6 valide la instantánea aprobada y la confirmación de páginas
+//! hasta que S6.4 valide la instantánea aprobada y la confirmación de páginas
 //! sin rotulación.
 //!
 //! **Edición y aprobación (S1.5).** [`editorial`] aplica los comandos del
@@ -25,6 +25,7 @@
 #![forbid(unsafe_code)]
 
 pub mod authorization;
+mod bubble_seg;
 pub mod cancel;
 mod canonical;
 pub mod config;
@@ -37,12 +38,14 @@ pub mod fingerprint;
 mod images;
 mod import;
 mod interval;
+mod issues;
 mod location;
 mod mask;
 mod models;
 pub mod orchestrator;
 mod page_image;
 pub mod progress;
+mod region_mask;
 pub mod report;
 mod run;
 pub mod stages;
@@ -51,6 +54,7 @@ pub mod unit;
 mod view;
 
 pub use authorization::AuthorizationHandle;
+pub use bubble_seg::BubbleSegStage;
 pub use cancel::CancellationToken;
 pub use config::{
     ConcurrencyLimits, ConfigError, FontSpec, PipelineConfig, StageSettings, StageVersion,
@@ -102,11 +106,11 @@ pub use musubi_domain::stages::ingest::{
     OpenedSource, PageFailure, PageNotices, PdfExtraction, PdfFailure, PdfPageInfo, ProfileOutcome,
     SourceLocator, SourcePage, UnsupportedVariant,
 };
-pub use musubi_domain::stages::vision::{Detection, DetectionClass, Detector};
+pub use musubi_domain::stages::vision::{BubbleSegmenter, Detection, DetectionClass, Detector};
 pub use musubi_domain::{
     AssetRole, AutomaticProvenance, BackgroundTreatment, ChapterId, CulturalNote, EditorialText,
-    ElementRef, FieldState, Fingerprint, Issue, LlmFlag, NoteAnchor, NoteDisposition, NoteId,
-    PageContent, PageDimensions, PageId, PanelId, PhysicalSize, PixelSize, Point, Polygon,
+    ElementRef, FieldState, Fingerprint, Issue, LlmFlag, MaskExtent, NoteAnchor, NoteDisposition,
+    NoteId, PageContent, PageDimensions, PageId, PanelId, PhysicalSize, PixelSize, Point, Polygon,
     Proposal, Rect, RegionGeometry, RegionId, RegionKind, ResolutionOrigin, SourceLanguage,
     StageKind, TargetLanguage, TextRegion, Tracked, UnitResult, UnitScope, UnitState, UnitStatus,
 };

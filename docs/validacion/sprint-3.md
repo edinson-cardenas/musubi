@@ -107,7 +107,7 @@ El pico de memoria con los cuatro abiertos y en uso fue de 673 MiB. Los tiempos 
 - `text_bubble` entra como `DialogueBubble` y `text_free` como `SfxFloating`, que no se limpia, hasta que S3.4 clasifique. Las cajas `bubble` no son regiones.
 - Todas las cajas se guardan en un recurso `detections` de la unidad de página, para S3.3, S3.4 y S3.6. La migración 6 de `project.sqlite` admite ese rol.
 - La máscara de cada región es una unidad aparte, con su propia versión: mover una caja solo repite su máscara. Se omite si la región es `Ignore` o la máscara es una decisión humana.
-- Si no hay una máscara utilizable se retira la automática. `MissingTextMask` se registra en S3.3.
+- Si no hay una máscara utilizable se retira la automática. `MissingTextMask` llega en [S3.3](#s33-segmentación-de-globos).
 - El modelo se carga en la primera detección, con la mitad de los hilos lógicos y 4 como máximo. Sin modelo, la unidad no queda como fallida.
 - Límites del adaptador: un lado de más de 65 536 px es un error de esa página, y una caja de más de 16 Mpx, o con un lado de más de 65 536 px, se queda sin máscara. La memoria del redimensionado depende de la salida y no del alto de la página. Son límites técnicos; la ingesta sigue aceptando esas páginas.
 - El borde del globo o de la viñeta que corta la caja se quita de la máscara si está separado del texto. Si no se distingue con seguridad, se conserva y la máscara es `Provisional`.
@@ -129,10 +129,7 @@ El pico de memoria con los cuatro abiertos y en uso fue de 673 MiB. Los tiempos 
 **Revisiones.** `spec-conformance`, `rust-quality`, `test-qa` y `security-privacy` aprueban. En la primera ronda, seguridad y calidad no aprobaron por la memoria del redimensionado y de la máscara. En la segunda, calidad no aprobó porque una nota archivada podía seguir visible tras un conflicto. Las tres cosas están corregidas y con pruebas.
 
 **Pendiente.**
-- S3.3: incluir en la máscara el contorno de las letras, que se limpia con ellas (decisión del usuario del 2026-12-29). Hoy queda fuera y la máscara es `Provisional`.
-- S3.3: `MissingTextMask` debe cubrir también la caja que se queda sin máscara por su tamaño. Hoy solo hay un aviso en el registro, sin región.
 - Antes de S3.4: decidir qué hacer con una página que la ingesta admite y `detect` no, como una tira muy larga. Se puede rechazar o dividir al importar, o permitir continuar con regiones manuales (§6.3 no limita el lado).
-- S3.3: `bubble_seg` debe incluir el recurso `detections` en sus dependencias y en su huella cuando lo lea.
 - S3.4: repetir `detect` vuelve a proponer el tipo inicial y pisaría el de `classify`. Hay que usar el tipo detectado solo al crear la región y hacer que `classify` dependa de la detección de la página.
 - S3.4: al quitar un duplicado se pierde la duda entre `text_bubble` y `text_free`.
 - S3.6: medir con páginas reales el umbral de confianza, las constantes de la máscara y las cajas que abarcan otros textos ya detectados.
@@ -144,3 +141,68 @@ El pico de memoria con los cuatro abiertos y en uso fue de 673 MiB. Los tiempos 
 - El informe JSON no distingue una página demasiado grande de un fallo que se resuelve repitiendo.
 - La huella no incluye los hilos, el proveedor ni la versión de ONNX Runtime. Hay que decidirlo antes de publicar resultados con aceleradores (§5).
 - Las detecciones sustituidas siguen en disco hasta que exista la compactación.
+
+## S3.3 Segmentación de globos
+
+**Estado.** Verificada con muestras dibujadas. Los umbrales se miden con páginas reales en S3.6.
+
+**Diseño.**
+- `bubble_seg` es una unidad por región, con visión clásica y sin modelo. No se ejecuta si la región es `Ignore` o la máscara es una decisión humana.
+- Una máscara es `Usable` si el contorno está cerrado, contiene el texto y no se detecta ninguna duda. Un hueco del contorno se cierra si no pasa del 30 % de la anchura del globo, pero solo es apto si mide unos 4 px o si la línea rota tiene dibujo por fuera, junto al hueco, y no entra nada. Los demás son `Provisional`. Ante una duda es `Provisional` o no hay máscara, y el editor recibe `MissingBubbleMask`.
+- La etapa no da confianza numérica: la aptitud cumple esa función.
+- Los globos unidos se separan por el estrechamiento, en cualquier dirección. Hasta el 30 % de la anchura del globo más estrecho, el corte es apto. Desde el 80 % es un solo globo con dos textos, que comparten máscara. Entre los dos, o si el corte atraviesa un texto, es `Provisional`.
+- Un globo que no se puede cerrar da una elipse `Provisional`, que no habilita la limpieza. Un fondo complejo no da máscara, salvo que el globo esté cerrado y no haya dudas en los cuellos: entonces es `Provisional`.
+- Sin caja de globo solo vale un recuadro cerrado: ni una viñeta ni la página cuentan.
+- La caja de globo de una región es la que más cubre su texto, con un mínimo del 50 %. A igualdad, la menor. Una región manual sin detección se busca sin caja.
+- La huella de cada unidad incluye las cajas de globo de la página, así que volver a detectar solo repite las máscaras si las cajas cambian.
+- `MissingBubbleMask` y `MissingTextMask` se calculan al leer el proyecto y no se guardan. Aparecen y desaparecen con la máscara o el tipo, también al deshacer. No aparecen mientras la unidad está pendiente, ni si queda una máscara `Usable` anterior con la unidad obsoleta o fallida: S6.4 debe leerlas del resumen y exigir además que `detect` y `bubble_seg` estén vigentes.
+- El contorno de las letras entra en su máscara salvo donde se confunde con el fondo (decisión del usuario del 2026-12-29). Solo es `Usable` sobre un fondo de otro color, sin trama ni dibujo del color del contorno al lado. `TEXT_MASK_VERSION` pasa a 2 y las máscaras automáticas se recalculan.
+- Límites: 16 Mpx y 65 536 px de lado por ventana. Por encima no hay máscara y queda la incidencia.
+
+**Evidencia** (2026-12-30, Intel Core i5-13420H, muestras dibujadas; ninguna es real).
+
+| Globo | Aptitud | IoU |
+|-------|---------|-----|
+| Cerrado, claro u oscuro, con rabillo o de nube | `Usable` | ≥ 0,994 |
+| Con trama de 5, 6 o 9 px | `Usable` | ≥ 0,970 |
+| Dos unidos, en horizontal, vertical o diagonal | `Usable` | ≥ 0,984 |
+| Tres unidos; la referencia no incluye los cuellos | `Usable` | ≥ 0,905 |
+| Unidos por un cuello ancho | `Provisional` | 0,994 |
+| Dos textos en un globo | `Usable` | 0,995 |
+| Contorno con un hueco de 3 a 20 px y dibujo por fuera de la línea | `Usable` | 0,995 |
+| Contorno con un hueco de 6 px o más y papel o trama clara por fuera | `Provisional` | – |
+| Abierto, con elipse | `Provisional` | 0,926 |
+| Recuadro sin caja, recto, redondeado o girado | `Usable` | ≥ 0,992 |
+| Texto libre, viñeta o fondo complejo | Sin máscara | – |
+
+| Contorno de letras | Aptitud | Cobertura | Precisión |
+|--------------------|---------|-----------|-----------|
+| Fondo liso, 3 y 5 px | `Usable` | 1,000 | 1,000 |
+| Fondo liso, 1,5 px | `Provisional` | 0,991 | 1,000 |
+| Trama, 3 y 5 px | `Provisional` | ≥ 0,930 | ≥ 0,935 |
+| Rayas, 3 y 5 px | `Provisional` | ≥ 0,984 | ≥ 0,926 |
+| Dibujo del mismo color pegado | `Provisional` | 1,000 | ≥ 0,937 |
+
+- 1500 globos al azar, en una medición aparte que no se guarda en el repositorio y con la que se ajustaron los umbrales: 787 `Usable`. Ninguno toma dibujo ni trama de fuera, y los 540 con el contorno cerrado no toman nada. Sin la regla de los huecos eran 1140, 169 de ellos con algo de fuera y 10 con puntos de trama. A cambio, 197 de los 431 globos rotos que estaban bien resueltos pasan a `Provisional`.
+- De 1440 máscaras de letras sin contorno, también en una medición aparte, 1360 son iguales a las de la versión 1. Las otras 80 son `Provisional` en las dos: 64 mejoran y 16 empeoran.
+- Globo normal en una página de 1764×2508, en `release`: 46–59 ms y 4,2 MiB. Sin caja, 83–97 ms y 7,8 MiB. Con 16 Mpx, hasta 5,3 s y 283 MiB; en una medición anterior, con el equipo ocupado, un caso tardó 7,8 s.
+- `run --until bubble_seg` sobre `color.png`: los dos globos salen aptos, con más del 95 % de su interior, y no hay incidencias.
+- Errores introducidos a propósito que las pruebas detectan: la anchura de un cuello claro subida al 45 %, un lóbulo sin texto que nunca es dudoso, la elipse como `Usable`, las cajas de la página fuera de la huella y una región aprobada sin máscara apta que deja de bloquear la publicación.
+- Código final: 1298 pruebas del workspace correctas, 0 fallos y 14 omitidas, y 94 de la interfaz. Formato, Clippy, documentación y Cargo Deny 0.22.2 correctos. El grafo de `cargo metadata --locked` cumple §3.1 y `Cargo.lock` no cambia.
+
+**Revisiones.** `spec-conformance`, `rust-quality`, `test-qa` y `security-privacy` aprueban. En la primera ronda, `test-qa` no aprobó por falta de pruebas de los límites, y seguridad pidió acotar el coste de planificar una página con miles de regiones. Al añadir las pruebas se vio que un contorno roto podía dejar entrar trama en una máscara `Usable`, y la regla se hizo más estricta. En la segunda, calidad encontró que un globo pegado al borde de la página se tomaba por roto. Todo está corregido y con pruebas.
+
+**Pendiente.**
+- Un globo con el contorno roto todavía puede ser `Usable` con algo de fondo blanco de fuera: 13 de los 787, 11 con más de 100 px y 755 como máximo, y 2334 en un caso preparado. Con líneas 2,5 veces más gruesas, uno tomó también 2 px de dibujo. Junto al borde de la página, 3 globos rotos tomaron entre 4 y 8 px de trama, en una batería de miles de casos que no se completó. La limpieza parte de la máscara del texto (§6.4), pero un globo de más deja de excluir los trazos que esa máscara haya tomado y altera el espacio de rotulación.
+- S3.6: medir cuántos globos reales tienen el contorno roto, cuántas máscaras `Usable` tienen píxeles de fuera y cuántos son, no solo el IoU. Con ello hay que fijar la tolerancia antes de S4.2.
+- La regla de los huecos solo reconoce líneas de hasta 8 px de grosor. Con líneas más gruesas, un hueco puede pasar por bueno. Los umbrales son píxeles fijos y no dependen de la resolución.
+- Si la línea del globo está pegada al borde de la página y la máscara de texto también la marca, hasta 4 px de esa línea pueden entrar en el globo. Se ha visto al leer el código y no se ha reproducido.
+- S3.6: medir con páginas reales todos los umbrales de globos y del contorno de letras. Están ajustados con muestras dibujadas.
+- S3.6: en 16 de esas 1440 máscaras la cobertura baja del 99 % a cerca del 30 %, sobre todo si la caja recorta letras pequeñas sobre gris liso. Exigir más letras completas las arregla, pero empeora 72 de 1020 textos con contorno real.
+- Los contornos de letra de 1 a 1,5 px sobre trama o rayas no se detectan.
+- Una viñeta blanca pequeña, sin dibujo y casi llena de texto se toma por recuadro.
+- Una región `Ignore` sigue separando globos unidos. Hay que medir si conviene con páginas reales.
+- Una máscara humana totalmente negra no se reconoce como vacía. Se resuelve con el pincel del editor completo.
+- Una trama en rejilla recta con puntos de 2 px y separación de 6 px no se reconoce como trama. Es anterior a S3.3.
+- El peor caso de 16 Mpx no se puede cancelar a mitad, y no hay un máximo de regiones por página: un proyecto preparado a propósito puede tardar horas. Cada región vuelve a leer su máscara de texto y las detecciones de la página.
+- Tras cada confirmación se vuelven a planificar todas las unidades de la página. Es anterior a S3.3 y solo se nota con miles de regiones.

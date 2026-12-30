@@ -38,7 +38,7 @@ pub enum UnitOutcome {
     PendingRelaunch,
     /// Etapa remota diferida por `local_only`.
     DeferredRemote,
-    /// `Export` no se despacha hasta que S6.6 valide la instantánea
+    /// `Export` no se despacha hasta que S6.4 valide la instantánea
     /// aprobada y la página sin rotulación.
     DeferredExport,
     /// Resultado descartado porque la ejecución se canceló.

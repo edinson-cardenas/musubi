@@ -4,8 +4,8 @@ mod support;
 
 use musubi_domain::reconcile::{PanelDetection, RegionDetection};
 use musubi_pipeline::{
-    EditorialCommand, EffectiveReview, FieldEdit, Issue, LlmFlag, NoteEdit, OptionalFieldEdit,
-    ProjectSummary, QueueItem, QueueTarget, RegionEdit, ReviewTarget,
+    EditedMask, EditorialCommand, EffectiveReview, FieldEdit, Issue, LlmFlag, NoteEdit,
+    OptionalFieldEdit, ProjectSummary, QueueItem, QueueTarget, RegionEdit, ReviewTarget,
 };
 use musubi_store::{AssetProblemKind, CheckDepth, SystemIdGenerator};
 use support::chain::ART_BYTES;
@@ -226,8 +226,6 @@ fn an_approved_element_stays_in_the_queue_while_something_blocks_it() {
         Issue::Overflow,
         Issue::LayoutCollision,
         Issue::MissingGlyph,
-        Issue::MissingTextMask,
-        Issue::MissingBubbleMask,
         Issue::ProtectedArtOverlap,
         Issue::NoSfxAnchor,
         Issue::NoteConflict,
@@ -260,6 +258,92 @@ fn an_approved_element_stays_in_the_queue_while_something_blocks_it() {
     // El mismo conflicto no aparece dos veces.
     let repeated = |item: &QueueItem| matches!(item.target, QueueTarget::Conflict(_));
     assert!(!summary.queue.iter().any(repeated));
+}
+
+/// Las incidencias de las máscaras se calculan. Aprobar la región no las acepta: lo
+/// que falta es la máscara (§6.4).
+#[test]
+fn an_approved_region_without_a_usable_mask_still_blocks_publication() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Mask {
+        Provisional,
+        Absent,
+    }
+    for (role, issue, mask) in [
+        (
+            AssetRole::BubbleMask,
+            Issue::MissingBubbleMask,
+            Mask::Provisional,
+        ),
+        (
+            AssetRole::BubbleMask,
+            Issue::MissingBubbleMask,
+            Mask::Absent,
+        ),
+        (
+            AssetRole::TextMask,
+            Issue::MissingTextMask,
+            Mask::Provisional,
+        ),
+        (AssetRole::TextMask, Issue::MissingTextMask, Mask::Absent),
+    ] {
+        let mut desk = Desk::new();
+        let bubble = desk.chain.bubble(0);
+        let page = desk.chain.pages[0];
+        let target = ReviewTarget::Region(bubble);
+        let assets = desk.chain.project.assets();
+        let doubtful = assets.publish(page, b"dudosa").unwrap();
+        let painted = assets.publish(page, b"pintada").unwrap();
+        desk.chain.edit(|writer| {
+            writer.confirm_asset(&doubtful)?;
+            writer.update_region(bubble, |region| {
+                let mut field = match role {
+                    AssetRole::TextMask => region.text_mask_mut(),
+                    _ => region.bubble_mask_mut(),
+                };
+                let _ = match mask {
+                    Mask::Provisional => field.propose(Proposal::new(
+                        mask_ref(&doubtful, role, MaskQuality::Provisional),
+                        AutomaticProvenance::Heuristic,
+                    )),
+                    Mask::Absent => field.retract_proposal(),
+                };
+                Ok(())
+            })
+        });
+        desk.run();
+        desk.approve(target);
+        let before = summary(&desk);
+        let item = find(&before, target).expect("sigue en la cola");
+        assert_eq!(item.status, Some(EffectiveReview::Approved));
+        assert_eq!(item.issues, [issue], "{role:?} {mask:?}");
+        assert!(item.blocks_publication, "{role:?} {mask:?}");
+
+        let decision = match mask {
+            Mask::Provisional => OptionalFieldEdit::Confirm,
+            Mask::Absent => OptionalFieldEdit::Set(EditedMask {
+                asset: painted,
+                extent: MaskExtent::FullPage,
+            }),
+        };
+        desk.edit_region(
+            bubble,
+            match role {
+                AssetRole::TextMask => RegionEdit::TextMask(decision),
+                _ => RegionEdit::BubbleMask(decision),
+            },
+        );
+        let after = summary(&desk);
+        assert!(!after.chapter.issues.contains_key(&issue));
+        if let Some(item) = find(&after, target) {
+            assert!(!item.blocks_publication, "{role:?} {mask:?}");
+        }
+        desk.run();
+        if desk.status(target) != EffectiveReview::Approved {
+            desk.approve(target);
+        }
+        assert_eq!(find(&summary(&desk), target), None, "{role:?} {mask:?}");
+    }
 }
 
 #[test]

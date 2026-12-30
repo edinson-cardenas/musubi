@@ -10,9 +10,13 @@
 //! su PNG, de hasta 257 MiB. Con los límites por defecto, dos páginas y dos
 //! hilos, son 770 MiB como mucho si cada unidad pide solo sus páginas y no
 //! retiene más de una. Es el máximo de estas imágenes, no el de la ejecución: a
-//! él se suma lo que use cada etapa, como el modelo y las copias reducidas de la
-//! página en la detección o los planos de la máscara de texto, que están en
-//! `musubi_vision::detector`.
+//! él se suma lo que use cada etapa:
+//!
+//! * El modelo y las copias reducidas de la página en la detección, y los planos de
+//!   la máscara de texto (`musubi_vision::detector` y `musubi_vision::text_mask`).
+//! * Hasta unos 285 MiB de planos por cada tarea de `bubble_seg`
+//!   (`musubi_vision::bubble`), más la máscara de texto que lee, de un byte por
+//!   píxel: hasta 128 MiB si el editor pintó una del tamaño de la página.
 //!
 //! [`pages_in_flight`]: crate::ConcurrencyLimits::pages_in_flight
 
@@ -89,6 +93,11 @@ impl PageImages {
         if let Some(index) = slots.iter().position(|slot| slot.source == *page.source()) {
             slots[..=index].rotate_right(1);
         }
+    }
+
+    /// Lee otro recurso, sin recordarlo.
+    pub(crate) fn read(&self, asset: &AssetRef, max_bytes: u64) -> Result<Vec<u8>, StoreError> {
+        self.reader.read_within(asset, max_bytes)
     }
 
     fn slot(&self, source: AssetRef, size: PixelSize) -> Arc<Slot> {

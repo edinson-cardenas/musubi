@@ -34,6 +34,9 @@
 //!   y los ajustes del detector. La de una región, su caja y la versión de la
 //!   máscara de texto; si la máscara es del editor o la región es `Ignore`, solo
 //!   que se omite.
+//! * `bubble_seg` depende de la detección de su página solo por las cajas de los
+//!   globos, que resume el resultado de esa unidad: otra confianza no lo repite.
+//!   Se omite como la máscara de texto.
 //! * La clasificación efectiva no escribe `region.kind`: su resultado es un
 //!   `UnitResult::Digest` hasta que S5.3 defina su formato, o ninguno si
 //!   confirma el tipo guardado en la región sin dudas sobre la limpieza. Así
@@ -56,15 +59,15 @@
 //! la importación, con la huella del archivo original como clave, y no cambian
 //! después. Las demás etapas leen el recurso de origen de la página. `Export`
 //! conserva su huella y su plan, pero la ejecución no lo despacha hasta que
-//! S6.6 valide la instantánea aprobada.
+//! S6.4 valide la instantánea aprobada.
 
 use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
 
 use musubi_domain::{
     ChapterContent, CulturalNote, Fingerprint, MaskRef, NoteAnchor, NoteDestination,
-    NoteDisposition, OptionalField, PageContent, PageId, Panel, RegionId, RegionKind, StageKind,
-    StyleGuide, TextRegion, Tracked, UnitResult, UnitScope,
+    NoteDisposition, OptionalField, PageContent, PageId, Panel, Rect, RegionId, RegionKind,
+    StageKind, StyleGuide, TextRegion, Tracked, UnitResult, UnitScope,
 };
 use musubi_store::{FingerprintHasher, SeriesSnapshot, StoredUnit};
 
@@ -151,6 +154,18 @@ pub(crate) fn skips_text_mask(region: &TextRegion) -> bool {
     *region.kind().value() == RegionKind::Ignore || region.text_mask().is_human_decision()
 }
 
+/// Como [`skips_text_mask`], para la máscara de globo.
+pub(crate) fn skips_bubble_mask(region: &TextRegion) -> bool {
+    *region.kind().value() == RegionKind::Ignore || region.bubble_mask().is_human_decision()
+}
+
+/// Cajas de las regiones de la página, en un orden fijo.
+pub(crate) fn text_boxes(page: &PageContent) -> impl Iterator<Item = (RegionId, Rect)> {
+    by_id(page)
+        .into_iter()
+        .map(|region| (region.id(), region.geometry().value().bbox()))
+}
+
 /// Cálculo del plan sobre una lectura del capítulo. Cada huella se calcula
 /// una vez, cuando se pide.
 pub(crate) struct Planner<'a> {
@@ -166,6 +181,8 @@ pub(crate) struct Planner<'a> {
     script: OnceCell<Fingerprint>,
     linguistic: OnceCell<Fingerprint>,
     notes: OnceCell<Vec<PlacedNote<'a>>>,
+    /// Resumen de las cajas de cada página.
+    text_boxes: RefCell<BTreeMap<PageId, Fingerprint>>,
     keys: RefCell<BTreeMap<UnitKey, Option<Fingerprint>>>,
 }
 
@@ -199,6 +216,7 @@ impl<'a> Planner<'a> {
             script: OnceCell::new(),
             linguistic: OnceCell::new(),
             notes: OnceCell::new(),
+            text_boxes: RefCell::new(BTreeMap::new()),
             keys: RefCell::new(BTreeMap::new()),
         }
     }
@@ -384,6 +402,12 @@ impl<'a> Planner<'a> {
         };
         let page = |id: &PageId| self.page_index.get(id).copied();
         match (key.stage, &key.scope) {
+            (StageKind::BubbleSeg, UnitScope::Region(id)) => self
+                .region(*id)
+                .filter(|(_, region)| !skips_bubble_mask(region))
+                .map(|(page, _)| page_detection_key(page))
+                .into_iter()
+                .collect(),
             (StageKind::EffectiveClassification, _) => vec![self.bible_key()],
             (StageKind::Budget, UnitScope::Region(id)) => vec![effective_key(*id)],
             (StageKind::Clean | StageKind::SfxAnchor, UnitScope::Page(id)) => {
@@ -432,13 +456,20 @@ impl<'a> Planner<'a> {
             .dependencies(key)
             .into_iter()
             .filter(|dependency| remote || !dependency.stage.is_remote())
+            // Se añade abajo, con la geometría.
+            .filter(|dependency| dependency.stage != StageKind::Detect)
             .map(|key| Requirement {
                 key,
                 strict: remote,
             })
             .collect();
         let geometry = |page: &PageContent, region: &TextRegion| {
-            (!region.geometry().is_protected())
+            // La caja del editor no espera a la detección. Su globo solo si la
+            // página ya tuvo una: sin ella, se segmenta sin su ayuda.
+            let reads_bubbles = key.stage == StageKind::BubbleSeg
+                && !skips_bubble_mask(region)
+                && self.states.with_result(&page_detection_key(page)).is_some();
+            (!region.geometry().is_protected() || reads_bubbles)
                 .then(|| (StageKind::Detect, UnitScope::Page(page.page.id())))
         };
         let mut producer = |stage: StageKind, scope: UnitScope, strict: bool| {
@@ -466,6 +497,7 @@ impl<'a> Planner<'a> {
             ) => {
                 if let Some((page, region)) = region(id) {
                     let masks = match key.stage {
+                        StageKind::BubbleSeg if skips_bubble_mask(region) => [None, None],
                         StageKind::BubbleSeg => [text_mask(region), None],
                         StageKind::Classify => [text_mask(region), bubble_mask(region)],
                         _ => [None, None],
@@ -776,6 +808,23 @@ impl<'a> Planner<'a> {
         hash_typography_config(h, self.config.typography());
     }
 
+    /// Cajas de todas las regiones de una página. Se resumen una vez por plan: una
+    /// página puede tener miles y cada una depende de las demás.
+    fn text_boxes(&self, page: &PageContent) -> Fingerprint {
+        let id = page.page.id();
+        if let Some(known) = self.text_boxes.borrow().get(&id) {
+            return *known;
+        }
+        let _span = tracing::trace_span!("pipeline.text_boxes", page = %id).entered();
+        let mut h = FingerprintHasher::new("musubi.pipeline.text_boxes");
+        for (_, bbox) in text_boxes(page) {
+            hash_rect(&mut h, bbox);
+        }
+        let boxes = h.finish();
+        self.text_boxes.borrow_mut().insert(id, boxes);
+        boxes
+    }
+
     // -- Huellas de cada etapa ---------------------------------------------
 
     /// De la máscara, que esta unidad escribe, y del tipo solo entra si se
@@ -791,17 +840,32 @@ impl<'a> Planner<'a> {
         hash_rect(h, region.geometry().value().bbox());
     }
 
+    /// Se omite como en [`Self::hash_text_mask`]. La viñeta no entra: la asigna una
+    /// etapa posterior.
     fn hash_bubble_seg(&self, h: &mut FingerprintHasher, page: &PageContent, region: &TextRegion) {
+        if skips_bubble_mask(region) {
+            h.text("skipped");
+            return;
+        }
         hash_page_image(h, page);
-        hash_geometry(h, region.geometry().value());
+        // El cálculo no lee el contorno.
+        hash_rect(h, region.geometry().value().bbox());
         hash_value(h, region.text_mask(), hash_mask_ref);
-        // Las cajas de los otros textos separan globos unidos (§6.4). La
-        // viñeta no entra: la asigna una etapa posterior.
-        for other in by_id(page) {
-            if other.id() != region.id() {
-                h.text("other-region");
-                hash_rect(h, other.geometry().value().bbox());
+        // Las cajas de los otros textos separan globos unidos (§6.4).
+        h.text("text-boxes");
+        h.fingerprint(self.text_boxes(page));
+        h.text("detected-bubbles");
+        match self.current(&page_detection_key(page)) {
+            // Los globos de la página, sin las demás cajas ni las confianzas.
+            Some(StoredUnit {
+                result: UnitResult::Digest(bubbles),
+                ..
+            }) => {
+                h.text("current");
+                h.fingerprint(*bubbles);
             }
+            // Las detecciones de versiones anteriores no tienen ese resumen.
+            _ => self.hash_dependency(h, &page_detection_key(page)),
         }
     }
 
@@ -1185,6 +1249,10 @@ fn hash_mask(h: &mut FingerprintHasher, mask: &OptionalField<MaskRef>) {
 
 fn allows_cleaning(mask: &OptionalField<MaskRef>) -> bool {
     mask.tracked().is_some_and(Tracked::allows_cleaning)
+}
+
+fn page_detection_key(page: &PageContent) -> UnitKey {
+    UnitKey::new(StageKind::Detect, UnitScope::Page(page.page.id()))
 }
 
 fn effective_key(region: RegionId) -> UnitKey {

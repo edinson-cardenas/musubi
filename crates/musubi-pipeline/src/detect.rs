@@ -7,25 +7,24 @@
 //! * **Región.** La máscara se calcula en la caja efectiva, que el editor puede
 //!   haber movido. Cambiarla no repite la detección de la página.
 //!
-//! La incidencia `MissingTextMask` no se registra aquí: lo hace `bubble_seg` en
-//! S3.3, que sabe si la región necesita la máscara.
+//! Una región sin máscara de texto que habría que limpiar tiene la incidencia
+//! `MissingTextMask`, que no se guarda: se calcula al leer (`issues.rs`).
 
 use std::sync::Arc;
 
 use musubi_domain::reconcile::RegionDetection;
 use musubi_domain::stages::vision::{
-    DetectInput, Detection, DetectionClass, Detector, InvalidVisionInput, MaskProposal,
-    TextMaskInput, VisionError,
+    DetectInput, Detection, DetectionClass, Detector, TextMaskInput,
 };
 use musubi_domain::{
-    AssetRef, AssetRole, AutomaticProvenance, Confidence, MaskExtent, MaskQuality, MaskRef, PageId,
-    PixelSize, Proposal, RegionGeometry, RegionId, RegionKind, StageKind, UnitScope,
+    AssetRole, AutomaticProvenance, Fingerprint, PageId, Proposal, RegionGeometry, RegionId,
+    RegionKind, StageKind, UnitResult, UnitScope,
 };
 use musubi_store::{ChapterWriter, PublishedAsset, StoreError, SystemIdGenerator};
 
 use crate::detections::PageDetections;
 use crate::fingerprint::skips_text_mask;
-use crate::mask::encode_mask;
+use crate::region_mask::{MaskField, RegionMask, region_of, stage_error};
 use crate::stages::{ProducedAsset, StageDriver, StageError, StageInput, StageOutcome};
 
 /// Ejecutor de `detect` con cualquier detector.
@@ -65,6 +64,7 @@ impl DetectStage {
         Ok(PageBoxes {
             page_id,
             stored: found.encode().map_err(rejected)?,
+            bubbles: found.bubbles_digest(),
             regions: found.detections().iter().filter_map(region).collect(),
         })
     }
@@ -73,43 +73,25 @@ impl DetectStage {
         &self,
         input: &StageInput<'_>,
         region_id: RegionId,
-    ) -> Result<TextMask, StageError> {
-        let (page, region) = input
-            .chapter
-            .pages
-            .iter()
-            .find_map(|page| {
-                let region = page
-                    .regions
-                    .iter()
-                    .find(|region| region.id() == region_id)?;
-                Some((&page.page, region))
-            })
-            .ok_or(StageError::Rejected)?;
-        let outcome = |mask| TextMask {
-            page_id: page.id(),
-            region_id,
-            mask,
-        };
+    ) -> Result<RegionMask, StageError> {
+        let (page, region) = region_of(input, region_id)?;
         if skips_text_mask(region) {
-            return Ok(outcome(MaskOutcome::Skipped));
+            return Ok(RegionMask::skipped(region_id, MaskField::Text));
         }
-        let image = input.page_image(page.id())?;
+        let page_id = page.page.id();
+        let image = input.page_image(page_id)?;
         input.check_cancelled()?;
         let found = self
             .detector
             .text_mask(&TextMaskInput {
-                page_id: page.id(),
+                page_id,
                 region_id,
                 image: image.view(),
                 bbox: region.geometry().value().bbox(),
             })
             .map_err(stage_error)?;
         input.check_cancelled()?;
-        Ok(outcome(match found {
-            Some(found) => MaskOutcome::Found(FoundMask::new(&found, image.size())?),
-            None => MaskOutcome::Missing,
-        }))
+        RegionMask::new(region, MaskField::Text, found.as_ref(), image.size())
     }
 }
 
@@ -123,19 +105,6 @@ impl StageDriver for DetectStage {
             UnitScope::Page(page) => Ok(Box::new(self.page(input, *page)?)),
             UnitScope::Region(region) => Ok(Box::new(self.text_mask(input, *region)?)),
             UnitScope::Batch(_) | UnitScope::Chapter(_) => Err(StageError::Rejected),
-        }
-    }
-}
-
-fn stage_error(error: VisionError) -> StageError {
-    match error {
-        VisionError::ModelUnavailable => StageError::ModelUnavailable,
-        VisionError::Inference(failure) => StageError::Adapter(failure),
-        VisionError::InvalidInput(InvalidVisionInput::ImageTooLarge) => StageError::ImageTooLarge,
-        VisionError::InvalidInput(_) | VisionError::UnsupportedLanguage(_) => {
-            // El error de la etapa no lleva el motivo.
-            tracing::debug!(%error, "el detector rechazó la entrada");
-            StageError::Rejected
         }
     }
 }
@@ -163,6 +132,8 @@ fn region(found: &Detection) -> Option<RegionDetection> {
 struct PageBoxes {
     page_id: PageId,
     stored: Vec<u8>,
+    /// Resumen de las cajas de los globos.
+    bubbles: Fingerprint,
     regions: Vec<RegionDetection>,
 }
 
@@ -175,6 +146,12 @@ impl StageOutcome for PageBoxes {
         }]
     }
 
+    /// Es lo que entra en la huella de `bubble_seg`: así no se repite si solo
+    /// cambian las confianzas o las cajas de texto.
+    fn result(&self) -> UnitResult {
+        UnitResult::Digest(self.bubbles)
+    }
+
     fn apply(
         &self,
         writer: &mut ChapterWriter<'_>,
@@ -183,136 +160,5 @@ impl StageOutcome for PageBoxes {
         let mut ids = SystemIdGenerator::new()?;
         writer.reconcile_regions(self.page_id, self.regions.clone(), &mut ids)?;
         Ok(())
-    }
-}
-
-/// Resultado de la unidad de una región.
-struct TextMask {
-    page_id: PageId,
-    region_id: RegionId,
-    mask: MaskOutcome,
-}
-
-enum MaskOutcome {
-    /// La región no la necesita o la decidió el editor: no cambia nada.
-    Skipped,
-    /// No hay una máscara utilizable.
-    Missing,
-    Found(FoundMask),
-}
-
-struct FoundMask {
-    png: Vec<u8>,
-    extent: MaskExtent,
-    quality: MaskQuality,
-    confidence: Option<Confidence>,
-}
-
-impl FoundMask {
-    fn new(found: &MaskProposal, page: PixelSize) -> Result<Self, StageError> {
-        let mask = &found.mask;
-        let extent = mask.extent();
-        if !extent.fits_within(page) || extent.pixel_size(page) != mask.size() {
-            tracing::debug!("la máscara del detector no es de esta página");
-            return Err(StageError::Rejected);
-        }
-        Ok(Self {
-            png: encode_mask(mask).map_err(StageError::Adapter)?,
-            extent,
-            quality: found.quality,
-            confidence: found.confidence,
-        })
-    }
-}
-
-impl StageOutcome for TextMask {
-    fn produced_assets(&self) -> Vec<ProducedAsset> {
-        match &self.mask {
-            MaskOutcome::Found(found) => vec![ProducedAsset {
-                page_id: self.page_id,
-                role: AssetRole::TextMask,
-                bytes: found.png.clone(),
-            }],
-            MaskOutcome::Skipped | MaskOutcome::Missing => Vec::new(),
-        }
-    }
-
-    fn is_skipped(&self) -> bool {
-        matches!(self.mask, MaskOutcome::Skipped)
-    }
-
-    fn apply(
-        &self,
-        writer: &mut ChapterWriter<'_>,
-        published: &[PublishedAsset],
-    ) -> Result<(), StoreError> {
-        let proposal = match (&self.mask, published) {
-            (MaskOutcome::Skipped, _) => return Ok(()),
-            (MaskOutcome::Missing, _) => None,
-            (MaskOutcome::Found(found), [asset]) => {
-                let mask = MaskRef {
-                    asset: AssetRef {
-                        page_id: asset.page_id(),
-                        role: AssetRole::TextMask,
-                        fingerprint: asset.fingerprint(),
-                    },
-                    extent: found.extent,
-                    quality: found.quality,
-                };
-                // Sale de un umbral sobre la imagen, no del modelo (§6.4).
-                let proposal = Proposal::new(mask, AutomaticProvenance::Heuristic);
-                Some(match found.confidence {
-                    Some(confidence) => proposal.with_confidence(confidence),
-                    None => proposal,
-                })
-            }
-            (MaskOutcome::Found(_), _) => return Err(StoreError::MissingAsset),
-        };
-        writer.update_region(self.region_id, |region| {
-            let mut field = region.text_mask_mut();
-            // Si el editor la decidió entretanto, ninguna de las dos la cambia.
-            let _ = match proposal {
-                Some(proposal) => field.propose(proposal),
-                None => field.retract_proposal(),
-            };
-            Ok(())
-        })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use musubi_domain::SourceLanguage;
-    use musubi_domain::stages::AdapterFailure;
-
-    use super::*;
-
-    #[test]
-    fn only_a_missing_model_is_not_a_failure_of_the_unit() {
-        for (error, expected) in [
-            (VisionError::ModelUnavailable, StageError::ModelUnavailable),
-            (
-                VisionError::Inference(AdapterFailure::Runtime),
-                StageError::Adapter(AdapterFailure::Runtime),
-            ),
-            (
-                VisionError::Inference(AdapterFailure::InvalidData),
-                StageError::Adapter(AdapterFailure::InvalidData),
-            ),
-            (
-                VisionError::InvalidInput(InvalidVisionInput::ImageTooLarge),
-                StageError::ImageTooLarge,
-            ),
-            (
-                VisionError::InvalidInput(InvalidVisionInput::UnsupportedPixelFormat),
-                StageError::Rejected,
-            ),
-            (
-                VisionError::UnsupportedLanguage(SourceLanguage::Japanese),
-                StageError::Rejected,
-            ),
-        ] {
-            assert_eq!(stage_error(error), expected);
-        }
     }
 }
