@@ -94,6 +94,13 @@ impl Limits {
 /// 300 px/m serían 7,6 DPI.
 const MIN_DECLARED_DPI: f64 = 20.0;
 const MAX_DECLARED_DPI: f64 = 10_000.0;
+/// Muchos programas y webs escriben 72 DPI por defecto: si es lo que declaran los
+/// dos ejes, no dice nada del tamaño de la página (§6.3).
+const PLACEHOLDER_DPI: f64 = 72.0;
+/// Lo que puede apartarse de 72 al guardarse en enteros por metro (71,98 o 72,01) o
+/// por centímetro (71,12). Deja fuera 71 y 73, también cuando `pHYs` los redondea a
+/// 71,02 y a 72,9996.
+const PLACEHOLDER_TOLERANCE: f64 = 0.9;
 
 pub(crate) const POINTS_PER_INCH: f64 = 72.0;
 
@@ -186,8 +193,9 @@ pub(crate) fn normalize(
     decoded.reduce_to_gray();
 
     let declared = decoded.dpi.into_iter().flatten().find(|dpi| {
-        dpi.iter()
-            .all(|dpi| (MIN_DECLARED_DPI..=MAX_DECLARED_DPI).contains(dpi))
+        let is_usable = |axis: &f64| (MIN_DECLARED_DPI..=MAX_DECLARED_DPI).contains(axis);
+        let is_placeholder = |axis: &f64| (axis - PLACEHOLDER_DPI).abs() < PLACEHOLDER_TOLERANCE;
+        dpi.iter().all(is_usable) && !dpi.iter().all(is_placeholder)
     });
     let ([x_dpi, y_dpi], resolution) = match declared {
         Some(dpi) => (dpi, ResolutionOrigin::Declared),

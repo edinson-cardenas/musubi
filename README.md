@@ -192,7 +192,7 @@ Las comprobaciones completas y la preparación del entorno se describen en [docs
 | 2 | Importación, anotador y corpus de prueba | 3 de 4 |
 | 3 | Detección, OCR japonés y medición | 2 de 6 |
 
-De S2.4 están listos el formato del corpus y su exportación, y falta probarlos con un capítulo real. `run` ya detecta globos y textos en CPU. El OCR japonés también se ejecuta en CPU, pero todavía no forma parte del procesamiento. El recorrido completo se prueba con etapas sintéticas hasta que lleguen el OCR, la limpieza y la traducción.
+De S2.4 están listos el formato del corpus y su exportación, probados con un capítulo real en inglés. Falta completar la muestra anotada. `run` ya detecta globos y textos en CPU. El OCR japonés también se ejecuta en CPU, pero todavía no forma parte del procesamiento. El recorrido completo se prueba con etapas sintéticas hasta que lleguen el OCR, la limpieza y la traducción.
 
 <details>
 <summary>Detalle por tarea</summary>
@@ -214,7 +214,7 @@ De S2.4 están listos el formato del corpus y su exportación, y falta probarlos
 | S2.1 Ingesta de carpetas | Verificada |
 | S2.2 Ingesta de PDF | Verificada |
 | S2.3 Anotador Desktop mínimo | Verificada |
-| S2.4 Corpus y prueba de capítulo completo | Bloqueada: falta el capítulo real |
+| S2.4 Corpus y prueba de capítulo completo | Abierta: falta completar la muestra |
 | S3.1 Adaptador de inferencia y modelos de visión | Verificada |
 | S3.2 Detección y máscaras de texto | Verificada |
 
