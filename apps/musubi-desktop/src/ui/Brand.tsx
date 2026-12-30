@@ -2,7 +2,7 @@ import icon from "../../src-tauri/icons/icon-small.svg";
 
 /** El icono 結, el mismo de la ventana y del ejecutable. */
 export function Mark() {
-  return <img className="mark" src={icon} alt="" />;
+  return <img className="mark" src={icon} alt="" draggable={false} />;
 }
 
 /** El logo completo, 結び con el nombre. Las letras toman el color del texto para leerse en los

@@ -1,6 +1,6 @@
 # Notas para el diseño de la interfaz
 
-Notas previas al diseño. El anotador llega en S2.3 y el editor completo en el Sprint 7. Si algo de aquí contradice la [especificación](../contexto.md), vale la especificación hasta que el usuario decida cambiarla.
+Notas previas al diseño. El anotador ya funciona y el editor completo llega en el Sprint 7. Si algo de aquí contradice la [especificación](../contexto.md), vale la especificación hasta que el usuario decida cambiarla.
 
 ## Criterios del usuario (2026-12-23)
 
@@ -39,7 +39,6 @@ Al diseñarlo en el Sprint 7 hay que resolver:
 
 - El contraste de los textos sobre cualquier ilustración, en claro y en oscuro.
 - El fondo y la paleta de un capítulo en blanco y negro sin portada.
-- Si gusta que el fondo pase solo a gris neutro en Limpieza y Rotulación, como propone la demo. Un fondo teñido altera cómo se perciben los colores.
 
 ## Pantalla de inicio (decisión del usuario del 2026-12-29)
 
@@ -82,7 +81,7 @@ Al diseñarla hay que resolver:
 
 - **A mano:** el botón para pasar al siguiente paso se activa cuando no queda nada pendiente. En cada paso se puede pedir ayuda a un agente solo para ese paso.
 - **Con agentes:** avanzan hasta Revisión y dejan en amarillo lo que necesita una persona. Se pueden pausar, o hacer que paren al terminar cada paso. Nunca cambian lo que escribió una persona ni aprueban nada.
-- **Permiso:** la traducción usa un servicio externo. El permiso se pide antes de empezar y sale sin marcar. Sin él, los agentes paran antes de Traducción.
+- **Permiso:** la traducción usa un servicio externo. El permiso se pide antes de empezar, dice el proveedor, la dirección de destino y qué se envía (guion, personajes, glosario y guía de estilo), y sale sin marcar. Sin él, los agentes paran antes de Traducción.
 - **Volver atrás:** se puede volver a cualquier paso hecho. Cambiar el original marca su traducción para repasarla y retira la aprobación, sin borrar nada.
 - **Por tipo de obra:** la novela ligera no tiene Limpieza y llama Párrafos y Maquetación a los pasos 2 y 6. El manhwa llama Tira al primero.
 
@@ -116,8 +115,8 @@ Es la base del editor. Las imágenes de este documento son de esta versión, y e
 - **El nudo:** dos anillos que indican original leído y español escrito. Se enlazan al aprobar el texto.
 - **Estados:** vacío, cargando, error de un servicio, modelo que falta, página ilegible y disco lleno. Cada uno dice qué ha pasado y cómo seguir.
 - **Zoom y mano, historial, capas** y comparación con deslizador.
-- **Páginas sin texto:** se confirman como «sin rotulación», como pide la especificación.
-- **Personajes y glosario:** se corrigen desde Guion y Traducción, y el cambio vale para toda la serie.
+- **Páginas sin texto:** se confirman como «sin rotulación». Mientras quede alguna sin confirmar, no se exporta la versión final.
+- **Personajes y glosario:** se corrigen desde Guion y Traducción, y el cambio se guarda en el capítulo. Llevarlo a la serie es una acción aparte, y los demás capítulos conservan su versión hasta adoptar la nueva. Al cambiar un término, las traducciones automáticas afectadas se marcan para repasar y pierden la aprobación; las escritas a mano no cambian. Esto último no está en el boceto.
 - **Inicio:** el título de la obra va en el banner, «Continuar» pasa a «Seguir con el capítulo» y es la acción principal, y cada capítulo muestra sus pasos hechos. «Ajustes» queda fijo abajo a la izquierda. El hueco por definir muestra el glosario y se puede cambiar por lo pendiente o las notas.
 - **Gris neutro** en la mesa y en los paneles de Limpieza y Rotulación.
 - **Densidad** compacta, media o amplia.
@@ -130,6 +129,7 @@ Es la base del editor. Las imágenes de este documento son de esta versión, y e
 | `V` `M` `P` `E` | Seleccionar, nueva caja, contorno y quitar caja |
 | `B` `Y` `G` | Pincel, restaurar y rellenar globo |
 | `T` `H` `Z` | Texto, mano y zoom |
+| `1` a `4` | Tipo del texto elegido |
 | `A` `N` | Aprobar y pasar al siguiente, siguiente pendiente |
 | `O` `F` | Ver el original mientras se mantiene, ocultar los paneles |
 | `Ctrl Z` `Ctrl Y` `Ctrl K` `Ctrl 0` `F1` | Deshacer, rehacer, buscar, página entera y lista de atajos |
@@ -220,5 +220,8 @@ Reglas:
 
 ## Por decidir al diseñar
 
+- Si una nota por decidir impide aprobar su texto y cerrar Traducción. En el boceto impide las dos cosas. En §4.4 las aprobaciones de texto y nota son independientes, y una nota incluida sin aprobar solo frena la exportación final (§2.5 y §6.6). Falta decir si también la frena una nota sin decidir. Vale la especificación hasta que el usuario decida.
+- De dónde sale quién habla en Guion. En la especificación lo propone la traducción, que es externa y llega dos pasos después.
+- Cómo se eligen en Globos los tipos «texto de fondo» y «descartada». El anotador los tiene y el boceto no.
 - Si el modo de novela ligera comparte ventana con el editor de páginas o tiene la suya.
 - Si clonar y lazo entran en el MVP. §6.9 solo pide repintar y restaurar la limpieza.
