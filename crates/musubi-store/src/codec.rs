@@ -394,6 +394,7 @@ wire_names!(pub(crate) AssetRole, asset_role_name, asset_role_from_name, {
     AssetRole::BubbleMask => "bubble_mask",
     AssetRole::PatchMask => "patch_mask",
     AssetRole::PatchPaint => "patch_paint",
+    AssetRole::Detections => "detections",
 });
 
 pub(crate) fn asset(value: AssetRef) -> Value {

@@ -6,9 +6,9 @@ use std::ffi::OsString;
 use std::fs;
 use std::process::Command;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use musubi_pipeline::{StageError, StageKind};
+use musubi_pipeline::{ModelFailure, ModelFailureKind, StageError, StageKind};
 use support::*;
 
 const CHILD_FOLDER: &str = "MUSUBI_TEST_RUN_FOLDER";
@@ -401,6 +401,122 @@ fn a_failed_unit_is_reported_and_retried_the_next_time() {
     assert_eq!(workspace.musubi(&arguments).code, 0);
     assert_eq!(count(&workspace.take_log(), StageKind::Ocr), 1);
     assert_eq!(workspace.report()["result"], "completed");
+}
+
+/// Repetir la orden no reduce la página: el mensaje lo dice y nombra cuál es.
+#[test]
+fn a_page_that_a_stage_does_not_admit_is_named_without_advising_to_retry() {
+    let mut workspace = Workspace::new();
+    let other_fails = Arc::new(AtomicBool::new(false));
+    let fails = Arc::clone(&other_fails);
+    let calls = AtomicUsize::new(0);
+    workspace.before = Arc::new(move |input| {
+        if input.unit.stage != StageKind::PanelsOrder {
+            return Ok(());
+        }
+        match (
+            calls.fetch_add(1, Ordering::SeqCst) % PAGES,
+            fails.load(Ordering::SeqCst),
+        ) {
+            (1, _) => Err(StageError::ImageTooLarge),
+            (2, true) => Err(StageError::Rejected),
+            _ => Ok(()),
+        }
+    });
+    let expected = "Error: páginas demasiado grandes:\n  página 2: supera el tamaño que admite la \
+                    etapa panels_order\nRepetir la orden no lo resuelve. Para procesarlas, crea \
+                    otro proyecto con esas páginas reducidas o divididas en varias. Lo demás \
+                    quedó guardado.\n";
+    let output = workspace.musubi(&workspace.create());
+    assert_eq!((output.code, output.err.as_str()), (1, expected));
+
+    // Con otro fallo, para ese sí se aconseja repetir.
+    other_fails.store(true, Ordering::SeqCst);
+    let mut create = workspace.create();
+    create[2] = workspace.path("otro.musubi").into();
+    let output = workspace.musubi(&create);
+    assert_eq!(output.code, 1);
+    let rest = output.err.strip_prefix(expected).unwrap();
+    assert!(rest.contains("Repite la orden"), "{output:?}");
+}
+
+/// Etapa cuyo modelo no se puede usar mientras `missing` sea cierto.
+fn without_ocr_model(missing: &Arc<AtomicBool>) -> Workspace {
+    let mut workspace = Workspace::new();
+    let missing = Arc::clone(missing);
+    workspace.before = Arc::new(move |input| {
+        if input.unit.stage == StageKind::Ocr && missing.load(Ordering::SeqCst) {
+            return Err(StageError::ModelUnavailable);
+        }
+        Ok(())
+    });
+    workspace
+}
+
+/// Un modelo que no se puede cargar es un error; cuando se resuelve, la misma
+/// orden sigue.
+#[test]
+fn a_model_that_does_not_load_is_an_error_and_the_run_can_be_resumed() {
+    let missing = Arc::new(AtomicBool::new(true));
+    let workspace = without_ocr_model(&missing);
+    let arguments = with_path(
+        workspace.create(),
+        "--report",
+        workspace.path("informe.json"),
+    );
+    let output = workspace.musubi(&arguments);
+    let expected = "La etapa ocr no está disponible: no se pudo cargar su modelo. Lo demás quedó \
+                    guardado. Cuando lo resuelvas, repite la orden: seguirá donde se quedó.\n";
+    assert_eq!((output.code, output.err.as_str()), (1, expected));
+    let shown = "ocr: 3 a la espera de su modelo";
+    assert!(output.out.contains(shown), "{output:?}");
+    let report = workspace.report();
+    assert_eq!(report["result"], "model_unavailable");
+    assert_eq!(report["units"]["model_unavailable"], PAGES);
+    assert_eq!(report["units"]["failed"], 0);
+    workspace.take_log();
+
+    missing.store(false, Ordering::SeqCst);
+    assert_eq!(workspace.musubi(&arguments).code, 0);
+    let log = workspace.take_log();
+    assert_eq!(count(&log, StageKind::Ocr), PAGES);
+    assert_eq!(count(&log, StageKind::Detect), 0);
+    assert_eq!(workspace.report()["result"], "completed");
+}
+
+/// Lo que falta por instalar, o no existe para el sistema, solo es un error si
+/// se piden etapas concretas. El consejo es el que resuelve cada causa.
+#[test]
+fn each_model_failure_has_its_code_and_its_advice() {
+    use ModelFailureKind::*;
+    let here = " Hazlo en la carpeta de Musubi, no en la del capítulo, y repite";
+    let mut workspace = without_ocr_model(&Arc::new(AtomicBool::new(true)));
+    assert_eq!(workspace.musubi(&workspace.create()).code, 1);
+    for (kind, code, advice) in [
+        (NotInstalled, 0, here),
+        (Damaged, 1, here),
+        (UnsupportedPlatform, 0, "\n"),
+        (NotLocal, 1, " Copia Musubi y su carpeta models a un disco"),
+        (Other, 1, " Lo demás quedó guardado."),
+    ] {
+        workspace.model_failure = Some(ModelFailure::new(kind, "causa"));
+        let expected = format!("La etapa ocr no está disponible: causa.{advice}");
+        let output = workspace.musubi(&workspace.resume());
+        assert_eq!(output.code, code, "{output:?}");
+        let (shown, silent) = if code == 0 {
+            (&output.out, &output.err)
+        } else {
+            (&output.err, &output.out)
+        };
+        assert!(shown.contains(&expected), "{output:?}");
+        assert!(!silent.contains("causa"), "{output:?}");
+
+        let output = workspace.musubi(&with(workspace.resume(), &["--until", "ocr"]));
+        assert_eq!(output.code, 1, "{output:?}");
+        assert!(output.err.contains(&expected), "{output:?}");
+        let output = workspace.musubi(&with(workspace.resume(), &["--until", "classify"]));
+        assert_eq!(output.code, 0, "{output:?}");
+    }
 }
 
 #[test]
@@ -1072,6 +1188,8 @@ fn the_binary_works_when_nobody_reads_its_log() {
     );
     let run = |stderr: std::process::Stdio| {
         Command::new(env!("CARGO_BIN_EXE_musubi"))
+            // En otra podría estar instalado el detector.
+            .current_dir(workspace.input())
             .args(&arguments)
             .env("RUST_LOG", "debug")
             .stderr(stderr)

@@ -260,12 +260,12 @@ fn each_problem_of_the_document_has_its_own_solution() {
     for (failure, hint) in [
         (
             PdfFailure::LibraryMissing,
-            "init-models en esta misma carpeta para instalarla",
+            "init-models en la carpeta de Musubi, no en la del capítulo, para instalarla",
         ),
         (
             PdfFailure::LibraryInvalid,
-            "init-models en esta misma carpeta para reponerla y repite la orden. Si la carpeta está \
-             en una unidad de red, copia antes Musubi y su carpeta models a un disco de este equipo",
+            "init-models en la carpeta de Musubi, no en la del capítulo, para reponerla y repite la \
+             orden desde ahí. Si la carpeta está en una unidad de red, copia antes Musubi y su carpeta models a un disco de este equipo",
         ),
         (
             PdfFailure::UnsupportedPlatform,

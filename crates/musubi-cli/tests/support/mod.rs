@@ -13,10 +13,10 @@ use std::sync::{Arc, Mutex};
 use musubi_cli::{Locations, Session, command, execute};
 use musubi_pipeline::{
     AutomaticProvenance, CancellationToken, ChapterWriter, ConcurrencyLimits, CulturalNote,
-    DraftLabel, EditorialText, Ingestor, NoteAnchor, NoteDisposition, NoteId, Orchestrator,
-    PageContent, PageId, PipelineConfig, Proposal, PublishedAsset, Rect, RegionDetection,
-    RegionGeometry, RegionId, RegionKind, StageDriver, StageError, StageInput, StageKind,
-    StageOutcome, StoreError, SystemIdGenerator, Tracked, UnitScope,
+    DraftLabel, EditorialText, Ingestor, ModelFailure, NoteAnchor, NoteDisposition, NoteId,
+    Orchestrator, PageContent, PageId, PipelineConfig, Proposal, PublishedAsset, Rect,
+    RegionDetection, RegionGeometry, RegionId, RegionKind, StageDriver, StageError, StageInput,
+    StageKind, StageOutcome, StoreError, SystemIdGenerator, Tracked, UnitScope,
 };
 
 /// Textos y nombres que ningún mensaje, informe ni resumen puede mostrar.
@@ -49,6 +49,7 @@ struct SyntheticStage {
     stage: StageKind,
     before: Before,
     log: Log,
+    model_failure: Option<ModelFailure>,
 }
 
 impl StageDriver for SyntheticStage {
@@ -67,6 +68,10 @@ impl StageDriver for SyntheticStage {
             }
             _ => Outcome::Nothing,
         }))
+    }
+
+    fn model_failure(&self) -> Option<ModelFailure> {
+        self.model_failure.clone()
     }
 }
 
@@ -193,6 +198,8 @@ pub struct Workspace {
     pub cancel: CancellationToken,
     pub before: Before,
     pub stages: Vec<StageKind>,
+    /// Causa que da una etapa cuando `before` dice que le falta el modelo.
+    pub model_failure: Option<ModelFailure>,
     /// Sustituye al adaptador de carpetas.
     pub ingestor: Option<Arc<dyn Ingestor>>,
     pub synced: Vec<PathBuf>,
@@ -209,6 +216,7 @@ impl Workspace {
             cancel: CancellationToken::new(),
             before: Arc::new(|_| Ok(())),
             stages: STAGES.to_vec(),
+            model_failure: None,
             ingestor: None,
             synced: Vec::new(),
             closed: false,
@@ -307,6 +315,7 @@ impl Workspace {
                 stage: *stage,
                 before: Arc::clone(&self.before),
                 log: Arc::clone(&self.log),
+                model_failure: self.model_failure.clone(),
             });
         }
         let [mut out, mut err] = [(); 2].map(|()| Sink {

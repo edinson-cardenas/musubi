@@ -7,6 +7,7 @@
 //!
 //! - [`comic_detector`]: cajas de globos y textos.
 //! - [`manga_ocr`]: codificador, atención cruzada y paso del descodificador.
+//! - [`detector`]: adaptador del dominio, con carga diferida y máscara de texto.
 //! - [`identity`]: modelo mínimo para ensayar la instalación.
 //!
 //! **Bloqueo.** Cargar la biblioteca, abrir un modelo, ejecutarlo y consultar su
@@ -18,21 +19,28 @@
 //! `models/manifest.toml`.
 
 pub mod comic_detector;
+pub mod detector;
 pub mod identity;
 pub mod manga_ocr;
 
+mod detections;
 mod known;
+mod lazy;
 mod model;
 mod onnx;
 mod provider;
+mod resize;
 mod resource;
 mod runtime;
 mod tensor;
+mod text_mask;
 
 #[cfg(test)]
 mod tests;
 
+pub use detector::ComicTextDetector;
 pub use known::{CheckError, Mismatch};
+pub use lazy::{InferenceConfig, LoadError, default_threads};
 pub use model::{Model, ModelError, ModelSpec};
 pub use provider::{AssignedNodes, AttemptError, Provider, ProviderReport, UnknownProvider};
 pub use runtime::{ONNXRUNTIME_SHA256, Runtime, RuntimeError};

@@ -119,16 +119,14 @@ pub(crate) fn by_stage(report: &RunReport) -> BTreeMap<StageKind, Vec<&UnitRepor
 }
 
 fn result(exit: Exit, progress: &Progress, finished: bool) -> &'static str {
+    let run = |test: fn(&RunReport) -> bool| progress.report.as_ref().is_some_and(test);
     match exit {
         Exit::Success => "completed",
         Exit::Cancelled => "cancelled",
         _ if !finished => "error",
-        _ if progress
-            .report
-            .as_ref()
-            .is_some_and(|report| report.interrupted) =>
-        {
-            "interrupted"
+        _ if run(|report| report.interrupted) => "interrupted",
+        _ if run(|report| report.failed == 0 && report.model_unavailable > 0) => {
+            "model_unavailable"
         }
         _ => "failed_units",
     }

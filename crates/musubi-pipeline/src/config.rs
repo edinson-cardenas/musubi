@@ -4,9 +4,14 @@
 //! etapa, modelo, prompt y esquema), los ajustes por etapa, el destino remoto y
 //! los límites de concurrencia. La configuración tipográfica solo entra en la
 //! huella de `budget`, `sfx_anchor`, `typeset` y `export`; el destino remoto,
-//! en la de `bible` y `translate`; los límites, en ninguna. Ningún `Debug`
-//! muestra claves ni valores de los ajustes, la familia tipográfica ni el
-//! destino.
+//! en la de `bible` y `translate`; los límites, en ninguna.
+//!
+//! `detect` tiene dos versiones: la de las cajas de la página, que está en
+//! [`PipelineConfig::detection`], y la de la máscara de texto
+//! ([`PipelineConfig::text_mask_version`]). Las dos salen de `musubi-vision`.
+//!
+//! Ningún `Debug` muestra claves ni valores de los ajustes, la familia
+//! tipográfica ni el destino.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -14,6 +19,7 @@ use std::num::NonZeroUsize;
 
 use musubi_domain::stages::translation::ProviderTarget;
 use musubi_domain::{Fingerprint, StageKind};
+use musubi_vision::detector::{DetectionSettings, TEXT_MASK_VERSION};
 
 /// Error de construcción de la configuración.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -191,6 +197,8 @@ impl Default for ConcurrencyLimits {
 #[derive(Clone)]
 pub struct PipelineConfig {
     versions: BTreeMap<StageKind, StageVersion>,
+    detection: DetectionSettings,
+    text_mask_version: String,
     stage_settings: BTreeMap<StageKind, StageSettings>,
     typography: TypographyConfig,
     limits: ConcurrencyLimits,
@@ -226,6 +234,32 @@ impl PipelineConfig {
 
     pub fn version(&self, stage: StageKind) -> Option<&StageVersion> {
         self.versions.get(&stage)
+    }
+
+    /// Ajustes con los que se buscan las cajas de una página. Son a la vez los
+    /// del detector que registra [`crate::Orchestrator::register_detector`] y,
+    /// con la versión del algoritmo y la huella del modelo, los que entran en la
+    /// huella de esa unidad de `detect`.
+    pub const fn detection(&self) -> &DetectionSettings {
+        &self.detection
+    }
+
+    pub fn set_detection(&mut self, settings: DetectionSettings) -> &mut Self {
+        self.detection = settings;
+        self
+    }
+
+    /// Versión del algoritmo de la máscara de texto de una región. Es lo único
+    /// de la configuración que entra en la huella de esa unidad de `detect`: la
+    /// máscara no usa el modelo ni los ajustes con los que se buscan las cajas.
+    /// Así, cambiarla no repite la detección de la página, ni al revés.
+    pub fn text_mask_version(&self) -> &str {
+        &self.text_mask_version
+    }
+
+    pub fn set_text_mask_version(&mut self, version: impl Into<String>) -> &mut Self {
+        self.text_mask_version = version.into();
+        self
     }
 
     pub fn set_stage_setting(
@@ -278,6 +312,9 @@ impl PipelineConfig {
     }
 }
 
+/// Versiones de las etapas incluidas en el programa. Es su única fuente: la CLI
+/// y Desktop parten de ella aunque no registren algún ejecutor. Con otra, cada
+/// una vería obsoleto lo que hizo la otra.
 impl Default for PipelineConfig {
     fn default() -> Self {
         let mut versions = BTreeMap::new();
@@ -302,6 +339,8 @@ impl Default for PipelineConfig {
         }
         Self {
             versions,
+            detection: DetectionSettings::default(),
+            text_mask_version: TEXT_MASK_VERSION.to_owned(),
             stage_settings: BTreeMap::new(),
             typography: TypographyConfig::default(),
             limits: ConcurrencyLimits::default(),

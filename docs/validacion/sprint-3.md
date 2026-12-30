@@ -97,3 +97,50 @@ El pico de memoria con los cuatro abiertos y en uso fue de 673 MiB. Los tiempos 
 - CUDA no se ha probado por falta de hardware. El fallo de un acelerador a mitad de una ejecución solo se ha probado con un motor simulado.
 - Entre resolver la ruta de un archivo y bloquearlo queda un instante en el que se podría redirigir su carpeta. Hace falta permiso de escritura en las carpetas de Musubi. Cerrarlo exige `unsafe` o una dependencia nueva, también en `musubi-ingest`, y está documentado en `resource.rs`.
 - Fuera de Windows no hay biblioteca fijada y el archivo no queda bloqueado mientras se comprueba.
+
+## S3.2 Detección y máscaras de texto
+
+**Estado.** Verificada. D7 sigue abierta: ninguna página de prueba es real.
+
+**Diseño.**
+- El detector devuelve cajas en coordenadas de la página, recortadas a ella, con confianza mínima de 0,3 y sin duplicados con IoU de 0,5 o más entre textos.
+- `text_bubble` entra como `DialogueBubble` y `text_free` como `SfxFloating`, que no se limpia, hasta que S3.4 clasifique. Las cajas `bubble` no son regiones.
+- Todas las cajas se guardan en un recurso `detections` de la unidad de página, para S3.3, S3.4 y S3.6. La migración 6 de `project.sqlite` admite ese rol.
+- La máscara de cada región es una unidad aparte, con su propia versión: mover una caja solo repite su máscara. Se omite si la región es `Ignore` o la máscara es una decisión humana.
+- Si no hay una máscara utilizable se retira la automática. `MissingTextMask` se registra en S3.3.
+- El modelo se carga en la primera detección, con la mitad de los hilos lógicos y 4 como máximo. Sin modelo, la unidad no queda como fallida.
+- Límites del adaptador: un lado de más de 65 536 px es un error de esa página, y una caja de más de 16 Mpx, o con un lado de más de 65 536 px, se queda sin máscara. La memoria del redimensionado depende de la salida y no del alto de la página. Son límites técnicos; la ingesta sigue aceptando esas páginas.
+- El borde del globo o de la viñeta que corta la caja se quita de la máscara si está separado del texto. Si no se distingue con seguridad, se conserva y la máscara es `Provisional`.
+- Cada página se decodifica normalmente una vez: sus unidades se terminan antes de soltar su imagen. Se repite si una detección nueva mueve cajas o si hay que releer el capítulo.
+- El proveedor activo se registra al abrir el modelo y si pasa a CPU. Lo comprueba `musubi-cli/tests/detect.rs`. Para el OCR queda en S3.5.
+
+**Imagen de prueba.** `color.png` (SHA-256 `53976fcc05a9f777e562e231643812ccea36c7aa549cec437d66b76c027449c3`) es un dibujo propio hecho con la misma fuente que las de S3.1. No sale de ninguna obra.
+
+**Evidencia** (2026-12-29, Intel Core i5-13420H, páginas dibujadas; ninguna es real).
+- Página en color de 440×760 frente a PyTorch: diferencia máxima de 0,015 píxeles y 1,1e-4 de confianza. Con los canales al revés, la prueba falla. Resuelve el pendiente de S3.1.
+- Diez páginas de 1764×2508 con el binario `release`: entre 7,5 y 15,2 s y 356 MiB. Con la CPU al 100 % por otros programas, hasta 26,8 s. Con el binario final, 11,7 s, 69 regiones y 79 unidades. Repetir la orden no carga el modelo y tardó menos de 0,1 s, o 0,7 s con el equipo ocupado.
+- Máscara sobre fondo liso: cobertura mínima de 0,991 y precisión mínima de 0,973. Sobre trama sin borde blanco, la precisión baja a 0,408 y la máscara es siempre `Provisional`.
+- Capítulo de 25 páginas con 15 regiones cada una y un detector simulado: de 400 decodificaciones a 25.
+- Memoria: `detect` con una página de 1×65 536 pasa de 40,9 a 5,1 MiB sin contar ONNX Runtime. La máscara de una caja de 16 Mpx llega a 351 MiB en el peor dibujo probado.
+- Errores introducidos a propósito que las pruebas detectan: un peso de color cambiado en una milésima, el umbral del texto aplicado al contorno del globo, la tinta medida sobre toda la caja, y dar por leído un capítulo cuyas notas han cambiado.
+- Código final: 1221 pruebas del workspace correctas, 0 fallos y 14 omitidas, y 94 de la interfaz. Formato, Clippy, documentación y Cargo Deny 0.22.2 correctos. El grafo de `cargo metadata --locked` cumple §3.1.
+- `Cargo.lock` no añade paquetes. Su SHA-256 en Windows es `8df56f1ec6806fd730e5d2232e81cd55b6ec852428dae8f9d32acee123b53464`.
+
+**Revisiones.** `spec-conformance`, `rust-quality`, `test-qa` y `security-privacy` aprueban. En la primera ronda, seguridad y calidad no aprobaron por la memoria del redimensionado y de la máscara. En la segunda, calidad no aprobó porque una nota archivada podía seguir visible tras un conflicto. Las tres cosas están corregidas y con pruebas.
+
+**Pendiente.**
+- Antes de pintar las máscaras de referencia de S2.4: decidir si el contorno de las letras forma parte del texto que se limpia. Hoy queda fuera y la máscara es `Provisional`.
+- S3.3: `MissingTextMask` debe cubrir también la caja que se queda sin máscara por su tamaño. Hoy solo hay un aviso en el registro, sin región.
+- Antes de S3.4: decidir qué hacer con una página que la ingesta admite y `detect` no, como una tira muy larga. Se puede rechazar o dividir al importar, o permitir continuar con regiones manuales (§6.3 no limita el lado).
+- S3.3: `bubble_seg` debe incluir el recurso `detections` en sus dependencias y en su huella cuando lo lea.
+- S3.4: repetir `detect` vuelve a proponer el tipo inicial y pisaría el de `classify`. Hay que usar el tipo detectado solo al crear la región y hacer que `classify` dependa de la detección de la página.
+- S3.4: al quitar un duplicado se pierde la duda entre `text_bubble` y `text_free`.
+- S3.6: medir con páginas reales el umbral de confianza, las constantes de la máscara y las cajas que abarcan otros textos ya detectados.
+- Una marca casi tapada por el contorno del globo se puede perder con una máscara `Usable`: 38 de unas 3050 en una prueba forzada.
+- Antes de S4.2: una región `Ignore` conserva la máscara automática de su caja anterior y no la recalcula. Sirve para proteger el arte (§6.4), así que hay que decidir si se calcula también para esas regiones o si se protege la caja.
+- Los proyectos anteriores a la ingesta con paleta, transparencia o 16 bits fallan en `detect`, y la CLI aconseja repetir la orden aunque no lo resuelve. Hay que decidir si se convierten o se importan de nuevo.
+- La máscara de una caja de 16 Mpx llena de puntos de 1 px ha tardado entre 7 y 87 s con el equipo ocupado por otras compilaciones y no se puede cancelar a mitad. Falta medirla con el equipo libre.
+- Ninguna prueba comprueba el aviso de registro cuando falla la inferencia.
+- El informe JSON no distingue una página demasiado grande de un fallo que se resuelve repitiendo.
+- La huella no incluye los hilos, el proveedor ni la versión de ONNX Runtime. Hay que decidirlo antes de publicar resultados con aceleradores (§5).
+- Las detecciones sustituidas siguen en disco hasta que exista la compactación.

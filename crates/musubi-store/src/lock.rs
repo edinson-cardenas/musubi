@@ -15,7 +15,8 @@
 //! proyecto) o de un [`crate::AssetPublisher`], que cuenta como otra apertura
 //! porque mantiene su propio bloqueo compartido. Así que toda publicación sin
 //! confirmar pertenece a una apertura que mantiene su bloqueo compartido y
-//! nunca se confunde con un huérfano.
+//! nunca se confunde con un huérfano. Un [`crate::AssetReader`] mantiene
+//! también el suyo, así que la limpieza nunca coincide con sus lecturas.
 //!
 //! Se prefirió al umbral de antigüedad porque no depende de relojes ni de
 //! suponer cuánto dura una etapa: una publicación puede quedar sin confirmar

@@ -28,14 +28,18 @@ pub mod authorization;
 pub mod cancel;
 mod canonical;
 pub mod config;
+mod detect;
+mod detections;
 mod draft;
 pub mod editorial;
 mod error;
 pub mod fingerprint;
+mod images;
 mod import;
 mod interval;
 mod location;
 mod mask;
+mod models;
 pub mod orchestrator;
 mod page_image;
 pub mod progress;
@@ -52,6 +56,8 @@ pub use config::{
     ConcurrencyLimits, ConfigError, FontSpec, PipelineConfig, StageSettings, StageVersion,
     TypographyConfig,
 };
+pub use detect::DetectStage;
+pub use detections::{DetectionsError, MAX_DETECTIONS, MAX_DETECTIONS_BYTES, PageDetections};
 pub use draft::{check_draft_output, draft_output_path, export_draft};
 pub use editorial::{
     EditOutcome, EditedMask, EditorialCommand, EffectiveReview, FieldEdit, NoteEdit, NoteReply,
@@ -64,6 +70,7 @@ pub use error::{
     ProjectMismatch,
 };
 pub use fingerprint::compute_plan;
+pub use images::WorkImageFailure;
 pub use import::{
     FailedPage, ImportOutcome, ImportRequest, ImportedProject, InputPage, NoticedPage,
     default_series_path, open_project, resume_project,
@@ -71,7 +78,9 @@ pub use import::{
 pub use interval::{MissingInputs, MissingStage};
 pub use location::{Location, Locations, is_device_path};
 pub use mask::{BalloonMask, MaskError, MaskStats, validate_mask_png};
+pub use models::{DetectorFiles, ModelFailure, ModelFailureKind};
 pub use musubi_typeset::DraftLabel;
+pub use musubi_vision::detector::DetectionSettings;
 pub use orchestrator::{Orchestrator, RunOptions, plan_project};
 pub use page_image::{locate_page_image, read_page_image};
 pub use progress::{CallbackProgress, ProgressEvent, ProgressSink, UnitProgress};
@@ -93,6 +102,7 @@ pub use musubi_domain::stages::ingest::{
     OpenedSource, PageFailure, PageNotices, PdfExtraction, PdfFailure, PdfPageInfo, ProfileOutcome,
     SourceLocator, SourcePage, UnsupportedVariant,
 };
+pub use musubi_domain::stages::vision::{Detection, DetectionClass, Detector};
 pub use musubi_domain::{
     AssetRole, AutomaticProvenance, BackgroundTreatment, ChapterId, CulturalNote, EditorialText,
     ElementRef, FieldState, Fingerprint, Issue, LlmFlag, NoteAnchor, NoteDisposition, NoteId,

@@ -365,6 +365,37 @@ impl AssetPublisher {
     }
 }
 
+/// Lee recursos de un proyecto desde cualquier hilo. Lo entrega
+/// [`Project::asset_reader`].
+///
+/// No consulta la base, así que no comprueba que la referencia esté confirmada
+/// ni que siga vigente. Como [`AssetPublisher`], mantiene su propio bloqueo
+/// compartido: mientras vive, [`Project::remove_orphans`] falla con
+/// [`StoreError::ProjectInUse`].
+pub struct AssetReader {
+    assets: AssetStore,
+    _lock: ProjectLock,
+}
+
+impl fmt::Debug for AssetReader {
+    /// No muestra la ruta del proyecto.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AssetReader").finish_non_exhaustive()
+    }
+}
+
+impl AssetReader {
+    /// Lee un recurso de hasta `max_bytes` bytes, incluidos, y comprueba su
+    /// ubicación, su tipo de archivo y su huella.
+    ///
+    /// El tamaño es el del archivo. Si supera el máximo, devuelve
+    /// [`StoreError::AssetTooLarge`] sin abrirlo ni reservar memoria, aunque
+    /// también esté dañado.
+    pub fn read_within(&self, asset: &AssetRef, max_bytes: u64) -> Result<Vec<u8>, StoreError> {
+        self.assets.read_within(asset, max_bytes)
+    }
+}
+
 impl Project {
     /// Crea la estructura `.musubi` en un directorio vacío o inexistente con
     /// la revisión 1, que contiene el capítulo y la versión de serie
@@ -480,10 +511,27 @@ impl Project {
     /// Publicador que no toma prestado el proyecto: permite publicar recursos
     /// desde hilos de trabajo mientras otro confirma en este `Project`.
     pub fn publisher(&self) -> Result<AssetPublisher, StoreError> {
+        let (assets, lock) = self.detached_assets()?;
         Ok(AssetPublisher {
-            assets: AssetStore::new(&self.root),
-            _lock: ProjectLock::acquire_shared(&self.root.join(LOCK_FILE))?,
+            assets,
+            _lock: lock,
         })
+    }
+
+    /// Lector que no toma prestado el proyecto: permite leer recursos desde
+    /// hilos de trabajo mientras otro confirma en este `Project`.
+    pub fn asset_reader(&self) -> Result<AssetReader, StoreError> {
+        let (assets, lock) = self.detached_assets()?;
+        Ok(AssetReader {
+            assets,
+            _lock: lock,
+        })
+    }
+
+    /// Acceso a los recursos con su propio bloqueo compartido del proyecto.
+    fn detached_assets(&self) -> Result<(AssetStore, ProjectLock), StoreError> {
+        let lock = ProjectLock::acquire_shared(&self.root.join(LOCK_FILE))?;
+        Ok((AssetStore::new(&self.root), lock))
     }
 
     /// Directorio de resultados intermedios reutilizables (`cache/`).

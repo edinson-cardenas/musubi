@@ -2,11 +2,17 @@
 //! biblioteca, los hilos y los modelos abiertos, que son únicos por proceso.
 
 mod constants;
+mod detections;
+mod detector;
 mod engine;
 mod files;
 mod known;
+mod lazy;
 mod models;
+mod outline;
+mod resize;
 mod tensors;
+mod text_mask;
 
 use std::fmt::Display;
 use std::num::NonZeroU16;

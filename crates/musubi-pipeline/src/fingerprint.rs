@@ -30,6 +30,10 @@
 //!                └─► typeset (página)
 //! ```
 //!
+//! * `detect` tiene dos unidades independientes. La de la página lleva la versión
+//!   y los ajustes del detector. La de una región, su caja y la versión de la
+//!   máscara de texto; si la máscara es del editor o la región es `Ignore`, solo
+//!   que se omite.
 //! * La clasificación efectiva no escribe `region.kind`: su resultado es un
 //!   `UnitResult::Digest` hasta que S5.3 defina su formato, o ninguno si
 //!   confirma el tipo guardado en la región sin dudas sobre la limpieza. Así
@@ -135,6 +139,18 @@ struct PlacedNote<'a> {
     chapter_number: Option<u64>,
 }
 
+/// La unidad de `detect` de una región calcula su máscara de texto.
+fn is_text_mask(key: &UnitKey) -> bool {
+    key.stage == StageKind::Detect && matches!(key.scope, UnitScope::Region(_))
+}
+
+/// La máscara de texto de una región no se calcula: el editor la fijó o la
+/// descartó, o la región es `Ignore`. Lo usan la huella y el ejecutor, para que
+/// decidan lo mismo.
+pub(crate) fn skips_text_mask(region: &TextRegion) -> bool {
+    *region.kind().value() == RegionKind::Ignore || region.text_mask().is_human_decision()
+}
+
 /// Cálculo del plan sobre una lectura del capítulo. Cada huella se calcula
 /// una vez, cuando se pide.
 pub(crate) struct Planner<'a> {
@@ -213,14 +229,26 @@ impl<'a> Planner<'a> {
 
     /// Unidades de una etapa en orden estable.
     pub(crate) fn units(&self, stage: StageKind) -> Vec<UnitKey> {
+        self.units_in_pages(stage, |_| true)
+    }
+
+    /// Como [`Self::units`], sin las unidades de otras páginas. Las de capítulo
+    /// salen siempre.
+    pub(crate) fn units_in_pages(
+        &self,
+        stage: StageKind,
+        includes: impl Fn(PageId) -> bool,
+    ) -> Vec<UnitKey> {
+        let included: Vec<&PageContent> = self
+            .pages
+            .iter()
+            .filter(|page| includes(page.page.id()))
+            .copied()
+            .collect();
         let chapter = || vec![UnitScope::Chapter(self.content.chapter.id)];
-        let pages = || {
-            self.pages
-                .iter()
-                .map(|page| UnitScope::Page(page.page.id()))
-        };
+        let pages = || included.iter().map(|page| UnitScope::Page(page.page.id()));
         let regions = || {
-            self.pages
+            included
                 .iter()
                 .flat_map(|page| ordered(page))
                 .map(|region| UnitScope::Region(region.id()))
@@ -238,8 +266,7 @@ impl<'a> Planner<'a> {
             | StageKind::Budget => regions().collect(),
             StageKind::PanelsOrder | StageKind::Clean | StageKind::SfxAnchor => pages().collect(),
             StageKind::Bible | StageKind::ResolveNotes | StageKind::Export => chapter(),
-            StageKind::Translate => self
-                .pages
+            StageKind::Translate => included
                 .iter()
                 .filter(|page| script_regions(page).next().is_some())
                 .map(|page| UnitScope::Batch(vec![page.page.id()]))
@@ -289,7 +316,12 @@ impl<'a> Planner<'a> {
 
     fn compute_key(&self, key: &UnitKey) -> Option<Fingerprint> {
         let mut h = FingerprintHasher::new(stage_context(key.stage));
-        hash_stage_config(&mut h, self.config, key.stage);
+        if is_text_mask(key) {
+            h.text("text-mask-version");
+            h.text(self.config.text_mask_version());
+        } else {
+            hash_stage_config(&mut h, self.config, key.stage);
+        }
         match &key.scope {
             UnitScope::Region(id) => {
                 let (page, region) = *self.region_index.get(id)?;
@@ -746,9 +778,17 @@ impl<'a> Planner<'a> {
 
     // -- Huellas de cada etapa ---------------------------------------------
 
+    /// De la máscara, que esta unidad escribe, y del tipo solo entra si se
+    /// omite. Al reactivar las propuestas o al dejar de ser `Ignore` cambia la
+    /// huella y se calcula; mientras se omite, mover la caja no la cambia.
     fn hash_text_mask(&self, h: &mut FingerprintHasher, page: &PageContent, region: &TextRegion) {
+        if skips_text_mask(region) {
+            h.text("skipped");
+            return;
+        }
         hash_page_image(h, page);
-        hash_geometry(h, region.geometry().value());
+        // El cálculo no lee el contorno.
+        hash_rect(h, region.geometry().value().bbox());
     }
 
     fn hash_bubble_seg(&self, h: &mut FingerprintHasher, page: &PageContent, region: &TextRegion) {

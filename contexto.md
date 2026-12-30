@@ -338,7 +338,7 @@ Precisiones de implementación de S1.3: como `Panel` no tiene `Review` ni `Issue
 ```text
 MiSerie_cap01.musubi/
 ├── project.sqlite        # rusqlite (feature "bundled"), modo WAL, migraciones con rusqlite_migration
-├── pages/<PageId>/assets/ # imagen de origen, arte limpio, máscaras y parches, por huella
+├── pages/<PageId>/assets/ # imagen de origen, arte limpio, máscaras, parches y cajas detectadas, por huella
 ├── cache/<etapa>/<hash>  # resultados intermedios reutilizables
 └── exports/
 ```

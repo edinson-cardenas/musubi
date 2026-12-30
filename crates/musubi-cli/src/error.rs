@@ -313,12 +313,13 @@ fn pipeline_hint(error: &PipelineError) -> Option<&'static str> {
 const fn pdf_hint(failure: PdfFailure) -> &'static str {
     match failure {
         PdfFailure::LibraryMissing => {
-            "Ejecuta musubi init-models en esta misma carpeta para instalarla y repite la orden."
+            "Ejecuta musubi init-models en la carpeta de Musubi, no en la del capítulo, para \
+             instalarla y repite la orden desde ahí."
         }
         PdfFailure::LibraryInvalid => {
-            "Ejecuta musubi init-models en esta misma carpeta para reponerla y repite la orden. Si \
-             la carpeta está en una unidad de red, copia antes Musubi y su carpeta models a un disco \
-             de este equipo."
+            "Ejecuta musubi init-models en la carpeta de Musubi, no en la del capítulo, para \
+             reponerla y repite la orden desde ahí. Si la carpeta está en una unidad de red, copia \
+             antes Musubi y su carpeta models a un disco de este equipo."
         }
         PdfFailure::UnsupportedPlatform => {
             "En este sistema Musubi no puede leer PDF. Exporta sus páginas a PNG, JPG o WEBP e \

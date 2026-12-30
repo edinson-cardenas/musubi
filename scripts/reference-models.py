@@ -8,9 +8,9 @@ No usa los archivos ONNX: sus resultados sirven para comprobarlos. Uso:
 
     python scripts/reference-models.py <detector> <manga-ocr> <imágenes>
 
-<detector> contiene config.json y model.safetensors de ogkalu/comic-text-and-bubble-detector,
+<detector> contiene config.json, preprocessor_config.json y model.safetensors de ogkalu/comic-text-and-bubble-detector,
 <manga-ocr> contiene config.json, pytorch_model.bin y vocab.txt de kha-white/manga-ocr-base, en las
-revisiones de models/manifest.toml (comprueba la huella de los pesos), y <imágenes>, page.png y vertical.png. Escribe un JSON.
+revisiones de models/manifest.toml (comprueba la huella de los pesos), y <imágenes>, page.png, color.png y vertical.png. Escribe un JSON.
 """
 import hashlib
 import json
@@ -20,7 +20,7 @@ from pathlib import Path
 import numpy as np
 import torch
 from PIL import Image
-from transformers import RTDetrV2ForObjectDetection, VisionEncoderDecoderModel
+from transformers import RTDetrImageProcessor, RTDetrV2ForObjectDetection, VisionEncoderDecoderModel
 from transformers.models.rt_detr_v2 import modeling_rt_detr_v2 as rt
 
 WEIGHTS = {
@@ -53,7 +53,7 @@ def sample(tensor: torch.Tensor, count: int = 8) -> dict:
     return {"shape": list(tensor.shape), "index": index, "value": [float(flat[i]) for i in index]}
 
 
-def detector(directory: str, page: Path) -> dict:
+def detector(directory: str, page: Path, color: Path) -> dict:
     # La exportación ONNX sigue la implementación original de RT-DETR, que recorre la codificación
     # de posición por filas; la de transformers la recorre por columnas.
     encoder = rt.RTDetrV2HybridEncoder
@@ -72,7 +72,26 @@ def detector(directory: str, page: Path) -> dict:
     for score, i in zip(scores[:4], order[:4]):
         x, y, w, h = (output.pred_boxes[0, i // 3] * 640).tolist()
         found.append({"class": int(i % 3), "score": float(score), "box": [x - w / 2, y - h / 2, x + w / 2, y + h / 2]})
-    return {"detections": found}
+    return {"detections": found, "color": color_page(directory, model, color)}
+
+
+def color_page(directory: str, model: RTDetrV2ForObjectDetection, path: Path) -> dict:
+    """Página completa, con el preproceso y la decodificación del procesador del modelo."""
+    processor = RTDetrImageProcessor.from_pretrained(directory)
+    image = Image.open(path)
+    assert image.mode == "RGB"
+    inputs = processor(images=image, return_tensors="pt")["pixel_values"]
+    result = processor.post_process_object_detection(model(pixel_values=inputs), threshold=0.3, target_sizes=[image.size[::-1]])[0]
+    # Musubi redimensiona siempre primero en horizontal, como Pillow hasta la versión 12. Pillow 13
+    # empieza en vertical con algunos tamaños, y entonces cambia algún valor en 1 de 255.
+    two_steps = image.resize((640, image.height), Image.Resampling.BILINEAR).resize((640, 640), Image.Resampling.BILINEAR)
+    planes = np.asarray(two_steps).transpose(2, 0, 1)
+    assert np.abs(planes / 255 - inputs[0].numpy()).max() < 1.01 / 255
+    found = [
+        {"class": int(label), "score": float(score), "box": box.tolist()}
+        for score, label, box in sorted(zip(result["scores"], result["labels"], result["boxes"]), key=lambda item: -item[0])
+    ]
+    return {"size": list(image.size), "planes_sha256": hashlib.sha256(planes.tobytes()).hexdigest(), "detections": found}
 
 
 def ocr(directory: str, image: Path) -> dict:
@@ -107,5 +126,5 @@ if __name__ == "__main__":
     verify(sys.argv[1], "model.safetensors")
     verify(sys.argv[2], "pytorch_model.bin")
     with torch.no_grad():
-        result = {"detector": detector(sys.argv[1], images / "page.png"), "ocr": ocr(sys.argv[2], images / "vertical.png")}
+        result = {"detector": detector(sys.argv[1], images / "page.png", images / "color.png"), "ocr": ocr(sys.argv[2], images / "vertical.png")}
     print(json.dumps(result, ensure_ascii=False, indent=1))
