@@ -116,15 +116,8 @@ button {
 
 .mark {
   flex: none;
-  width: 32px;
-  height: 20px;
-  fill: none;
-  stroke: var(--blue);
-  stroke-width: 3;
-
-  & .second {
-    stroke: light-dark(#4aa9d0, #4d8ba5);
-  }
+  width: 28px;
+  height: 28px;
 }
 
 .button {
@@ -251,22 +244,13 @@ kbd {
   padding: max(32px, 14vh) 24px 32px;
   text-align: center;
 
-  & .mark {
-    width: 84px;
-    height: 53px;
-  }
-
-  & h1 {
-    margin-top: 14px;
-    font:
-      600 32px/1.2 "Segoe UI Variable Display",
-      "Segoe UI",
-      sans-serif;
-    letter-spacing: -0.01em;
+  & .logo {
+    display: block;
+    width: 216px;
   }
 
   & .lead {
-    margin: 6px 0 26px;
+    margin: 20px 0 26px;
     color: var(--quiet);
     font-size: 16px;
   }

@@ -1,5 +1,6 @@
 import type { Saving } from "../lib/session";
-import { Icon, type IconName, Mark } from "./Icon";
+import { Mark } from "./Brand";
+import { Icon, type IconName } from "./Icon";
 
 const SAVING: Record<Saving, { icon: IconName | null; text: string }> = {
   saved: { icon: "check", text: "Guardado" },

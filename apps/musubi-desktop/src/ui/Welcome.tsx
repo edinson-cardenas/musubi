@@ -1,5 +1,6 @@
 import type { CommandError } from "../generated/types";
-import { Icon, Mark } from "./Icon";
+import { Logo } from "./Brand";
+import { Icon } from "./Icon";
 
 export function Welcome({
   opening,
@@ -12,8 +13,9 @@ export function Welcome({
 }) {
   return (
     <main className="welcome">
-      <Mark />
-      <h1>Musubi</h1>
+      <h1>
+        <Logo />
+      </h1>
       <p className="lead">Marca los textos y las viñetas de un capítulo.</p>
       <button type="button" className="button primary large" disabled={opening} onClick={onOpen} autoFocus>
         <Icon name="folder" />

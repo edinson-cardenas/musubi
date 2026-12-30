@@ -62,7 +62,7 @@ Al diseñarla hay que resolver:
 
 - Un proyecto de Musubi es hoy un capítulo, y la serie reúne varios. En esta pantalla, «proyecto» es la obra y contiene los capítulos.
 - De dónde sale la ilustración del banner: una portada elegida por el usuario o una página del capítulo.
-- Qué módulo ocupa el hueco y si se puede cambiar.
+- Qué módulo ocupa el hueco. La versión pulida muestra el glosario y permite cambiarlo.
 
 ## Ventana del proyecto (petición del usuario del 2026-12-29)
 
@@ -76,7 +76,7 @@ Al diseñarla hay que resolver:
 | 2. Globos | Marcar textos, tipos, contornos y orden de lectura | Página con cajas y lista de orden |
 | 3. Guion | Leer el original y decir quién habla | Recorte de cada globo junto a su texto, personajes y glosario |
 | 4. Limpieza | Borrar el texto sin tocar el dibujo | Pincel, restaurar y rellenar, con el arte protegido |
-| 5. Traducción | Traducir y decidir las notas | Original y español en dos columnas, con el espacio de cada globo |
+| 5. Traducción | Traducir y decidir las notas | Original y español en dos columnas, con el espacio de cada globo, y la página grande al lado |
 | 6. Rotulación | Colocar el texto español | Página con el texto y panel de fuente, tamaño y color |
 | 7. Revisión | Aprobar cada texto y exportar | Cola de revisión, página y ficha |
 
@@ -92,7 +92,7 @@ Al diseñarla hay que resolver:
 | **Guion** | **Limpieza** |
 | ![Boceto del paso Guion, con el recorte de cada globo junto a su texto](imagenes/concepto-guion.webp) | ![Boceto del paso Limpieza, comparando la página original y la limpia](imagenes/concepto-limpieza.webp) |
 | **Traducción** | **Rotulación** |
-| ![Boceto del paso Traducción, con el original y el español en dos columnas](imagenes/concepto-traduccion.webp) | ![Boceto del paso Rotulación, con el panel de texto a la derecha](imagenes/concepto-editar.webp) |
+| ![Boceto del paso Traducción, con el original y el español en dos columnas y la página al lado](imagenes/concepto-traduccion.webp) | ![Boceto del paso Rotulación, con el panel de texto a la derecha](imagenes/concepto-editar.webp) |
 
 **Revisión**
 
@@ -103,7 +103,53 @@ De la demo que aportó el usuario se conservan las capas y los números de orden
 Al diseñarla hay que resolver:
 
 - Si se puede adelantar una página suelta. De partida, cada paso se cierra para todo el capítulo, como en la demo aprobada.
-- Dónde se corrigen los personajes y el glosario del capítulo, que en la demo solo se consultan.
+- Dónde se corrigen los personajes y el glosario del capítulo. En la [versión pulida](#versión-pulida-de-los-bocetos-aprobada-por-el-usuario-el-2026-12-29) se hace en Guion y Traducción.
+
+## Versión pulida de los bocetos (aprobada por el usuario el 2026-12-29)
+
+Es la base del editor. Las imágenes de este documento son de esta versión, y el [boceto interactivo](bocetos/editor.html) se abre en el navegador. Mantiene el estilo, el Inicio y los siete pasos ya aprobados. Cambia lo siguiente:
+
+- **Más sitio para la página:** los pasos, el guardado, deshacer y Personalizar van en una sola barra. En una ventana de 1440 × 900, la página ocupa cerca del 30 % de la superficie; antes ocupaba el 23 %.
+- **Guion y Traducción a la par (petición del usuario del 2026-12-29):** la página ocupa todo el alto a la derecha y los textos quedan a la izquierda, con los personajes y el glosario debajo. En Traducción, la página cambia entre original y español. Pulsar un globo lleva a su texto.
+- **Paneles ajustables:** se arrastran, se pliegan, se ocultan y cambian de ancho con el ratón o el teclado. Los paneles y las herramientas de cada paso se guardan en los espacios de trabajo.
+- **Un color por significado:** el color de la obra señala lo elegido y la acción principal. El ámbar avisa de lo que espera a una persona y el rojo, de lo que impide seguir.
+- **El nudo:** dos anillos que indican original leído y español escrito. Se enlazan al aprobar el texto.
+- **Estados:** vacío, cargando, error de un servicio, modelo que falta, página ilegible y disco lleno. Cada uno dice qué ha pasado y cómo seguir.
+- **Zoom y mano, historial, capas** y comparación con deslizador.
+- **Páginas sin texto:** se confirman como «sin rotulación», como pide la especificación.
+- **Personajes y glosario:** se corrigen desde Guion y Traducción, y el cambio vale para toda la serie.
+- **Inicio:** el título de la obra va en el banner, «Continuar» pasa a «Seguir con el capítulo» y es la acción principal, y cada capítulo muestra sus pasos hechos. «Ajustes» queda fijo abajo a la izquierda. El hueco por definir muestra el glosario y se puede cambiar por lo pendiente o las notas.
+- **Gris neutro** en la mesa y en los paneles de Limpieza y Rotulación.
+- **Densidad** compacta, media o amplia.
+- **Buscador de órdenes** con `Ctrl K`.
+
+**Atajos.** Los de una letra se pueden cambiar.
+
+| Teclas | Acción |
+|---|---|
+| `V` `M` `P` `E` | Seleccionar, nueva caja, contorno y quitar caja |
+| `B` `Y` `G` | Pincel, restaurar y rellenar globo |
+| `T` `H` `Z` | Texto, mano y zoom |
+| `A` `N` | Aprobar y pasar al siguiente, siguiente pendiente |
+| `O` `F` | Ver el original mientras se mantiene, ocultar los paneles |
+| `Ctrl Z` `Ctrl Y` `Ctrl K` `Ctrl 0` `F1` | Deshacer, rehacer, buscar, página entera y lista de atajos |
+
+El boceto se comprobó en Chrome entre 1024 × 700 y 2560 × 1440. El contraste de los textos se midió a 1440 × 900 con tres obras de muestra, y llega al menos a 4,5:1. No se midió con el fondo «Ilustración» ni con otras portadas.
+
+## Logos (aportados por el usuario el 2026-12-29)
+
+El kanji 結 lleva un cordón rojo anudado. Los archivos están en [`docs/imagenes/marca`](imagenes/marca), en tres piezas y tres fondos: `oscuro`, `claro` y `transparente`.
+
+| Pieza | Qué lleva | Dónde se usa |
+|---|---|---|
+| `icono` | 結 | Ejecutable, ventana y barra superior |
+| `marca` | 結び | Inicio, junto al nombre escrito |
+| `logo` | 結び y MUSUBI | README, portada y bienvenida del anotador |
+
+- `logo-transparente` tiene las letras claras y va sobre fondos oscuros. `logo-transparente-letras-oscuras` es una versión añadida para fondos claros.
+- El icono de la aplicación usa el fondo oscuro con las esquinas redondeadas. Hasta 32 px usa `icon-small.svg`, con el trazo más grueso para que se lea.
+- El dorado y el rojo del logo no se usan en los controles. En la interfaz, el rojo indica lo que impide seguir.
+- Los dos anillos del boceto indican el estado de cada texto y no son el logo.
 
 ## Anotador (decisiones del usuario del 2026-12-28)
 
@@ -174,6 +220,5 @@ Reglas:
 
 ## Por decidir al diseñar
 
-- Atajos.
 - Si el modo de novela ligera comparte ventana con el editor de páginas o tiene la suya.
 - Si clonar y lazo entran en el MVP. §6.9 solo pide repintar y restaurar la limpieza.

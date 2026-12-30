@@ -34,14 +34,3 @@ export function Icon({ name }: { name: IconName }) {
     </svg>
   );
 }
-
-/** Dos anillos enlazados: 結び, vínculo. */
-export function Mark() {
-  return (
-    <svg className="mark" viewBox="0 0 32 20" aria-hidden="true">
-      <circle cx="11" cy="10" r="7.500" />
-      <circle className="second" cx="21" cy="10" r="7.500" />
-      <path d="M11 2.500a7.500 7.500 0 0 1 7.500 7.500" />
-    </svg>
-  );
-}

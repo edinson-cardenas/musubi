@@ -1,8 +1,11 @@
 <div align="center">
 
-<img src="apps/musubi-desktop/src-tauri/icons/icon.svg" width="88" alt="Logo de Musubi">
-
-# Musubi
+<h1>
+<picture>
+<source media="(prefers-color-scheme: dark)" srcset="docs/imagenes/marca/logo-transparente.svg">
+<img src="docs/imagenes/marca/logo-transparente-letras-oscuras.svg" width="280" alt="Musubi">
+</picture>
+</h1>
 
 **Traduce y rotula manga al español sin perder el arte original**
 
@@ -19,10 +22,12 @@
 > Musubi está en desarrollo. Hoy importa capítulos, detecta sus textos y permite anotarlos a mano. El OCR todavía no forma parte del proceso, la limpieza y la traducción no están implementadas, y el editor completo es un diseño.
 
 <div align="center">
-<img src="docs/imagenes/portada.webp" alt="Bocetos del editor completo de Musubi: la revisión de una página en el centro, la ventana de proyectos a la izquierda y el paso de globos a la derecha">
+<img src="docs/imagenes/portada.webp" alt="Bocetos del editor completo de Musubi: la revisión de una página en el centro, la ventana de proyectos a la izquierda y la traducción junto a su página a la derecha">
 
 Bocetos del editor completo. La aplicación actual es el [anotador](#anotador).
 </div>
+
+**結び** (*musubi*) significa «nudo» o «unión» en japonés.
 
 <h2 align="center" id="funciones">Funciones</h2>
 
@@ -74,7 +79,7 @@ Una ventana reúne los proyectos. Al abrir un capítulo, el trabajo avanza por p
 | 2. Globos | Marcar cada texto, su tipo y su orden de lectura |
 | 3. Guion | Leer el original y decir quién habla |
 | 4. Limpieza | Borrar el texto sin tocar el dibujo |
-| 5. Traducción | Traducir con el contexto del capítulo, el glosario y las notas |
+| 5. Traducción | Traducir junto a la página, con el contexto del capítulo, el glosario y las notas |
 | 6. Rotulación | Colocar el español en cada globo, con un estilo sugerido a partir del original |
 | 7. Revisión | Aprobar cada texto y exportar el PDF |
 
@@ -112,7 +117,7 @@ Avanzan solos hasta la revisión y señalan lo que necesita una persona. No camb
 <td align="center">Limpieza</td>
 </tr>
 <tr>
-<td width="50%"><img src="docs/imagenes/concepto-traduccion.webp" alt="Boceto del paso Traducción, con el original y el español en dos columnas"></td>
+<td width="50%"><img src="docs/imagenes/concepto-traduccion.webp" alt="Boceto del paso Traducción, con el original y el español en dos columnas y la página al lado"></td>
 <td width="50%"><img src="docs/imagenes/concepto-editar.webp" alt="Boceto del paso Rotulación, con el texto español en la página y el panel de fuente, tamaño y color"></td>
 </tr>
 <tr>
@@ -121,7 +126,13 @@ Avanzan solos hasta la revisión y señalan lo que necesita una persona. No camb
 </tr>
 </table>
 
-Son bocetos con obras de muestra. El editor completo corresponde al Sprint 7, y su diseño se describe en las [notas de interfaz](docs/diseno-interfaz.md).
+**A tu manera**
+
+- **Paneles:** se mueven, se pliegan y cambian de ancho. Cada distribución se guarda como un espacio de trabajo.
+- **Aspecto:** tema claro u oscuro, color, fondo y densidad.
+- **Teclado:** atajos configurables y un buscador de órdenes.
+
+Son bocetos con obras de muestra. El editor completo corresponde al Sprint 7. Para probar el [boceto interactivo](docs/bocetos/editor.html), descárgalo y ábrelo en el navegador. Las decisiones están en las [notas de interfaz](docs/diseno-interfaz.md).
 
 <h2 align="center" id="anotador">Anotador</h2>
 
