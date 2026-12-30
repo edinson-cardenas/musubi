@@ -31,7 +31,7 @@ La primera implementación se integró en `main` con el [PR #13](https://github.
 - **Lectura.** El formato se reconoce por el contenido. El archivo se lee una vez, y de esos bytes salen la huella y la imagen. El archivo y la imagen admiten 128 MiB; el perfil ICC, 4 MiB; EXIF, 1 MiB.
 - **Archivos incompletos.** El decodificador de JPEG rellena de gris lo que falta y no avisa, y el de WEBP no contrasta las longitudes del contenedor. La ingesta comprueba las dos cosas antes de decodificar. El modo estricto de `zune-jpeg` no basta: no lo expone `image` y no detecta un JPEG progresivo cortado y cerrado con `EOI` ni uno al que le faltan pasadas. Si `zune-jpeg` lo resolviera, `jpeg_scan.rs` podría retirarse.
 - **Color.** `moxcms` convierte a sRGB perfiles RGB y grises, de matriz o de tabla. La transparencia se compone después. `moxcms` 0.8.2 aplica a los tres canales la curva del rojo si solo coinciden dos de las tres; la ingesta lo evita usando su ruta general cuando las curvas no son todas iguales. Según `vision-ingest`, la versión 0.9.3 lo corrige.
-- **Resolución y orientación.** `pHYs` o JFIF y, si no sirven, EXIF, entre 20 y 10 000 DPI por eje. Fuera de ese intervalo se aplica el DPI de ingesta como asumido. Las ocho orientaciones EXIF valen en los tres formatos y giran también la resolución.
+- **Resolución y orientación.** `pHYs` o JFIF y, si no sirven, EXIF, entre 20 y 10 000 DPI por eje. Fuera de ese intervalo se aplica el DPI de ingesta como asumido, y desde el 2026-12-30 también con 72 DPI en los dos ejes ([S2.4](#s24-corpus-y-prueba-de-capítulo-completo)). Las ocho orientaciones EXIF valen en los tres formatos y giran también la resolución.
 - **Memoria.** Una página ocupa como mucho unos 560 MiB. Son mediciones de `vision-ingest` en release:
   - JPEG progresivo en el límite: 528 MiB.
   - WEBP con pérdida: `image-webp` copia sus datos varias veces y uno preparado a propósito llegaba a 703 MiB. Se suma lo que va a necesitar y se rechaza por tamaño si pasa de 552 MiB. El caso aceptado más caro ocupó 554 MiB.
@@ -63,7 +63,7 @@ La prueba con el binario se hizo antes de los últimos retoques. La salida está
 
 **Pendiente.**
 - S6.4: la comprobación compartida de la exportación final debe exigir que la importación esté completa. S6.5 la prueba.
-- La clave de la unidad `ingest` es solo la huella del archivo original. No incluye el DPI ni la versión del normalizador, porque el DPI no se puede cambiar y una página confirmada no se rehace. Se revisará en S2.2 o cuando el DPI sea configurable.
+- La clave de la unidad `ingest` es solo la huella del archivo original. No incluye el DPI ni la versión del normalizador, porque el DPI no se puede cambiar y una página confirmada no se rehace. Con la regla de 72 DPI de S2.4, el mismo archivo puede dar otro tamaño físico con la misma clave. Se revisará cuando el DPI sea configurable o cuando la limpieza de S4.2 dependa de la escala.
 - Un pánico del decodificador se guarda como imagen dañada.
 - La CLI no muestra el progreso por página, y tras cancelar el informe deja `pages` e `ingest` en `null`.
 - S2.2: decidir la huella del original de una página de PDF, que hoy sería la misma para todo el archivo.
@@ -253,7 +253,7 @@ La salida está en `target/s2-3/comprobaciones/`.
 
 ## S2.4 Corpus y prueba de capítulo completo
 
-**Estado: bloqueada por el capítulo real.** Están hechos el formato, su exportación y relectura, y la medición con un capítulo sintético. Falta el capítulo real de unas 25 páginas, que solo puede aportar el usuario, y lo que depende de él.
+**Estado: abierta.** Están hechos el formato, su exportación y relectura, y la prueba con un capítulo real en inglés. Falta la muestra: más páginas anotadas, las máscaras, un capítulo de evaluación y uno en japonés.
 
 Comprobación del 2026-12-29 en Windows x64 con Rust 1.100.0 y Node 24.22.1. El lockfile no cambia: `800D0E2B22A320D86625F6DBF8AED0542FD52A7DC8E9983EFDC19755CA7C4B6B`. La primera versión la escribió otro agente en esta misma rama. El coordinador la revisó y la corrigió en los cuatro alcances (`musubi-store`, `musubi-pipeline`, `musubi-cli` y Desktop).
 
@@ -315,14 +315,52 @@ No se ha ejecutado en Linux ni macOS.
 
 Después solo cambiaron dos mensajes de error y su código de salida, una prueba más estricta y detalles de los documentos, a petición de los revisores.
 
+**Prueba con un capítulo real (2026-12-30).** Alias `cap-01`, en inglés, de uso local y guardado fuera del repositorio. Todavía no está en `MUSUBI_GOLDEN_DIR`. Mismo equipo, compilación de publicación de la revisión `3fcbcfe`, anterior a la regla de 72 DPI.
+
+| Operación | Tiempo | Pico de memoria residente |
+|-----------|--------|---------------------------|
+| Importar 21 páginas PNG con `run … --local-only --until ingest` | 6,7 s | 70 MiB |
+| Repetir la importación | 0,1 s | 8 MiB |
+| Exportar las anotaciones, todavía sin ninguna | 0,2 s | 8 MiB |
+
+- **Páginas:** casi todas de unos 4 Mpx, con alguna doble. Hay PNG en RGB, con paleta y con transparencia, y todos quedan en RGB.
+- **Fidelidad:** los píxeles de las 21 son idénticos a los del original, con la transparencia sobre blanco. Eso confirma también el orden respecto a los archivos y la orientación. Ninguna trae orientación EXIF.
+- **Orden de lectura:** se numeró una copia de los archivos para fijarlo.
+- **Escala:** todas declaran 72 DPI. Con la regla anterior se conservaba y la hoja quedaba varias veces mayor que la real. El usuario decidió tratar 72 DPI como resolución no declarada (§6.3). La regla admite un margen de menos de 0,9 DPI, por los redondeos al guardar 72 DPI en enteros por metro o por centímetro (28 px/cm). Ese margen es un criterio técnico del coordinador. Con un solo eje en 72, o con 71 o 73, se respeta lo declarado. Con la regla nueva, `cap-01` se importó de nuevo en un proyecto temporal: las 21 páginas quedan a 300 DPI y con origen `assumed`, en 6,7 s.
+- **Páginas en vuelo:** dos, el valor por defecto.
+- **Anotación:** el usuario anotó una página en Desktop, con 8 regiones y 3 viñetas. El proyecto se exportó y se releyó con el lector del corpus, y las huellas de las 21 imágenes coinciden. Para la relectura se declaró completa en una copia temporal: aún le falta una región y corregir el orden de dos. Otra página está a medias.
+- El coordinador no abrió las imágenes. El usuario compartió capturas de dos páginas para revisar la anotación.
+
+**Comprobaciones de la regla de 72 DPI (2026-12-30).** Sobre el código final, con el `Cargo.lock` de SHA-256 `8df56f1ec6806fd730e5d2232e81cd55b6ec852428dae8f9d32acee123b53464`, sin cambios de dependencias.
+
+| Comprobación | Resultado |
+|--------------|-----------|
+| `cargo fmt --all -- --check` | Correcto |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | Sin avisos |
+| `cargo test --locked --workspace` | 1223 correctas, 0 fallos, 14 ignoradas |
+| `npm run typecheck`, `npm test` y `npm run build` | Correcto, 94 pruebas |
+| `cargo deny --locked check` | Avisos, licencias, orígenes y duplicados correctos |
+| `cargo metadata --locked --format-version 1 --no-deps` | Sin cambios respecto a §3.1 |
+
+- **Pruebas:** `a_default_72_dpi_is_not_a_declared_resolution` y `the_assumed_size_of_a_rotated_page_follows_its_axes` (`musubi-ingest/src/tests/metadata.rs`). Fallan al quitar la regla, si basta con un eje, con márgenes de 0,8 y de 1 DPI, y si el tamaño asumido no gira con la página.
+- **Revisiones:** `rust-quality` y `test-qa` aprobaron la primera versión, con mejoras menores que se aplicaron. `spec-conformance` y `security-privacy` no la aprobaron por la documentación: faltaba esta evidencia, la guía de anotación contradecía la regla y el registro describía detalles del capítulo. Las cuatro aprobaron la segunda.
+
+**Lo que enseñó la primera anotación.**
+- Las primeras cajas y contornos rodeaban el globo, no el texto, y los globos unidos se anotaban como uno solo.
+- La guía no cubre los símbolos que no son letras ni los rótulos con el nombre de quien habla.
+- En inglés, quien anota copia los saltos de línea del globo.
+
 **Pendiente para cerrar S2.4.**
-- Importar el capítulo real por la ruta habitual y registrar orden, tiempo, memoria, escala y orientación.
-- Exportar y releer una de sus páginas anotada.
+- El plan pide un capítulo de 25 páginas y `cap-01` tiene 21. Falta decidir si basta o repetir la medición con otro.
+- Decidir si `cap-01` se rehace con la escala nueva y cómo conservar lo anotado. Hoy no se pueden trasladar las anotaciones a otro proyecto.
+- Anotar más páginas de `cap-01`, con sus máscaras. Hacen falta también un capítulo de evaluación y uno en japonés, porque S3.6 mide el OCR japonés.
+- S4.1: contar un salto de línea como un espacio al comparar el texto en inglés, y decidir sobre los símbolos.
 - Preparar capítulos distintos para calibración y evaluación en `MUSUBI_GOLDEN_DIR`, con la variedad de casos del plan y sus máscaras de texto y de globos revisadas.
 - Registrar de cada muestra su alias, partición, páginas, regiones y límites, y que está en `MUSUBI_GOLDEN_DIR`.
 - Registrar quién puede revisar el piloto editorial y, por separado, qué se autoriza a usar en local y a enviar a un proveedor.
 
 **Límites.**
+- Un proyecto importado antes de la regla de 72 DPI conserva su escala, también en lo que exporta al corpus. Reanudar una importación a medias mezclaría las dos escalas. `cap-01` está en ese caso y sirve para anotar, pero no para medir la limpieza ni el PDF.
 - El anotador no pide el tratamiento de un texto de fondo ni la viñeta de cada región, así que se exportan sin valor. Ninguna métrica de §9 los usa.
 - Lo que se corrige en Desktop después de exportar no llega solo al corpus. El protocolo explica cómo actualizarlo sin perder las máscaras.
 - El tipo de fondo calculado no distingue una trama de un degradado o un dibujo.

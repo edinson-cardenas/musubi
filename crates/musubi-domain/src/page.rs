@@ -13,8 +13,9 @@ use crate::review::{ReviewError, ensure_current};
 use crate::tracked::{FieldEditor, OptionalField, RequiredFieldEditor, Tracked};
 use crate::validation::{ElementRef, ReferenceError};
 
-/// Si la resolución de la página venía en el origen o se asumió el DPI de
-/// ingesta (§6.3).
+/// Procedencia de la resolución de la página: `Declared` es la del origen y
+/// `Assumed`, el DPI de ingesta, porque el origen no la traía o no era
+/// utilizable (§6.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ResolutionOrigin {
     Declared,

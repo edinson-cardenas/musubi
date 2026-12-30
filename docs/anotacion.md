@@ -167,7 +167,7 @@ No se admiten campos desconocidos y no se puede omitir ninguno: si un dato no ex
 | `image_sha256` | Huella de la imagen de trabajo, en minúsculas |
 | `work_size` | Píxeles de trabajo |
 | `physical_size_pt` | Puntos PDF |
-| `resolution_origin` | `declared` si la resolución venía en el archivo, `assumed` si se supuso |
+| `resolution_origin` | `declared` si el archivo traía una resolución utilizable. `assumed` si no la traía o no servía, como 72 DPI en los dos ejes |
 | `complete` | Lo declara quien anota. Se exporta `false` |
 
 ### `pages/NNN.json`

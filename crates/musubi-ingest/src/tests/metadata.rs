@@ -203,6 +203,87 @@ fn jfif_and_exif_resolutions_use_their_unit_and_priority() {
     );
 }
 
+/// 72 DPI en los dos ejes es el valor por defecto de muchos programas.
+#[test]
+fn a_default_72_dpi_is_not_a_declared_resolution() {
+    let jpeg = Jpeg::flat(60, 30, 1, |_, _, _| 0).sequential();
+    let exif = |x, y| tiff(false, None, Some(([(x, 1), (y, 1)], Some(2))));
+    let exif_cm = |side| tiff(false, None, Some(([(side, 1); 2], Some(3))));
+    let webp = |x, y| webp_with_exif(60, 30, &[0; 5_400], &exif(x, y));
+    let png_phys = |x, y| png().with(b"pHYs", &phys(x, y, 1));
+    let png_exif = |x, y| png().with(b"eXIf", &exif(x, y)).bytes();
+    let jpeg_with = |segments: &[Vec<u8>]| with_segments(&jpeg, segments);
+
+    // 72 DPI son 2 834,6 px/m: se redondea a los dos lados.
+    for bytes in [
+        png_phys(2_834, 2_834).bytes(),
+        png_phys(2_835, 2_835).bytes(),
+        png_phys(2_834, 2_835).bytes(),
+        jpeg_with(&[jfif(1, 72, 72)]),
+        jpeg_with(&[exif_segment(&exif(72, 72))]),
+        // 28 píxeles por centímetro son 71,12 DPI.
+        jpeg_with(&[jfif(2, 28, 28)]),
+        jpeg_with(&[exif_segment(&exif_cm(28))]),
+        // 72,5 DPI: el margen también vale por arriba.
+        jpeg_with(&[exif_segment(&tiff(
+            false,
+            None,
+            Some(([(725, 10); 2], Some(2))),
+        ))]),
+        png_exif(72, 72),
+        webp(72, 72),
+        // Ninguna de las dos fuentes sirve.
+        png_phys(2_835, 2_835).with(b"eXIf", &exif(72, 72)).bytes(),
+    ] {
+        let page = page::normalize(bytes, options_dpi(150), &LIMITS).unwrap();
+        assert_eq!(page.resolution, ResolutionOrigin::Assumed);
+        // 60×30 px a 150 DPI.
+        assert_eq!(page.physical.width_pt(), 28.8);
+        assert_eq!(page.physical.height_pt(), 14.4);
+    }
+
+    let declared = |bytes: &[u8], expected: [f64; 2]| {
+        assert_eq!(dpi(bytes), (expected, ResolutionOrigin::Declared));
+    };
+    // Deja paso a la siguiente fuente.
+    let both = png_phys(2_835, 2_835).with(b"eXIf", &exif(300, 300));
+    declared(&both.bytes(), [300.0; 2]);
+    let both = [jfif(1, 72, 72), exif_segment(&exif(300, 300))];
+    declared(&jpeg_with(&both), [300.0; 2]);
+    // Con un solo eje en 72, o con otro valor, alguien lo ha elegido.
+    for (x, y) in [(72, 300), (300, 72), (71, 71), (73, 73), (96, 96)] {
+        let expected = [f64::from(x), f64::from(y)];
+        declared(&jpeg_with(&[jfif(1, x, y)]), expected);
+        declared(&png_exif(x.into(), y.into()), expected);
+        declared(&webp(x.into(), y.into()), expected);
+    }
+    // Los enteros por centímetro contiguos a 28.
+    for (side, expected) in [(27, 68.58), (29, 73.66)] {
+        declared(&jpeg_with(&[jfif(2, side, side)]), [expected; 2]);
+        let segment = exif_segment(&exif_cm(side.into()));
+        declared(&jpeg_with(&[segment]), [expected; 2]);
+    }
+    // 71 DPI son 2 795,3 px/m y 73 son 2 874,02: no llegan justos.
+    for (side, expected) in [(2_795, 70.99), (2_796, 71.02), (2_874, 73.0)] {
+        declared(&png_phys(side, side).bytes(), [expected; 2]);
+    }
+    // 71,98 y 299,99 DPI.
+    declared(&png_phys(2_834, PHYS_300_DPI).bytes(), [71.98, 300.0]);
+}
+
+/// El tamaño asumido también se gira con la imagen.
+#[test]
+fn the_assumed_size_of_a_rotated_page_follows_its_axes() {
+    let block = tiff(false, Some(6), Some(([(72, 1); 2], Some(2))));
+    let bytes = png().with(b"eXIf", &block).bytes();
+    let page = page::normalize(bytes, options_dpi(150), &LIMITS).unwrap();
+    assert_eq!(page.resolution, ResolutionOrigin::Assumed);
+    let size = page.image.as_image().size();
+    assert_eq!((size.width(), size.height()), (30, 60));
+    assert_eq!(page.physical.width_pt(), 14.4);
+    assert_eq!(page.physical.height_pt(), 28.8);
+}
+
 /// Un EXIF mal formado se ignora: la imagen está entera.
 #[test]
 fn malformed_exif_never_rejects_nor_rotates_the_page() {
