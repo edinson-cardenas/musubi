@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 /// Píxeles a los que se llega desde `starts` pasando de lado por los que cumplen
 /// `is_open`. Avanza en anchura: así solo está pendiente el frente, no una parte
 /// del área.
-pub(super) fn flood(
+pub(crate) fn flood(
     size: (usize, usize),
     starts: impl Iterator<Item = usize>,
     is_open: impl Fn(usize) -> bool,
@@ -30,7 +30,7 @@ pub(super) fn flood(
 }
 
 /// Los píxeles a la izquierda, a la derecha, encima y debajo.
-pub(super) fn neighbors(index: usize, (width, height): (usize, usize)) -> [Option<usize>; 4] {
+pub(crate) fn neighbors(index: usize, (width, height): (usize, usize)) -> [Option<usize>; 4] {
     let x = index % width;
     [
         (x > 0).then(|| index - 1),
@@ -42,7 +42,7 @@ pub(super) fn neighbors(index: usize, (width, height): (usize, usize)) -> [Optio
 
 /// El borde de la caja, en el sentido de las agujas del reloj desde arriba a la
 /// izquierda. Las esquinas salen una vez si la caja mide más de un píxel de lado.
-pub(super) fn border((width, height): (usize, usize)) -> impl Iterator<Item = usize> {
+pub(crate) fn border((width, height): (usize, usize)) -> impl Iterator<Item = usize> {
     let top = 0..width;
     let right = (1..height).map(move |y| y * width + width - 1);
     let bottom = (0..width - 1).rev();

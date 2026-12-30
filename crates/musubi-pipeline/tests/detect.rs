@@ -484,7 +484,7 @@ fn without_a_usable_mask_the_previous_one_is_withdrawn() {
     assert_eq!(desk.run().executed, 1);
     let after = desk.region(speech.id());
     assert!(after.text_mask().is_unset());
-    // Lo registra una etapa posterior.
+    // La incidencia no se guarda: se calcula al leer (`tests/bubble_seg.rs`).
     assert!(after.issues().is_empty());
     let scope = UnitScope::Region(speech.id());
     assert_eq!(desk.status(scope), Some(UnitStatus::Current));

@@ -1,7 +1,8 @@
 //! Contrato de los ejecutores de etapa y su registro (§3.1, §5, §6.7).
 //!
-//! `detect` está en [`crate::DetectStage`]; las demás etapas de visión, agentes y
-//! composición se conectan en S3 y S5. El pipeline les pasa datos del dominio,
+//! `detect` está en [`crate::DetectStage`] y `bubble_seg` en
+//! [`crate::BubbleSegStage`]; las demás etapas de visión, agentes y composición se
+//! conectan en S3 y S5. El pipeline les pasa datos del dominio,
 //! coordina la ejecución fuera de transacción y confirma su resultado en una
 //! transacción corta. Los ejecutores no acceden al [`musubi_store::Project`]: solo calculan y
 //! devuelven propuestas y recursos; el pipeline publica los recursos y aplica
@@ -103,6 +104,10 @@ pub enum StageError {
     /// unidad no lo resuelve ([`crate::UnitReport::too_large`]).
     #[error("la imagen de la página supera el tamaño que admite la etapa")]
     ImageTooLarge,
+    /// Un recurso del proyecto que lee la etapa falta, está dañado o no tiene el
+    /// formato esperado.
+    #[error("no se puede leer un recurso del proyecto que necesita la etapa")]
+    UnreadableAsset,
     /// Fallo técnico del adaptador.
     #[error("falló el adaptador de la etapa: {0:?}")]
     Adapter(AdapterFailure),
@@ -236,8 +241,8 @@ pub struct DependencyResult {
 
 /// Datos del dominio que recibe un ejecutor fuera de toda transacción.
 ///
-/// No incluye el almacén. De los recursos solo da la imagen de trabajo de una
-/// página ([`StageInput::page_image`]). `cancel` permite a un ejecutor largo
+/// No incluye el almacén. De los recursos solo da a cualquier ejecutor la imagen
+/// de trabajo de una página ([`StageInput::page_image`]). `cancel` permite a un ejecutor largo
 /// detenerse antes de terminar.
 pub struct StageInput<'a> {
     pub unit: &'a UnitKey,
@@ -279,6 +284,16 @@ impl StageInput<'_> {
             .find(|content| content.page.id() == page)
             .ok_or(StageError::Rejected)?;
         Ok(self.images.get(&page.page)?)
+    }
+
+    /// Bytes de otro recurso, de hasta `max_bytes`, que coinciden con su huella.
+    /// Debe ser uno que entre en la huella de la unidad.
+    pub(crate) fn asset(&self, asset: &AssetRef, max_bytes: u64) -> Result<Vec<u8>, StageError> {
+        self.check_cancelled()?;
+        self.images.read(asset, max_bytes).map_err(|error| {
+            tracing::debug!(role = ?asset.role, %error, "no se pudo leer un recurso");
+            StageError::UnreadableAsset
+        })
     }
 
     /// Para comprobar la cancelación entre dos pasos largos.

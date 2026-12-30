@@ -174,7 +174,7 @@ impl Detector for ComicTextDetector {
     }
 }
 
-fn check_format(image: &ImageView<'_>) -> Result<(), VisionError> {
+pub(crate) fn check_format(image: &ImageView<'_>) -> Result<(), VisionError> {
     match image.format() {
         PixelFormat::Gray8 | PixelFormat::Rgb8 => Ok(()),
         PixelFormat::Rgba8 => Err(VisionError::InvalidInput(

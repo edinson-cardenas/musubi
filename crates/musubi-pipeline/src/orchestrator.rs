@@ -47,9 +47,11 @@ use std::sync::Arc;
 use musubi_domain::StageKind;
 use musubi_domain::stages::ingest::Ingestor;
 use musubi_store::Project;
+use musubi_vision::ClassicBubbleSegmenter;
 
 use crate::PipelineError;
 use crate::authorization::AuthorizationHandle;
+use crate::bubble_seg::BubbleSegStage;
 use crate::cancel::CancellationToken;
 use crate::config::PipelineConfig;
 use crate::editorial::SceneReader;
@@ -225,6 +227,11 @@ impl Orchestrator {
     pub fn register_detector(&mut self, files: DetectorFiles) -> &mut Self {
         let driver = InstalledDetect::new(files, *self.config.detection());
         self.register(driver)
+    }
+
+    /// Registra `bubble_seg`. No necesita ningún archivo instalado.
+    pub fn register_bubble_segmenter(&mut self) -> &mut Self {
+        self.register(BubbleSegStage::new(Arc::new(ClassicBubbleSegmenter)))
     }
 
     /// Por qué no se puede usar el modelo de una etapa, si su ejecutor lo sabe.

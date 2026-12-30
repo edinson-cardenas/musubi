@@ -51,6 +51,7 @@ fn run_project_command(matches: &ArgMatches) -> Option<Exit> {
     if let Some(files) = detector_files() {
         orchestrator.register_detector(files);
     }
+    orchestrator.register_bubble_segmenter();
     execute(
         matches,
         &mut Session {

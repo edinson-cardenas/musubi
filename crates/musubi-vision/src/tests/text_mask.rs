@@ -5,7 +5,7 @@
 
 use musubi_domain::asset::{MaskExtent, MaskQuality};
 use musubi_domain::geometry::{PixelSize, Rect};
-use musubi_domain::image::{ImageView, PixelFormat};
+use musubi_domain::image::{ImageView, OwnedImage, PixelFormat};
 use musubi_domain::stages::vision::{InvalidVisionInput, MaskProposal, VisionError};
 use sha2::{Digest, Sha256};
 
@@ -130,7 +130,7 @@ impl Canvas {
         Self::shaded(size, |_, _| f32::from(color[0])).recolor(color)
     }
 
-    fn shaded(size: (usize, usize), level: impl Fn(usize, usize) -> f32) -> Self {
+    pub(super) fn shaded(size: (usize, usize), level: impl Fn(usize, usize) -> f32) -> Self {
         let data = (0..size.0 * size.1).map(|i| level(i % size.0, i / size.0));
         Self {
             size,
@@ -158,17 +158,21 @@ impl Canvas {
         self
     }
 
-    fn mask(&self, bbox: [f32; 4]) -> Result<Option<MaskProposal>, VisionError> {
-        let data: Vec<_> = self.data.iter().map(|value| value.round() as u8).collect();
+    pub(super) fn image(&self) -> OwnedImage {
+        let data = self.data.iter().map(|value| value.round() as u8).collect();
         let size = PixelSize::new(self.size.0 as u32, self.size.1 as u32).unwrap();
         let format = if self.channels == 1 {
             PixelFormat::Gray8
         } else {
             PixelFormat::Rgb8
         };
+        OwnedImage::new(size, format, data).unwrap()
+    }
+
+    pub(super) fn mask(&self, bbox: [f32; 4]) -> Result<Option<MaskProposal>, VisionError> {
         let [x, y, width, height] = bbox;
         text_mask(
-            &ImageView::new(size, format, &data).unwrap(),
+            &self.image().view(),
             Rect::new(x, y, width, height).unwrap(),
         )
     }
@@ -289,23 +293,22 @@ fn gray_and_equal_channels_give_the_same_mask() {
 #[test]
 fn the_dots_of_a_screentone_are_not_text() {
     let text = text();
-    // En la más gruesa quedan trozos de los puntos que corta el borde blanco.
-    for (pitch, radius, precision) in [(5.0, 1.1, 0.95), (6.0, 1.7, 0.95), (9.0, 2.3, 0.80)] {
+    for (pitch, radius) in [(5.0, 1.1), (6.0, 1.7), (9.0, 2.3)] {
         let tone = Layer::screentone(SIZE.0, SIZE.1, pitch, radius);
-        // Con un borde blanco, la trama no toca las letras.
+        // Con un borde blanco, la trama no toca las letras, y el borde es del texto.
         let found = Canvas::new(SIZE, &[255])
             .paint(&tone, &[0])
             .paint(&halo(), &[255])
             .paint(&text, &[0])
             .found(BOX);
-        assert_quality(&found, &text, Provisional, 0.95, precision);
+        assert_quality(&found, &halo(), Provisional, 0.93, 0.93);
         // En negativo es lo mismo.
         let found = Canvas::new(SIZE, &[0])
             .paint(&tone, &[255])
             .paint(&halo(), &[0])
             .paint(&text, &[255])
             .found(BOX);
-        assert_quality(&found, &text, Provisional, 0.95, precision);
+        assert_quality(&found, &halo(), Provisional, 0.93, 0.93);
         // Sin él, los puntos que tocan una letra se quedan con ella.
         let found = Canvas::new(SIZE, &[255])
             .paint(&tone, &[0])
@@ -356,18 +359,124 @@ fn similar_letters_between_larger_ones_are_not_a_screentone() {
     assert_quality(&found, &letters, Usable, 0.98, 0.98);
 }
 
-/// La máscara contiene la letra, no su contorno.
+/// Letra oscura con contorno claro, y al revés, sobre un fondo de otro color.
 #[test]
-fn outlined_text_is_provisional() {
+fn the_outline_of_the_letters_is_text() {
     let text = text();
-    let thin = Layer::text(SIZE, (12.0, 12.0), 36.0, 7.0);
+    // Con 1,5 píxeles, algún signo pequeño no se distingue del dibujo.
+    for (width, quality) in [(7.0, Provisional), (10.0, Usable), (14.0, Usable)] {
+        let halo = Layer::text(SIZE, (12.0, 12.0), 36.0, width);
+        for (ink, outline) in [(0, 255), (255, 0), (30, 220)] {
+            let found = Canvas::new(SIZE, &[125])
+                .paint(&halo, &[outline])
+                .paint(&text, &[ink])
+                .found(BOX);
+            assert_quality(&found, &halo, quality, 0.98, 0.98);
+        }
+        let color = Canvas::new(SIZE, &[60, 130, 200])
+            .paint(&halo, &[255, 255, 255])
+            .paint(&text, &[60, 0, 0])
+            .found(BOX);
+        assert_quality(&color, &halo, quality, 0.98, 0.98);
+    }
+}
+
+/// Rayas, líneas sobre gris y un dibujo del color del contorno pegado a él.
+#[test]
+fn the_outline_of_the_letters_covers_the_drawing() {
+    let text = text();
+    let lines = |period: f32| {
+        Layer::new(SIZE.0, SIZE.1, move |x, y| {
+            (x + 0.7 * y).rem_euclid(period) < 1.6
+        })
+    };
+    let patch = Layer::new(SIZE.0, SIZE.1, |x, y| (x - 60.0).hypot(y - 70.0) < 30.0);
     for (ink, outline) in [(0, 255), (255, 0)] {
-        let canvas = Canvas::new(SIZE, &[125]);
-        let wide = canvas.clone().paint(&halo(), &[outline]);
-        let found = wide.paint(&text, &[ink]).found(BOX);
-        assert_quality(&found, &text, Provisional, 0.95, 0.95);
-        let found = canvas.paint(&thin, &[outline]).paint(&text, &[ink]);
-        assert_quality(&found.found(BOX), &text, Provisional, 0.90, 0.95);
+        let paper = Canvas::new(SIZE, &[outline]);
+        let gray = Canvas::new(SIZE, &[if ink == 0 { 100 } else { 155 }]);
+        for (drawing, precision) in [
+            (paper.paint(&lines(9.0), &[ink]), 0.90),
+            (gray.clone().paint(&lines(31.0), &[ink]), 0.95),
+            (gray.paint(&patch, &[outline]), 0.85),
+        ] {
+            for width in [10.0, 14.0] {
+                let halo = Layer::text(SIZE, (12.0, 12.0), 36.0, width);
+                let canvas = drawing.clone().paint(&halo, &[outline]);
+                let found = canvas.paint(&text, &[ink]).found(BOX);
+                assert_quality(&found, &halo, Provisional, 0.95, precision);
+            }
+        }
+    }
+}
+
+/// Un trozo de dibujo del color del contorno, pegado a él, no se distingue con
+/// seguridad.
+#[test]
+fn a_patch_next_to_the_outline_is_doubtful() {
+    let halo = halo();
+    for radius in [8.0, 14.0] {
+        let patch = Layer::new(SIZE.0, SIZE.1, |x, y| (x - 60.0).hypot(y - 70.0) < radius);
+        let found = Canvas::new(SIZE, &[125])
+            .paint(&patch, &[255])
+            .paint(&halo, &[255])
+            .paint(&text(), &[0])
+            .found(BOX);
+        assert_quality(&found, &halo, Provisional, 0.98, 0.98);
+    }
+}
+
+/// Las líneas tocan casi todas las letras y dejan sueltas unas pocas.
+#[test]
+fn letters_joined_to_the_drawing_are_kept() {
+    let lines = Layer::new(SIZE.0, SIZE.1, |x, y| (x - 0.4 * y).rem_euclid(20.0) < 1.8);
+    let found = Canvas::new(SIZE, &[255])
+        .paint(&lines, &[0])
+        .paint(&text(), &[0])
+        .found(BOX);
+    assert_eq!(found.quality, Provisional);
+    let (coverage, _) = measure(&found, &text().truth(), SIZE.0);
+    assert!(coverage >= 0.98, "{coverage}");
+}
+
+/// Donde se confunde con el fondo no hay contorno, y uno más ancho que las letras es
+/// dibujo.
+#[test]
+fn a_hidden_or_wide_outline_is_not_text() {
+    let text = text();
+    let wide = Layer::text(SIZE, (12.0, 12.0), 36.0, 34.0);
+    for (ink, outline) in [(0, 255), (255, 0)] {
+        let plain = Canvas::new(SIZE, &[outline]).paint(&text, &[ink]);
+        let hidden = Canvas::new(SIZE, &[outline]).paint(&halo(), &[outline]);
+        let hidden = hidden.paint(&text, &[ink]);
+        assert_eq!(hidden.found(BOX), plain.found(BOX));
+        assert_quality(&hidden.found(BOX), &text, Usable, 0.98, 0.98);
+        let found = Canvas::new(SIZE, &[125])
+            .paint(&wide, &[outline])
+            .paint(&text, &[ink])
+            .found(BOX);
+        // También hay trozos del fondo gris en las esquinas.
+        assert_quality(&found, &text, Provisional, 0.98, 0.75);
+    }
+}
+
+/// Las letras tocan el dibujo: no hay nada que las separe de él.
+#[test]
+fn text_without_an_outline_keeps_its_mask() {
+    let text = text();
+    let lines = Layer::new(SIZE.0, SIZE.1, |x, y| (x + 0.7 * y).rem_euclid(16.0) < 1.8);
+    for (ink, paper) in [(0, 255), (255, 0)] {
+        for background in [paper, 130] {
+            let found = Canvas::new(SIZE, &[background])
+                .paint(&lines, &[ink])
+                .paint(&text, &[ink])
+                .found(BOX);
+            // Solo tinta: el papel no entra.
+            let mut drawn = lines.clone();
+            for (level, other) in drawn.level.iter_mut().zip(&text.level) {
+                *level = level.max(*other);
+            }
+            assert_quality(&found, &drawn, Provisional, 0.90, 0.90);
+        }
     }
 }
 
@@ -429,7 +538,8 @@ fn a_faint_texture_is_provisional() {
         .paint(&halo(), &[255])
         .paint(&text, &[0])
         .found(BOX);
-    assert_quality(&found, &text, Provisional, 0.95, 0.80);
+    // Los puntos, demasiado separados para ser una trama, se quedan en la máscara.
+    assert_quality(&found, &text, Provisional, 0.98, 0.88);
 }
 
 /// Una mancha gris con el texto encima pasa por tinta, pero no es apta.
@@ -626,7 +736,10 @@ fn a_box_that_is_too_large_has_no_mask() {
         let bbox = Rect::new(0.0, 0.0, side as f32, height).unwrap();
         text_mask(&image, bbox).unwrap()
     };
-    assert_warned(&captured(|| assert_eq!(find(side as f32 + 1.0), None)));
+    assert_warned(
+        &captured(|| assert_eq!(find(side as f32 + 1.0), None)),
+        "text_mask:",
+    );
     // Justo en el límite se busca, sin aviso.
     let log = captured(|| assert_eq!(find(side as f32), None));
     assert_eq!(log, "");
@@ -647,7 +760,10 @@ fn a_box_with_a_longer_side_has_no_mask() {
             let bbox = Rect::new(0.0, 0.0, width as f32, height as f32).unwrap();
             text_mask(&image, bbox).unwrap()
         };
-        assert_warned(&captured(|| assert_eq!(find(width, height), None)));
+        assert_warned(
+            &captured(|| assert_eq!(find(width, height), None)),
+            "text_mask:",
+        );
         // En el límite se busca, y una caja normal de esa página también.
         for limit in [MAX_PAGE_SIDE, 60] {
             let found = captured(|| {
@@ -658,11 +774,38 @@ fn a_box_with_a_longer_side_has_no_mask() {
     }
 }
 
+/// Un trazo casi tan largo como la caja más alta, con contorno blanco sobre una trama.
+/// La ventana en la que se busca la trama es tan ancha como el trazo es largo.
+#[test]
+fn a_long_stroke_in_a_tall_box_has_an_outline() {
+    let size = (51, MAX_PAGE_SIDE as usize);
+    let is_stroke = |x: usize, y: usize| (24..28).contains(&x) && (16..size.1 - 16).contains(&y);
+    let is_halo = |x: usize, y: usize| (22..30).contains(&x) && (14..size.1 - 14).contains(&y);
+    let data: Vec<u8> = (0..size.0 * size.1)
+        .map(|index| match (index % size.0, index / size.0) {
+            (x, y) if is_stroke(x, y) => 0,
+            (x, y) if is_halo(x, y) || x % 5 >= 2 || y % 5 >= 2 => 255,
+            _ => 0,
+        })
+        .collect();
+    let page = PixelSize::new(size.0 as u32, size.1 as u32).unwrap();
+    let image = ImageView::new(page, PixelFormat::Gray8, &data).unwrap();
+    let whole = Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32).unwrap();
+    let found = text_mask(&image, whole).unwrap().unwrap();
+    assert_eq!(found.quality, Provisional);
+    assert_eq!(extent(&found), [0, 0, size.0 as u32, size.1 as u32]);
+    let expected = |index: usize| is_halo(index % size.0, index / size.0);
+    let bits = found.mask.bits().iter().enumerate();
+    let wrong = bits.filter(|&(index, &set)| set != expected(index)).count();
+    // Solo redondea las cuatro esquinas.
+    assert!(wrong <= 100, "{wrong}");
+}
+
 /// Un aviso sin datos de la obra, ni siquiera el tamaño de la caja.
 #[track_caller]
-fn assert_warned(log: &str) {
+pub(super) fn assert_warned(log: &str, module: &str) {
     assert_eq!(log.matches("WARN").count(), 1, "{log}");
-    let message = log.split("text_mask:").last().unwrap();
+    let message = log.split(module).last().unwrap();
     assert!(!message.contains(|c: char| c.is_ascii_digit()), "{log}");
 }
 
@@ -751,6 +894,37 @@ fn the_version_identifies_the_result() {
         canvas
     }));
 
+    // Letras sueltas con un contorno de tres y de cinco píxeles, sobre gris y sobre trama.
+    let is_letter = |x: usize, y: usize| {
+        let (column, row) = (x.wrapping_sub(16) % 30, y.wrapping_sub(16) % 38);
+        let inside = (16..92).contains(&x) && (16..118).contains(&y);
+        inside && column < 16 && row < 26 && (column < 5 || row < 5)
+    };
+    let is_near = |x: usize, y: usize, reach: usize| {
+        (0..(2 * reach + 1).pow(2)).any(|i| {
+            let (dx, dy) = (i % (2 * reach + 1), i / (2 * reach + 1));
+            (x + dx >= reach && y + dy >= reach) && is_letter(x + dx - reach, y + dy - reach)
+        })
+    };
+    for is_tone in [false, true] {
+        for (is_light, reach) in [(true, 3), (false, 3), (true, 5)] {
+            canvases.push(Canvas::shaded(SIZE, |x, y| {
+                let level = if is_letter(x, y) {
+                    (x * 7 + y * 3) % 30
+                } else if is_near(x, y, reach) {
+                    255
+                } else if !is_tone {
+                    120 + (x + y) % 8
+                } else if x % 5 < 2 && y % 5 < 2 {
+                    0
+                } else {
+                    255
+                };
+                (if is_light { level } else { 255 - level }) as f32
+            }));
+        }
+    }
+
     let mut hasher = Sha256::new();
     let mut qualities = Vec::new();
     for canvas in canvases {
@@ -770,9 +944,11 @@ fn the_version_identifies_the_result() {
         );
     }
     // Solo las dudas esperadas: degradado fuerte, trama, fondo complejo, texto en un
-    // solo canal y letras con contorno.
+    // solo canal, letras con un contorno de un píxel y, las tres últimas, con uno
+    // más ancho sobre trama.
     let usable = [
-        true, false, false, false, true, true, false, true, false, true,
+        true, false, false, false, true, true, false, true, false, true, true, true, true, false,
+        false, false,
     ];
     assert_eq!(qualities, usable);
     assert_eq!(
@@ -781,8 +957,8 @@ fn the_version_identifies_the_result() {
             format!("{:x}", hasher.finalize()).as_str()
         ),
         (
-            "1",
-            "8a6d1d9c0c5451790c1819c5c98343bd78753d925d0a5f0c8511ba9cacc5e175"
+            "2",
+            "eb4aa0123658524de23906665f51884db850ca3eec91cfdf8bd808306ee2939f"
         )
     );
 }

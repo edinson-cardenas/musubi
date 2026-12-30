@@ -18,6 +18,7 @@ use crate::editorial::review::{Reviewer, has_publishable_regions, is_publishable
 use crate::editorial::{EffectiveReview, ReviewState, ReviewTarget};
 use crate::error::PipelineError;
 use crate::fingerprint::{Planner, STAGE_ORDER};
+use crate::issues::region_issues;
 use crate::orchestrator::Orchestrator;
 use crate::run::unit_pages;
 use crate::unit::{PlanState, UnitKey, UnitPlan, UnitStates};
@@ -182,6 +183,7 @@ impl Orchestrator {
             &plan,
             &reviews,
             &assets,
+            &states,
         ))
     }
 }
@@ -334,6 +336,7 @@ fn summarize(
     plan: &[UnitPlan],
     reviews: &[ReviewState],
     assets: &AssetReport,
+    states: &UnitStates,
 ) -> ProjectSummary {
     let content = &snapshot.content;
     let source_images: BTreeMap<PageId, String> = content
@@ -380,7 +383,10 @@ fn summarize(
             overview.regions += page.regions.len();
             overview.panels += page.panels.len();
             overview.conflicts += conflicts;
-            let regions = page.regions.iter().flat_map(TextRegion::issues).copied();
+            let regions = page
+                .regions
+                .iter()
+                .flat_map(|region| region_issues(region, states));
             let panels = stale_panels(page).map(|_| Issue::StaleHumanField);
             for issue in regions.chain(panels) {
                 *overview.issues.entry(issue).or_default() += 1;
@@ -421,7 +427,7 @@ fn summarize(
         });
         let issues = match (site.note, site.region) {
             (Some(note), _) => note_issues(content, settings, note),
-            (None, Some(region)) => region.issues().iter().copied().collect(),
+            (None, Some(region)) => region_issues(region, states).into_iter().collect(),
             (None, None) => Vec::new(),
         };
         let item = queue_item(review, &site, issues);

@@ -19,8 +19,8 @@
 //!
 //! Si algo que toca el borde no cumple, no se quita nada y la máscara es dudosa.
 
-use super::components::{Component, Pieces};
-use super::flood::{border, flood, neighbors};
+use crate::raster::components::{Component, Pieces};
+use crate::raster::flood::{border, flood, neighbors};
 
 /// Letras que mide el texto, como poco. La letra es la pieza más grande: una letra
 /// de varias piezas mide menos de dos.

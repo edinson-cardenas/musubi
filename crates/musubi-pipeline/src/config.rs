@@ -8,7 +8,8 @@
 //!
 //! `detect` tiene dos versiones: la de las cajas de la página, que está en
 //! [`PipelineConfig::detection`], y la de la máscara de texto
-//! ([`PipelineConfig::text_mask_version`]). Las dos salen de `musubi-vision`.
+//! ([`PipelineConfig::text_mask_version`]). Las dos salen de `musubi-vision`, como
+//! la de `bubble_seg`.
 //!
 //! Ningún `Debug` muestra claves ni valores de los ajustes, la familia
 //! tipográfica ni el destino.
@@ -19,6 +20,7 @@ use std::num::NonZeroUsize;
 
 use musubi_domain::stages::translation::ProviderTarget;
 use musubi_domain::{Fingerprint, StageKind};
+use musubi_vision::BUBBLE_SEG_VERSION;
 use musubi_vision::detector::{DetectionSettings, TEXT_MASK_VERSION};
 
 /// Error de construcción de la configuración.
@@ -337,6 +339,10 @@ impl Default for PipelineConfig {
         ] {
             versions.insert(stage, StageVersion::for_stage(stage));
         }
+        versions.insert(
+            StageKind::BubbleSeg,
+            StageVersion::new(StageKind::BubbleSeg, BUBBLE_SEG_VERSION, "", "", ""),
+        );
         Self {
             versions,
             detection: DetectionSettings::default(),

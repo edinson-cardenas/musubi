@@ -1,5 +1,5 @@
-//! `musubi run` con el detector de verdad y con sus archivos ausentes o dañados
-//! (S3.2; §6.4, §6.8).
+//! `musubi run` con el detector y el segmentador de verdad, y con los archivos del
+//! detector ausentes o dañados (S3.2, S3.3; §6.4, §6.8).
 //!
 //! Las pruebas con el modelo ejecutan el binario en la raíz del repositorio, que
 //! es donde `init-models` lo instala, y no escriben allí.
@@ -13,9 +13,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use musubi_pipeline::{
-    AssetRole, DetectionClass, EditorialCommand, FieldEdit, MAX_DETECTIONS_BYTES, Orchestrator,
-    PageDetections, PipelineConfig, PixelSize, Project, Rect, RegionEdit, RegionGeometry,
-    RegionKind, StageKind, TextRegion, UnitScope, open_project, plan_project,
+    AssetRole, DetectionClass, EditorialCommand, FieldEdit, MAX_DETECTIONS_BYTES, MaskExtent,
+    OptionalFieldEdit, Orchestrator, PageDetections, PipelineConfig, PixelSize, Project, Rect,
+    RegionEdit, RegionGeometry, RegionKind, StageKind, TextRegion, UnitScope, open_project,
+    plan_project,
 };
 use serde_json::Value;
 use support::{with, with_path, write_png};
@@ -167,7 +168,7 @@ fn a_chapter_is_detected_once_and_a_moved_box_only_repeats_its_mask() {
     let first = musubi(&root, &desk.create(), Some("info"));
     assert_eq!(first.code, 0, "{}", first.err);
     assert!(first.out.contains("detect: 4 procesadas"), "{}", first.out);
-    assert!(first.out.contains("versión: bubble_seg"), "{}", first.out);
+    assert!(first.out.contains("versión: panels_order"), "{}", first.out);
     // El registro dice con qué proveedor se ejecuta, y nada privado.
     assert!(first.err.contains("modelo cargado"), "{}", first.err);
     assert!(first.err.contains("active=cpu"), "{}", first.err);
@@ -272,6 +273,148 @@ fn a_chapter_is_detected_once_and_a_moved_box_only_repeats_its_mask() {
     assert_eq!(after[1], before[1]);
 }
 
+/// Los dos globos de la página son elipses dibujadas, así que se sabe qué
+/// píxeles son su interior.
+#[test]
+fn the_bubbles_are_segmented_after_the_detection_and_only_once() {
+    let root = repository();
+    let desk = Desk::new();
+    let until = |arguments| with(arguments, &["--until", "bubble_seg"]);
+    let inspect = || {
+        musubi(
+            &root,
+            &["inspect".into(), desk.path("cap.musubi").into()],
+            None,
+        )
+    };
+    let first = musubi(&root, &until(desk.create()), None);
+    assert_eq!((first.code, first.err.as_str()), (0, ""));
+    assert!(
+        first.out.contains("bubble_seg: 2 procesadas"),
+        "{}",
+        first.out
+    );
+
+    let project = desk.project();
+    let regions = desk.regions();
+    // Centro y radios de la elipse, sin su línea.
+    let ellipses = [[320.0, 170.0, 88.0, 128.0], [120.0, 560.0, 78.0, 128.0]];
+    assert_eq!(regions.len(), ellipses.len());
+    for (region, [x, y, width, height]) in regions.iter().zip(ellipses) {
+        let mask = region.bubble_mask().value().expect("tiene globo");
+        assert_eq!(mask.asset.role, AssetRole::BubbleMask);
+        assert!(region.bubble_mask().tracked().unwrap().allows_cleaning());
+        let png = project.read_asset(&mask.asset).unwrap();
+        let image = image::load_from_memory(&png).unwrap().into_luma8();
+        let MaskExtent::Crop(area) = mask.extent else {
+            panic!("la máscara solo cubre el globo");
+        };
+        let (left, top) = (area.origin().x, area.origin().y);
+        let mut inside = 0;
+        for (column, row, _) in image
+            .enumerate_pixels()
+            .filter(|(.., value)| value.0[0] == 255)
+        {
+            let across = ((left + column) as f32 - x) / (width + 1.5);
+            let down = ((top + row) as f32 - y) / (height + 1.5);
+            assert!(across.hypot(down) <= 1.0, "({column}, {row}) queda fuera");
+            inside += 1;
+        }
+        let whole = std::f32::consts::PI * width * height;
+        assert!(inside as f32 > 0.95 * whole, "{inside} de {whole}");
+    }
+    drop(project);
+    let shown = inspect().out;
+    assert!(shown.contains("bubble_seg: 2 vigentes"), "{shown}");
+    assert!(shown.contains("Incidencias: ninguna"), "{shown}");
+
+    // Ni la segunda ejecución ni segmentar otra vez necesitan los modelos.
+    let folder = desk.folder.path();
+    let second = musubi(folder, &until(desk.resume()), None);
+    assert_eq!((second.code, second.err.as_str()), (0, ""));
+    assert!(
+        second.out.contains("bubble_seg: 2 vigentes"),
+        "{}",
+        second.out
+    );
+    let edit = |region: &TextRegion, edit| {
+        let mut project = desk.project();
+        let seen = project.revisions().unwrap();
+        let region = region.id();
+        let command = EditorialCommand::EditRegion { region, edit };
+        Orchestrator::new(PipelineConfig::default())
+            .edit(&mut project, &command, &seen)
+            .unwrap();
+    };
+    let bbox = regions[1].geometry().value().bbox();
+    let wider = Rect::new(bbox.x() - 4.0, bbox.y(), bbox.width() + 8.0, bbox.height()).unwrap();
+    let wider = RegionGeometry::from_bbox(wider);
+    edit(&regions[1], RegionEdit::Geometry(FieldEdit::Set(wider)));
+    let third = musubi(folder, &until(desk.resume()), None);
+    assert_eq!((third.code, third.err.as_str()), (0, ""));
+    assert!(
+        third.out.contains("bubble_seg: 2 procesadas"),
+        "{}",
+        third.out
+    );
+    assert_eq!(desk.regions()[0], regions[0], "el otro globo sale igual");
+
+    edit(
+        &regions[1],
+        RegionEdit::BubbleMask(OptionalFieldEdit::Clear),
+    );
+    let shown = inspect().out;
+    for expected in [
+        "Incidencias: sin máscara de globo (1)",
+        "página 1, región 2: pendiente, sin máscara de globo\n",
+    ] {
+        assert!(shown.contains(expected), "{expected}: {shown}");
+    }
+}
+
+/// La viñeta de arriba en blanco y negro. Con `open`, sin un tramo de la línea del
+/// globo, por el que el interior se une al fondo.
+fn ink_page(open: bool) -> Vec<u8> {
+    let color = image::load_from_memory(PAGE).unwrap().into_luma8();
+    let page = image::GrayImage::from_fn(color.width(), color.height(), |x, y| {
+        let gap = open && (395..415).contains(&x) && (110..230).contains(&y);
+        let ink = y < 390 && color.get_pixel(x, y).0[0] < 100 && !gap;
+        image::Luma([if ink { 0 } else { 255 }])
+    });
+    let mut png = std::io::Cursor::new(Vec::new());
+    page.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    png.into_inner()
+}
+
+#[test]
+fn an_open_bubble_ends_up_as_an_issue_of_its_region() {
+    let root = repository();
+    for (open, issues, item) in [
+        (false, "Incidencias: ninguna", "pendiente\n"),
+        (
+            true,
+            "Incidencias: sin máscara de globo (1)",
+            "pendiente, sin máscara de globo\n",
+        ),
+    ] {
+        let desk = Desk::new();
+        desk.write(&format!("paginas/{PAGE_FILE}"), &ink_page(open));
+        let run = with(desk.create(), &["--until", "bubble_seg"]);
+        let output = musubi(&root, &run, None);
+        assert_eq!((output.code, output.err.as_str()), (0, ""));
+        assert!(
+            output.out.contains("bubble_seg: 1 procesada"),
+            "{}",
+            output.out
+        );
+        let inspect = ["inspect".into(), desk.path("cap.musubi").into()];
+        let shown = musubi(&root, &inspect, None).out;
+        assert!(shown.contains(issues), "{shown}");
+        let item = format!("página 1, región 1: {item}");
+        assert!(shown.contains(&item), "{shown}");
+    }
+}
+
 /// Sin instalar nada se importa y se exporta el borrador igual que siempre. Solo
 /// es un error si se piden etapas concretas.
 #[test]
@@ -290,7 +433,7 @@ fn without_the_model_the_chapter_is_imported_and_the_message_says_how_to_install
                      no en la del capítulo, y repite la orden desde ahí: seguirá donde se \
                      quedó.\n";
     assert!(output.out.contains(explained), "{}", output.out);
-    let unavailable = "Etapas no disponibles en esta versión: bubble_seg, ";
+    let unavailable = "Etapas no disponibles en esta versión: panels_order, ";
     assert!(output.out.contains(unavailable), "{}", output.out);
     assert!(desk.path("cap-BORRADOR.pdf").is_file());
     let saved = report();

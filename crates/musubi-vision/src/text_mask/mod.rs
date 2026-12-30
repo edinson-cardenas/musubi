@@ -17,32 +17,36 @@
 //!    iguales.
 //! 5. **Dibujo.** Se quita el contorno del globo o la línea de viñeta que entra en
 //!    la caja, con lo que hay detrás, si no puede ser una letra (véase [`outline`]).
-//! 6. **Aptitud.** Es `Provisional` ante cualquier duda: letras con contorno, fondo
-//!    complejo, trama, poco contraste, texto que solo se ve en un canal, tinta que
-//!    llena la caja o que toca su borde, o tinta o fondo no uniformes. Lo que queda
-//!    detrás de un trazo quitado no cuenta.
+//! 6. **Contorno de las letras.** Se añade si se distingue del fondo (véase
+//!    [`halo`]).
+//! 7. **Aptitud.** Es `Provisional` ante cualquier duda: letras con un contorno que
+//!    no se delimita bien, fondo complejo, trama, poco contraste, texto que solo se
+//!    ve en un canal, tinta que llena la caja o que toca su borde, o tinta o fondo no
+//!    uniformes. Lo que queda detrás de un trazo quitado no cuenta.
 //!
-//! La máscara contiene los trazos, sin dilatar y sin el contorno de las letras.
+//! La máscara contiene los trazos con su contorno, sin dilatar.
 
-mod components;
-mod flood;
+mod halo;
 mod outline;
-mod window;
+mod screentone;
 
 use musubi_domain::asset::{MaskExtent, MaskQuality};
-use musubi_domain::geometry::{PixelPoint, PixelRect, PixelSize, Rect};
+use musubi_domain::geometry::{PixelRect, Rect};
 use musubi_domain::image::{ImageView, MaskBitmap, PixelFormat};
 use musubi_domain::stages::vision::{InvalidVisionInput, MaskProposal, VisionError};
 
 use crate::detector::MAX_PAGE_SIDE;
-use components::{Pieces, remove_screentone};
-use flood::{border, flood};
+use crate::raster::components::Pieces;
+use crate::raster::flood::{border, flood};
+use crate::raster::window::window_sums;
+use crate::raster::{background_level, crop, luma, plane};
+use halo::find_halo;
 use outline::{Outline, find_outline};
-use window::window_sums;
+use screentone::remove_screentone;
 
 /// Versión del algoritmo de la máscara, con todas sus constantes. Sube si cambia
 /// la máscara o la aptitud de alguna caja.
-pub const TEXT_MASK_VERSION: &str = "1";
+pub const TEXT_MASK_VERSION: &str = "2";
 
 /// Área máxima de una caja, en píxeles. Por encima no hay máscara y el texto no se
 /// limpia. Una página B5 a 300 ppp tiene unos 6,5 millones.
@@ -103,20 +107,6 @@ pub(crate) fn text_mask(
     }))
 }
 
-/// Píxeles de la página que la caja cubre, aunque sea en parte.
-fn crop(bbox: Rect, page: PixelSize) -> Option<PixelRect> {
-    // Los bordes, en `f64`, son exactos para cualquier página.
-    let side = |start: f32, length: f32, limit: u32| {
-        let (start, limit) = (f64::from(start), f64::from(limit));
-        let end = (start + f64::from(length)).ceil().min(limit);
-        let start = start.floor().max(0.0);
-        (start < end).then_some((start as u32, (end - start) as u32))
-    };
-    let (x, width) = side(bbox.x(), bbox.width(), page.width())?;
-    let (y, height) = side(bbox.y(), bbox.height(), page.height())?;
-    PixelRect::new(PixelPoint { x, y }, PixelSize::new(width, height).ok()?).ok()
-}
-
 struct Segmented {
     ink: Vec<bool>,
     doubtful: bool,
@@ -125,13 +115,6 @@ struct Segmented {
 /// Usa la luminancia. Si el texto no se distingue en ella, como el amarillo sobre
 /// blanco, prueba con cada canal y el resultado es dudoso.
 fn segment(image: &ImageView<'_>, crop: PixelRect) -> Option<Segmented> {
-    let luma = |pixel: &[u8]| match *pixel {
-        [red, green, blue] => {
-            let sum = 299 * u32::from(red) + 587 * u32::from(green) + 114 * u32::from(blue);
-            ((sum + 500) / 1000) as u8
-        }
-        _ => pixel[0],
-    };
     let size = (crop.size().width() as usize, crop.size().height() as usize);
     let found = segment_plane(plane(image, crop, luma), size);
     if found.is_some() || image.format() == PixelFormat::Gray8 {
@@ -144,21 +127,6 @@ fn segment(image: &ImageView<'_>, crop: PixelRect) -> Option<Segmented> {
             ..found
         })
     })
-}
-
-fn plane(image: &ImageView<'_>, crop: PixelRect, level: impl Fn(&[u8]) -> u8) -> Vec<u8> {
-    let channels = image.format().channels();
-    let stride = image.size().width() as usize * channels;
-    let left = crop.origin().x as usize * channels;
-    let width = crop.size().width() as usize * channels;
-    image
-        .data()
-        .chunks_exact(stride)
-        .skip(crop.origin().y as usize)
-        .take(crop.size().height() as usize)
-        .flat_map(|row| row[left..left + width].chunks_exact(channels))
-        .map(level)
-        .collect()
 }
 
 fn segment_plane(mut levels: Vec<u8>, size: (usize, usize)) -> Option<Segmented> {
@@ -222,43 +190,38 @@ fn segment_plane(mut levels: Vec<u8>, size: (usize, usize)) -> Option<Segmented>
         Outline::Found(inside) => inside[index],
         Outline::Absent | Outline::Unclear => true,
     };
-    let doubtful = both
-        || dots.iter().any(|&dot| is_text_side(dot as usize))
+    // Sin nada más en la caja, un contorno se confunde con el fondo.
+    let may_have_halo = both || dots.largest > 0 || matches!(outline, Outline::Unclear);
+    let halo = may_have_halo
+        .then(|| find_halo(&levels, &ink, background, dots.largest, size))
+        .flatten();
+    let is_clear = halo.as_ref().is_some_and(|halo| halo.is_clear);
+    let mut cover = Vec::new();
+    if let Some(halo) = halo {
+        for (ink, drawing) in ink.iter_mut().zip(&halo.drawing) {
+            *ink &= !drawing;
+        }
+        cover = halo.mask;
+    }
+    let is_cover =
+        |index: usize| cover.get(index).is_some_and(|&cover| cover) && is_text_side(index);
+    let doubtful = (both && !is_clear)
+        || dots.firsts.iter().any(|&dot| is_text_side(dot as usize))
         || matches!(outline, Outline::Unclear)
         || background - text_level < CLEAR_CONTRAST
-        || doubtful(&levels, &ink, &local, is_text_side, text_level, size);
+        || doubtful(
+            &levels,
+            &ink,
+            is_cover,
+            &local,
+            is_text_side,
+            text_level,
+            size,
+        );
+    for (index, ink) in ink.iter_mut().enumerate() {
+        *ink |= is_cover(index);
+    }
     Some(Segmented { ink, doubtful })
-}
-
-/// Nivel más común.
-fn background_level(levels: &[u8], (width, height): (usize, usize)) -> u8 {
-    let margin = (width.min(height) / 16).max(1);
-    let (mut all, mut border) = ([0_u64; 256], [0_u64; 256]);
-    let mut border_total = 0_u64;
-    for (y, row) in levels.chunks_exact(width).enumerate() {
-        for (x, &level) in row.iter().enumerate() {
-            all[usize::from(level)] += 1;
-            if x < margin || y < margin || x + margin >= width || y + margin >= height {
-                border[usize::from(level)] += 1;
-                border_total += 1;
-            }
-        }
-    }
-    // El borde pesa lo mismo que toda la caja.
-    let total = levels.len() as u64;
-    let weight = |level: usize| all[level] * border_total + border[level] * total;
-    let near = |level: usize| level.saturating_sub(12)..=(level + 12).min(255);
-    let common = |level: usize| near(level).map(weight).sum::<u64>();
-    let mut peak = 0;
-    for level in 1..256 {
-        if common(level) > common(peak) {
-            peak = level;
-        }
-    }
-    let moment: u128 = near(peak)
-        .map(|level| u128::from(weight(level)) * level as u128)
-        .sum();
-    (moment / u128::from(common(peak))) as u8
 }
 
 /// Cuántos píxeles de `target` no se alcanzan desde el borde de la caja sin
@@ -346,6 +309,7 @@ fn threshold(
 fn doubtful(
     levels: &[u8],
     ink: &[bool],
+    is_halo: impl Fn(usize) -> bool,
     local: &[u8],
     is_text_side: impl Fn(usize) -> bool,
     ink_level: u8,
@@ -353,7 +317,7 @@ fn doubtful(
 ) -> bool {
     let (mut area, mut total) = (0, 0);
     let (mut plain, mut uniform) = (0, 0);
-    let counted = |i: usize| (ink[i] || !is_text_side(i)).then_some(1);
+    let counted = |i: usize| (ink[i] || is_halo(i) || !is_text_side(i)).then_some(1);
     // A dos píxeles de un trazo ya no llega su suavizado.
     window_sums(size, 2, counted, |i, _, count| {
         area += usize::from(is_text_side(i));

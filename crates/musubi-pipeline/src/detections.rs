@@ -13,8 +13,11 @@
 //! [`AssetRole::Detections`]: musubi_domain::AssetRole::Detections
 
 use musubi_domain::stages::vision::{Detection, DetectionClass};
-use musubi_domain::{Confidence, PixelSize, Rect};
+use musubi_domain::{Confidence, Fingerprint, PixelSize, Rect};
+use musubi_store::FingerprintHasher;
 use serde::{Deserialize, Serialize};
+
+use crate::canonical::hash_rect;
 
 const FORMAT_VERSION: u32 = 1;
 
@@ -78,6 +81,23 @@ impl PageDetections {
 
     pub fn detections(&self) -> &[Detection] {
         &self.detections
+    }
+
+    /// Cajas de los globos.
+    pub fn bubbles(&self) -> impl Iterator<Item = Rect> {
+        self.detections
+            .iter()
+            .filter(|found| found.class == DetectionClass::Bubble)
+            .map(|found| found.bbox)
+    }
+
+    /// Resumen de las cajas de los globos, sin su confianza.
+    pub(crate) fn bubbles_digest(&self) -> Fingerprint {
+        let mut h = FingerprintHasher::new("musubi.pipeline.detected_bubbles");
+        for bbox in self.bubbles() {
+            hash_rect(&mut h, bbox);
+        }
+        h.finish()
     }
 
     /// Bytes del recurso. Las mismas cajas dan siempre los mismos.

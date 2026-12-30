@@ -305,7 +305,7 @@ fn row_region_geometry() {
         |chain| resize_bubble_1(chain, 100.0, 400.0),
         |set| geometry_of_bubble_1(set).batch(P1),
     );
-    // La máscara de texto y los globos de las otras regiones solo leen la caja.
+    // Las máscaras de texto y de globo solo leen la caja.
     check(
         "contorno dibujado en la misma caja",
         |chain| {
@@ -326,7 +326,7 @@ fn row_region_geometry() {
         |set| {
             let [bubble, label] = [set.chain.bubble(P1), set.chain.label(P1)];
             let mut set = geometry_of_bubble_1(set);
-            for (stage, region) in [(Detect, bubble), (BubbleSeg, label)] {
+            for (stage, region) in [(Detect, bubble), (BubbleSeg, bubble), (BubbleSeg, label)] {
                 assert!(set.keys.remove(&unit_key(stage, UnitScope::Region(region))));
             }
             set
@@ -369,7 +369,11 @@ fn row_masks() {
     check(
         "máscara de globo",
         |chain| set_mask(chain, AssetRole::BubbleMask),
-        bubble_mask_of_bubble_1,
+        |set| {
+            let bubble = set.chain.bubble(P1);
+            // Su cálculo pasa a omitirse.
+            bubble_mask_of_bubble_1(set).regions(BubbleSeg, &[bubble])
+        },
     );
     check(
         "máscara de texto",
@@ -432,7 +436,8 @@ fn row_masks() {
         |set| {
             let bubble = set.chain.bubble(P1);
             // Limpiarla cambia la base de arte de la escena.
-            set.regions(EffectiveClassification, &[bubble])
+            set.regions(BubbleSeg, &[bubble])
+                .regions(EffectiveClassification, &[bubble])
                 .page(Clean, P1)
                 .regions(Budget, &[bubble])
                 .page(Typeset, P1)
@@ -477,7 +482,8 @@ fn row_masks() {
         },
         |set| {
             let label = set.chain.label(P1);
-            set.regions(Classify, &[label])
+            set.regions(BubbleSeg, &[label])
+                .regions(Classify, &[label])
                 .page(Clean, P1)
                 .regions(Budget, &[label])
                 .page(SfxAnchor, P1)
@@ -709,6 +715,7 @@ fn row_ignored_region() {
     fn kind(set: Expected<'_>) -> Expected<'_> {
         let label = set.chain.label(P1);
         set.regions(Detect, &[label])
+            .regions(BubbleSeg, &[label])
             .prefix()
             .page(Clean, P1)
             .regions(Budget, &[label])
@@ -750,7 +757,13 @@ fn row_detection_versions() {
         let plan = plan_project(&chain.project, &config).unwrap();
         changed_keys(&before, &key_map(&plan))
     };
-    let pages = Expected::new(&chain).pages(Detect).keys;
+    // Los globos quedan a la espera de los que se encuentren ahora. Si son los
+    // mismos, no se repiten (`tests/bubble_seg.rs`).
+    let all = all_regions(&chain);
+    let pages = Expected::new(&chain)
+        .pages(Detect)
+        .regions(BubbleSeg, &all)
+        .keys;
     let version = changed(|config| {
         config.set_version(StageVersion::new(Detect, "2", "", "", ""));
     });
