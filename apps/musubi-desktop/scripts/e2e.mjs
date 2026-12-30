@@ -964,22 +964,23 @@ try {
   assert.deepEqual(first.problems, []);
   await security(first);
   saved = shapes(await first.stored(1));
-  // Las nuevas entran de arriba abajo y de derecha a izquierda. Después, el
-  // teclado subió la quinta dos puestos y el ratón bajó la primera uno.
+  // Las nuevas entran de arriba abajo y, a la misma altura, de derecha a izquierda,
+  // aunque la de la izquierda empiece un poco más arriba. Después, el teclado subió la
+  // quinta dos puestos y el ratón bajó la primera uno.
   assert.deepEqual(
     saved.regions.map(({ kind, geometry: { bbox } }) => [kind, bbox.x, bbox.y]),
     [
       ["dialogueBubble", 130, 150],
       ["dialogueBubble", 1150, 130],
       ["dialogueBubble", 160, 1060],
-      ["sfxFloating", 160, 790],
       ["dialogueBubble", 840, 802],
-      ["narrationBox", 130, 1470],
+      ["sfxFloating", 160, 790],
       ["dialogueBubble", 1120, 1480],
+      ["narrationBox", 130, 1470],
       ["ignore", 1300, 1950],
     ],
   );
-  assert.deepEqual(saved.regions[4].geometry.contour, [
+  assert.deepEqual(saved.regions[3].geometry.contour, [
     { x: 840, y: 930 },
     { x: 950, y: 802 },
     { x: 1060, y: 930 },
