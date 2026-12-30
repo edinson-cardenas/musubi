@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="140 238 714 396" width="714" height="396">
+  <defs>
+    <mask id="musubi-mask-u1" maskUnits="userSpaceOnUse" x="0" y="0" width="1000" height="1000">
+      <rect x="0" y="0" width="1000" height="1000" fill="#ffffff"/>
+      <path d="M 440 454 C 433 460, 428 466, 423 472 C 418 478, 413 484, 406 490" fill="none" stroke="#000000" stroke-width="22" stroke-linecap="round"/>
+    </mask>
+    <linearGradient id="musubi-join-grad" gradientUnits="userSpaceOnUse" x1="292" y1="442" x2="328" y2="472">
+      <stop offset="0%" stop-color="#D4AC4E"/>
+      <stop offset="100%" stop-color="#D9383A"/>
+    </linearGradient>
+  </defs>
+  <!-- Kanji 結 + Hiragana び -->
+  <g id="musubi-kanji" fill="none" stroke="#D4AC4E" stroke-width="14" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 252 268 L 204 342 C 188 366 160 356 164 333 C 168 312 192 315 208 338 L 243 392"/>
+    <path d="M 294 316 L 206 448"/>
+    <path d="M 174 454 C 210 450 250 443 284 436 C 305 426 308 394 290 392 C 272 390 272 418 286 435"/>
+    <path d="M 244 443 L 244 610"/>
+    <path d="M 202 496 Q 189 540 174 580"/>
+    <path d="M 284 494 Q 298 528 310 562"/>
+    <path d="M 423 263 L 423 414"/>
+    <path d="M 336 329 L 510 329"/>
+    <path d="M 342 414 L 504 414"/>
+    <path d="M 354 498 L 354 572 A 20 20 0 0 0 374 592 L 472 592 A 20 20 0 0 0 492 572 L 492 492 A 20 20 0 0 0 472 472"/>
+    <path d="M 472 472 L 467.2 472" stroke-linecap="butt"/>
+    <!-- Hiragana び -->
+    <g id="musubi-hiragana-bi">
+      <path d="M 562 328 C 594 328 624 322 652 314 C 656 313 659 318 655 322 C 602 380 572 440 572 496 C 572 560 612 592 654 592 C 708 592 752 544 752 468 C 752 418 742 368 728 320 C 748 362 780 410 818 446"/>
+      <path d="M 768 286 L 795 329"/>
+      <path d="M 802 270 L 829 313"/>
+    </g>
+  </g>
+  <!-- Cordón y nudo rojo -->
+  <g id="musubi-knot" fill="none" stroke="#D9383A" stroke-width="14" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 286 435 L 300 452 C 314 469, 338 486, 374 472" stroke="url(#musubi-join-grad)" stroke-linecap="round"/>
+    <path mask="url(#musubi-mask-u1)" d="M 376 472 C 376 448, 404 448, 423 472 C 442 496, 470 496, 470 472"/>
+    <path d="M 470 472 C 470 448, 442 448, 423 472 C 404 496, 376 496, 376 472"/>
+  </g>
+</svg>
