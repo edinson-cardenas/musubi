@@ -97,9 +97,10 @@ Las dos máscaras son PNG en escala de grises de 8 bits, sin transparencia ni pa
 
 ### Máscara de texto
 
-`masks/NNN.png`: `255` donde hay tinta del texto que se limpiaría, y `0` en todo lo demás. Mide D7.
+`masks/NNN.png`: `255` donde hay texto que se limpiaría, con el contorno de las letras, y `0` en todo lo demás. Mide D7.
 
-- Pinta el texto de las regiones de diálogo, pensamiento y narración, con su furigana. No lo amplíes más allá de los trazos.
+- Pinta el texto de las regiones de diálogo, pensamiento y narración, con su furigana. No lo amplíes más allá de los trazos y su contorno.
+- Si las letras llevan contorno, píntalo como parte del texto. Donde se confunda con el fondo, como un contorno blanco en un globo blanco, no pintes nada.
 - No pintes onomatopeyas, texto del escenario ni dibujo: Musubi no los limpia. D7 se mide dentro de las cajas de diálogo, pensamiento y narración.
 - Un valor intermedio se rechaza. Suele ser un borde suavizado.
 

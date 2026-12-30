@@ -243,7 +243,7 @@ Los estados de las tareas son **Pendiente**, **En curso**, **Bloqueada** y **Ver
 **Depende de** S0.5 y S3.2.
 
 1. Buscar la región de fondo conexa dentro de la caja de globo, rellenar huecos de texto y suavizar su contorno. En globos unidos o abiertos, intentar la separación por estrechamientos. En texto libre, buscar un contenedor narrativo cerrado.
-2. Identificar máscaras aptas, provisionales y ausentes. Conservar las correcciones de máscara del editor. Cuando un globo que debería limpiarse tiene una máscara ausente, vacía o provisional, registrar `MissingBubbleMask`. Aplicar `MissingTextMask` si falta una máscara de texto utilizable.
+2. Identificar máscaras aptas, provisionales y ausentes. Conservar las correcciones de máscara del editor. Cuando un globo que debería limpiarse tiene una máscara ausente, vacía o provisional, registrar `MissingBubbleMask`. Aplicar `MissingTextMask` si falta una máscara de texto utilizable. Incluir en la máscara de texto el contorno de las letras (§6.4), que S3.2 deja fuera, con casos de contorno claro y oscuro sobre dibujo y trama.
 3. Cubrir globos cerrados, unidos, abiertos, con trama, un recuadro narrativo y texto libre sin contenedor. Incluir una elipse provisional y comprobar que no habilita la limpieza.
 
 **Se cierra cuando** cada caso devuelve un contorno y una decisión de aptitud coherentes con la anotación o una incidencia que el editor puede resolver.

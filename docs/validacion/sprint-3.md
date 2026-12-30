@@ -129,7 +129,7 @@ El pico de memoria con los cuatro abiertos y en uso fue de 673 MiB. Los tiempos 
 **Revisiones.** `spec-conformance`, `rust-quality`, `test-qa` y `security-privacy` aprueban. En la primera ronda, seguridad y calidad no aprobaron por la memoria del redimensionado y de la máscara. En la segunda, calidad no aprobó porque una nota archivada podía seguir visible tras un conflicto. Las tres cosas están corregidas y con pruebas.
 
 **Pendiente.**
-- Antes de pintar las máscaras de referencia de S2.4: decidir si el contorno de las letras forma parte del texto que se limpia. Hoy queda fuera y la máscara es `Provisional`.
+- S3.3: incluir en la máscara el contorno de las letras, que se limpia con ellas (decisión del usuario del 2026-12-29). Hoy queda fuera y la máscara es `Provisional`.
 - S3.3: `MissingTextMask` debe cubrir también la caja que se queda sin máscara por su tamaño. Hoy solo hay un aviso en el registro, sin región.
 - Antes de S3.4: decidir qué hacer con una página que la ingesta admite y `detect` no, como una tira muy larga. Se puede rechazar o dividir al importar, o permitir continuar con regiones manuales (§6.3 no limita el lado).
 - S3.3: `bubble_seg` debe incluir el recurso `detections` en sus dependencias y en su huella cuando lo lea.
