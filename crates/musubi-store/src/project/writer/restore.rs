@@ -363,6 +363,7 @@ impl ChapterWriter<'_> {
                 matches!(
                     field,
                     EditorialField::Geometry
+                        | EditorialField::Panel
                         | EditorialField::RegionSequence
                         | EditorialField::PanelSequence
                 )

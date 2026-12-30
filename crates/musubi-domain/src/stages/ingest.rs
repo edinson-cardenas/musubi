@@ -233,7 +233,8 @@ pub enum PageFailure {
     Unreadable(#[source] AdapterFailure),
     #[error("la imagen está dañada o no se puede decodificar")]
     Damaged(#[source] AdapterFailure),
-    /// Supera el límite de tamaño del archivo o de la imagen decodificada.
+    /// Supera el límite de tamaño del archivo, de la imagen decodificada o de uno de sus lados
+    /// ([`crate::geometry::MAX_PAGE_SIDE`]).
     #[error("la imagen supera el tamaño admitido")]
     TooLarge,
     #[error(transparent)]

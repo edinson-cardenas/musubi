@@ -1,12 +1,14 @@
 //! Contrato de los ejecutores de etapa y su registro (§3.1, §5, §6.7).
 //!
-//! `detect` está en [`crate::DetectStage`] y `bubble_seg` en
-//! [`crate::BubbleSegStage`]; las demás etapas de visión, agentes y composición se
-//! conectan en S3 y S5. El pipeline les pasa datos del dominio,
-//! coordina la ejecución fuera de transacción y confirma su resultado en una
-//! transacción corta. Los ejecutores no acceden al [`musubi_store::Project`]: solo calculan y
-//! devuelven propuestas y recursos; el pipeline publica los recursos y aplica
-//! los cambios con [`musubi_store::ChapterWriter`].
+//! Están conectadas `detect` ([`crate::DetectStage`]), `bubble_seg`
+//! ([`crate::BubbleSegStage`]), `panels_order` ([`crate::PanelsOrderStage`]),
+//! `classify` ([`crate::ClassifyStage`]) y la clasificación efectiva
+//! ([`crate::EffectiveClassificationStage`]). Las demás se conectan entre S3 y
+//! S5. El pipeline les pasa datos del dominio, coordina la ejecución fuera de
+//! transacción y confirma su resultado en una transacción corta. Los ejecutores
+//! no acceden al [`musubi_store::Project`]: solo calculan y devuelven propuestas
+//! y recursos; el pipeline publica los recursos y aplica los cambios con
+//! [`musubi_store::ChapterWriter`].
 //!
 //! Una salida de etapa es siempre una propuesta automática: la aplicación
 //! debe usar los editores de campos del dominio (`*_mut().propose(..)`),
@@ -160,11 +162,10 @@ impl fmt::Debug for ProducedAsset {
 ///
 /// **Clasificación efectiva.** No escribe `region.kind`: ese campo es una
 /// entrada de `bible`, y cambiarlo haría que la biblia dependiera de su propia
-/// sugerencia (§5). Su valor va en [`StageOutcome::result`] como
-/// [`UnitResult::Digest`] hasta que S5.3 defina su formato. Solo puede declarar
-/// [`UnitResult::None`] si confirma el tipo guardado en la región y no hay
-/// ninguna duda que impida limpiarla: con una duda debe declarar un `Digest`
-/// que la incluya, o la limpieza se daría por permitida (§5).
+/// sugerencia (§5). Declara en [`StageOutcome::result`] un
+/// [`UnitResult::CleaningDoubt`], que confirma el tipo guardado en la región y
+/// dice si hay duda sobre su limpieza. Un tipo distinto, como el que sugiera la
+/// biblia, iría en un [`UnitResult::Digest`]; S5.3 define su formato.
 pub trait StageOutcome: Send {
     /// Recursos que el pipeline publicará antes de abrir la transacción de
     /// confirmación. Se publican en el orden devuelto y se pasan a `apply`.
@@ -232,8 +233,8 @@ pub struct DependencyResult {
     /// El resultado corresponde a las entradas actuales. Solo la
     /// clasificación efectiva recibe uno que no lo está: el de la biblia
     /// anterior. No puede aplicar sus sugerencias, pero si señalaban arte
-    /// protegido debe registrar `LowKindConfidence` y conservar los píxeles
-    /// (§5). Sus recursos pueden faltar.
+    /// protegido debe declarar una duda sobre la limpieza, que conserva los
+    /// píxeles (§5). Sus recursos pueden faltar.
     pub current: bool,
     pub outputs: Vec<AssetRef>,
     pub result: UnitResult,

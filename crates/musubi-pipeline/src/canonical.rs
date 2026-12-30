@@ -231,6 +231,10 @@ pub(crate) fn hash_result(h: &mut FingerprintHasher, outputs: &[AssetRef], resul
             h.text("digest");
             h.fingerprint(digest);
         }
+        UnitResult::CleaningDoubt(doubt) => {
+            h.text("cleaning-doubt");
+            hash_bool(h, doubt);
+        }
     }
 }
 

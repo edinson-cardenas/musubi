@@ -303,7 +303,7 @@ Los estados de las tareas son **Pendiente**, **En curso**, **Bloqueada** y **Ver
 **Depende de** S3.3, S3.4 y S3.6.
 
 1. Construir el área de limpieza a partir de la máscara de texto dilatada de 2 a 4 px a 300 DPI, con ajuste a la resolución de trabajo, el interior apto del globo y la exclusión de zonas protegidas. Proteger SFX, fondo, descartes y regiones ambiguas. Si la máscara protectora de texto resulta poco fiable, usar su caja.
-2. Mantener los píxeles originales cuando falten máscaras aptas. Emitir las incidencias de máscara o `ProtectedArtOverlap` correspondientes. Bloquear la limpieza de zonas en las que permanece una duda de clasificación.
+2. Usar `can_clean`, la comprobación de S3.4, e incluir lo que decide en la huella de `clean`. Mantener los píxeles originales cuando falten máscaras aptas. Emitir las incidencias de máscara o `ProtectedArtOverlap` correspondientes. Bloquear la limpieza de zonas en las que permanece una duda de clasificación.
 3. Preparar casos de máscara de globo que invade una SFX, caja de texto dudosa, fondo integrado, `Ignore` humano y máscaras vacías o provisionales. Usar un relleno de prueba que sea fácil detectar para comprobar que el recorte protege todas las zonas requeridas.
 
 **Se cierra cuando** la comparación exacta por canal encuentra cero cambios fuera del área autorizada en todas las pruebas y la cola identifica por qué se conservó una zona.
@@ -378,9 +378,9 @@ Los estados de las tareas son **Pendiente**, **En curso**, **Bloqueada** y **Ver
 
 **Depende de** S3.4, S3.5 y S5.2.
 
-1. Construir la entrada desde una instantánea ordenada de capítulo y serie. Enviar `kind_candidate_ids` para los tipos dudosos. Validar unicidad de alias, referencias de relaciones, IDs conocidos, confianza y tipos devueltos. Aceptar cero o una sugerencia por ID candidato.
+1. Construir la entrada desde una instantánea ordenada de capítulo y serie. Enviar `kind_candidate_ids` para los tipos dudosos según `classify`, con su duda en la huella de `bible`. Validar unicidad de alias, referencias de relaciones, IDs conocidos, confianza y tipos devueltos. Aceptar cero o una sugerencia por ID candidato.
 2. Publicar la biblia del capítulo con IDs estables para personajes conocidos y nuevos. Guardar términos y personajes propuestos solo en el proyecto. Si A falla para la revisión vigente, dejar B pendiente y conservar salidas confirmadas de otras revisiones como referencia.
-3. Incorporar la sugerencia vigente a la clasificación efectiva. Mantener prioridad humana y protección de píxeles si el tipo dudoso puede ser arte protegido. La entrada de A se mantiene separada de su clasificación derivada, evitando que el resultado vuelva a disparar A.
+3. Incorporar la sugerencia vigente a la clasificación efectiva. Subir la versión de la clasificación efectiva y adaptar `can_clean`, que hoy no limpia ninguna región con una sugerencia guardada. Mantener prioridad humana y protección de píxeles si el tipo dudoso puede ser arte protegido. La entrada de A se mantiene separada de su clasificación derivada, evitando que el resultado vuelva a disparar A.
 
 **Se cierra cuando** una biblia válida queda persistida y puede usarse en B. Una relación con alias ausente, una sugerencia sobre un ID inventado y una respuesta de revisión antigua se rechazan. Una sugerencia opcional ausente deja actuar la clasificación local.
 
@@ -475,7 +475,7 @@ Los estados de las tareas son **Pendiente**, **En curso**, **Bloqueada** y **Ver
 
 1. Mostrar la escena producida en Rust en el editor mínimo con la representación elegida en S0.5. Que el frontend dibuje los contornos de los glifos puede evaluarse como alternativa; si se adopta, se compara con la vista previa del backend con el método de S0.5. Mantener selección y edición en las mismas coordenadas. Presentar la cola con bloqueos primero y propuestas pendientes después, con navegación a región, nota o página.
 2. Conectar el comando de aprobación a la revisión que el editor ve. Guardar aprobaciones independientes de región y nota. La página sin regiones publicables requiere confirmación «sin rotulación» para su propia revisión. El descarte de una región es efectivo cuando el editor lo confirma.
-3. Implementar en el pipeline la comprobación compartida de exportación, con listado de elementos afectados. Exigir escenas vigentes, recursos requeridos y aprobaciones correspondientes. Bloquear por obsolescencia, conflictos, máscaras faltantes que impidan la limpieza, dudas que afecten el resultado, glifos faltantes, colisión y desborde. Bloquear también una región publicable sin texto que no haya despejado el editor, aunque no tenga ninguna incidencia, y definir cómo se aplica a las SFX (§4.4, §6.6).
+3. Implementar en el pipeline la comprobación compartida de exportación, con listado de elementos afectados. Exigir escenas, clasificación local y clasificación efectiva vigentes, recursos requeridos y aprobaciones correspondientes. Bloquear por obsolescencia, conflictos, máscaras faltantes que impidan la limpieza, dudas que afecten el resultado, glifos faltantes, colisión y desborde. Bloquear también una región publicable sin texto que no haya despejado el editor, aunque no tenga ninguna incidencia, y definir cómo se aplica a las SFX (§4.4, §6.6).
 4. Fijar la instantánea verificada con sus recursos inmutables antes de renderizar. Probar ambos casos de concurrencia, una edición antes de la verificación debe bloquear una revisión antigua y una edición posterior no debe modificar la instantánea que ya pasó el control.
 
 **Se cierra cuando** aprobar la escena habilita la salida solo para esa revisión, modificar una entrada devuelve a revisión lo afectado y tanto CLI como Desktop consumen el mismo control.

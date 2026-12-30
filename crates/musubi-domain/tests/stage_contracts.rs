@@ -30,14 +30,16 @@ use musubi_domain::stages::translation::{
 };
 use musubi_domain::stages::typeset::{TypesetError, Typesetter};
 use musubi_domain::stages::vision::{
-    BubbleSegmenter, DetectInput, DetectOutput, Detection, DetectionClass, Detector, Inpainter,
-    MaskProposal, OcrEngine, TextMaskInput, VisionError,
+    BubbleMask, BubbleSegmenter, ClassifyInput, DetectInput, DetectOutput, DetectedText, Detection,
+    DetectionClass, Detector, Inpainter, KindProposal, MaskProposal, OcrEngine, PanelCandidate,
+    PanelDetector, PanelInput, RegionClassifier, TextMaskInput, VisionError,
 };
 use musubi_domain::{
     AutomaticProvenance, ChapterId, Confidence, CulturalNote, EditorialText, Fingerprint,
-    ImageView, Issue, LlmFlag, NoteAnchor, NoteDisposition, NoteId, OwnedImage, PhysicalSize,
-    PixelFormat, PixelSize, Proposal, Provenance, RegionGeometry, RegionId, RegionKind,
-    ResolutionOrigin, StyleGuide, TargetLanguage, TextRegion, Tracked,
+    ImageView, Issue, LlmFlag, MaskBitmap, MaskExtent, MaskQuality, NoteAnchor, NoteDisposition,
+    NoteId, OwnedImage, PhysicalSize, PixelFormat, PixelSize, Proposal, Provenance, Rect,
+    RegionGeometry, RegionId, RegionKind, ResolutionOrigin, StyleGuide, TargetLanguage, TextRegion,
+    Tracked,
 };
 
 const SOURCE_TEXT: &str = "先輩、遅いですよ！";
@@ -50,6 +52,8 @@ fn stage_traits_are_send_and_sync() {
     assert_send_sync::<dyn OpenedSource>();
     assert_send_sync::<dyn Detector>();
     assert_send_sync::<dyn BubbleSegmenter>();
+    assert_send_sync::<dyn PanelDetector>();
+    assert_send_sync::<dyn RegionClassifier>();
     assert_send_sync::<dyn OcrEngine>();
     assert_send_sync::<dyn Inpainter>();
     assert_send_sync::<dyn Typesetter>();
@@ -168,6 +172,7 @@ impl Detector for FixedDetector {
                 bbox: rect(0.0, 0.0, 1.0, 2.0),
                 class: DetectionClass::TextBubble,
                 confidence: Confidence::new(0.8).unwrap(),
+                is_class_doubtful: false,
             }],
         })
     }
@@ -205,6 +210,109 @@ fn a_detection_enters_a_new_region_as_a_model_proposal_with_its_box() {
     assert_eq!(region.geometry().value().bbox(), detection.bbox);
     assert_eq!(region.geometry().confidence(), Some(detection.confidence));
     assert!(region.text_mask().is_unset());
+}
+
+/// Una viñeta con toda la página, salvo que no haya texto.
+struct WholePagePanel;
+
+impl PanelDetector for WholePagePanel {
+    fn panels(&self, input: &PanelInput<'_>) -> Result<Vec<PanelCandidate>, VisionError> {
+        let size = input.image.size();
+        let bbox = rect(0.0, 0.0, size.width() as f32, size.height() as f32);
+        Ok(input
+            .text_boxes
+            .first()
+            .map(|_| PanelCandidate {
+                geometry: RegionGeometry::from_bbox(bbox),
+                confidence: None,
+            })
+            .into_iter()
+            .collect())
+    }
+}
+
+/// Dentro de un globo, diálogo; fuera, texto de fondo. Duda si el detector
+/// dudó o si no intervino.
+struct ClassByDetection;
+
+impl RegionClassifier for ClassByDetection {
+    fn classify(&self, input: &ClassifyInput<'_>) -> Result<KindProposal, VisionError> {
+        let is_bubble = input.bubble_mask.is_some()
+            || input
+                .detected
+                .is_some_and(|text| text.class == DetectionClass::TextBubble);
+        Ok(KindProposal {
+            kind: if is_bubble {
+                RegionKind::DialogueBubble
+            } else {
+                RegionKind::BackgroundText
+            },
+            confidence: Confidence::new(0.5).unwrap(),
+            has_cleaning_doubt: input.detected.is_none_or(|text| text.is_class_doubtful),
+        })
+    }
+}
+
+#[test]
+fn panels_and_kinds_are_proposed_without_io() {
+    let pixels = [0_u8; 6];
+    let size = PixelSize::new(2, 3).unwrap();
+    let image = ImageView::new(size, PixelFormat::Gray8, &pixels).unwrap();
+    let chapter = chapter_fixture();
+    let page_id = chapter.pages[0].page.id();
+    let text = rect(0.0, 0.0, 1.0, 2.0);
+    let panels = |text_boxes: &[Rect]| {
+        let input = PanelInput {
+            page_id,
+            image,
+            text_boxes,
+        };
+        (&WholePagePanel as &dyn PanelDetector)
+            .panels(&input)
+            .unwrap()
+    };
+    assert!(panels(&[]).is_empty());
+    assert_eq!(panels(&[text])[0].geometry.bbox(), rect(0.0, 0.0, 2.0, 3.0));
+
+    let mask = MaskBitmap::new(MaskExtent::FullPage, size, vec![true; 6]).unwrap();
+    let classify = |detected, bubble_mask| {
+        let input = ClassifyInput {
+            page_id,
+            region_id: chapter.pages[0].regions[0].id(),
+            image,
+            region_bbox: text,
+            detected,
+            container: None,
+            text_mask: None,
+            bubble_mask,
+        };
+        let classifier: &dyn RegionClassifier = &ClassByDetection;
+        let proposal = classifier.classify(&input).unwrap();
+        (proposal.kind, proposal.has_cleaning_doubt)
+    };
+    let detected = |class, is_class_doubtful| {
+        Some(DetectedText {
+            class,
+            is_class_doubtful,
+        })
+    };
+    assert_eq!(
+        classify(detected(DetectionClass::TextBubble, false), None),
+        (RegionKind::DialogueBubble, false)
+    );
+    // La duda no depende del tipo propuesto.
+    assert_eq!(
+        classify(detected(DetectionClass::TextFree, true), None),
+        (RegionKind::BackgroundText, true)
+    );
+    let bubble = BubbleMask {
+        mask: &mask,
+        quality: MaskQuality::Provisional,
+    };
+    assert_eq!(
+        classify(None, Some(bubble)),
+        (RegionKind::DialogueBubble, true)
+    );
 }
 
 #[test]

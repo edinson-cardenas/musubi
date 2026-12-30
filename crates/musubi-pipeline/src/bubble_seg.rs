@@ -8,19 +8,12 @@
 use std::sync::Arc;
 
 use musubi_domain::stages::vision::{BubbleSegmentInput, BubbleSegmenter};
-use musubi_domain::{
-    AssetRole, MaskBitmap, PageContent, PixelSize, Rect, RegionId, StageKind, TextRegion, UnitScope,
-};
+use musubi_domain::{Rect, RegionId, StageKind, UnitScope};
 
-use crate::detections::{MAX_DETECTIONS_BYTES, PageDetections};
 use crate::fingerprint::{skips_bubble_mask, text_boxes};
-use crate::mask::{MAX_MASK_BYTES, decode_mask};
-use crate::region_mask::{MaskField, RegionMask, region_of, stage_error};
+use crate::region_input::{page_detections, read_mask, region_of, stage_error};
+use crate::region_mask::{MaskField, RegionMask};
 use crate::stages::{StageDriver, StageError, StageInput, StageOutcome};
-
-/// Parte de la caja de la región que debe quedar dentro de un globo detectado
-/// para que la contenga.
-const MIN_CONTAINED: f64 = 0.5;
 
 /// Ejecutor de `bubble_seg` con cualquier segmentador.
 ///
@@ -50,8 +43,9 @@ impl BubbleSegStage {
         let page_id = page.page.id();
         let image = input.page_image(page_id)?;
         let region_bbox = region.geometry().value().bbox();
-        let container = container(input, page, region_bbox)?;
-        let text_mask = text_mask(input, region, image.size())?;
+        let container =
+            page_detections(input, page)?.and_then(|found| found.container(region_bbox));
+        let text_mask = read_mask(input, region.text_mask(), image.size())?;
         let others: Vec<Rect> = text_boxes(page)
             .filter(|(other, _)| *other != region_id)
             .map(|(_, bbox)| bbox)
@@ -84,94 +78,5 @@ impl StageDriver for BubbleSegStage {
             UnitScope::Region(region) => Ok(Box::new(self.bubble_mask(input, *region)?)),
             _ => Err(StageError::Rejected),
         }
-    }
-}
-
-/// Globo detectado que contiene la región. No lo hay si la página no tiene una
-/// detección vigente, como puede ocurrir con una región que añadió el editor.
-fn container(
-    input: &StageInput<'_>,
-    page: &PageContent,
-    region: Rect,
-) -> Result<Option<Rect>, StageError> {
-    let stored = input
-        .dependencies
-        .iter()
-        .filter(|dependency| dependency.current)
-        .flat_map(|dependency| &dependency.outputs)
-        .find(|output| output.role == AssetRole::Detections);
-    let Some(stored) = stored else {
-        return Ok(None);
-    };
-    let bytes = input.asset(stored, MAX_DETECTIONS_BYTES)?;
-    let found = PageDetections::decode(&bytes, page.page.dimensions().work()).map_err(|error| {
-        tracing::debug!(%error, "no se pueden usar las detecciones de la página");
-        StageError::UnreadableAsset
-    })?;
-    Ok(best_container(region, found.bubbles()))
-}
-
-/// El globo que más parte de la caja cubre, si llega a [`MIN_CONTAINED`]. Entre
-/// los que cubren lo mismo, el menor, que es el más ajustado. Si también tienen
-/// la misma área, el primero, y [`PageDetections`] los da en un orden fijo.
-fn best_container(region: Rect, bubbles: impl Iterator<Item = Rect>) -> Option<Rect> {
-    let covered = |bubble: Rect| bubble.intersection_area(region);
-    bubbles
-        .filter(|bubble| covered(*bubble) >= MIN_CONTAINED * region.area())
-        .min_by(|a, b| {
-            covered(*b)
-                .total_cmp(&covered(*a))
-                .then_with(|| a.area().total_cmp(&b.area()))
-        })
-}
-
-/// Máscara de texto vigente, la que propuso `detect` o la del editor.
-fn text_mask(
-    input: &StageInput<'_>,
-    region: &TextRegion,
-    page: PixelSize,
-) -> Result<Option<MaskBitmap>, StageError> {
-    let Some(mask) = region.text_mask().value() else {
-        return Ok(None);
-    };
-    let png = input.asset(&mask.asset, MAX_MASK_BYTES)?;
-    match decode_mask(&png, mask.extent, page) {
-        Some(mask) => Ok(Some(mask)),
-        None => {
-            tracing::debug!("la máscara de texto no es un PNG de 1 bit de su tamaño");
-            Err(StageError::UnreadableAsset)
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
-        Rect::new(x, y, width, height).unwrap()
-    }
-
-    #[test]
-    fn the_container_is_the_tightest_bubble_that_covers_the_most() {
-        let region = rect(20.0, 20.0, 40.0, 20.0);
-        let page = rect(0.0, 0.0, 200.0, 300.0);
-        let tight = rect(15.0, 15.0, 50.0, 30.0);
-        // La misma área que el anterior, y también lo contiene.
-        let same_area = rect(15.0, 10.0, 50.0, 30.0);
-        let half = rect(40.0, 0.0, 50.0, 100.0);
-        let less = rect(40.5, 0.0, 50.0, 100.0);
-        let find = |bubbles: &[Rect]| best_container(region, bubbles.iter().copied());
-        assert_eq!(find(&[]), None);
-        assert_eq!(find(&[less]), None);
-        assert_eq!(find(&[less, half]), Some(half));
-        for bubbles in [
-            [half, page, tight],
-            [tight, half, page],
-            [page, tight, half],
-        ] {
-            assert_eq!(find(&bubbles), Some(tight));
-        }
-        assert_eq!(find(&[same_area, tight]), Some(same_area));
     }
 }

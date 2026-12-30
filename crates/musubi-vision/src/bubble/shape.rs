@@ -1,10 +1,10 @@
 //! Forma de la máscara: acabado, medidas y elipse de vista previa.
 
 use super::region::{MAX_SPECK, Region, fill_holes, largest_start};
-use super::{Area, MAX_DRAWING, Window};
+use super::{MAX_DRAWING, Window};
 use crate::raster::components::Pieces;
 use crate::raster::flood::flood;
-use crate::raster::window::window_sums;
+use crate::raster::window::{closed, window_sums};
 
 /// Mitad de la anchura del contorno más grueso que se reconoce con el globo a los
 /// dos lados, en píxeles.
@@ -108,77 +108,6 @@ fn thin_lines(mask: &[bool], window: &Window, radius: usize) -> Vec<bool> {
         *line &= !set;
     }
     lines
-}
-
-/// La máscara, con los huecos y entrantes de hasta `2·radius` píxeles.
-pub(super) fn closed(mask: &[bool], size: (usize, usize), radius: usize) -> Vec<bool> {
-    let mut near = vec![false; mask.len()];
-    let set = |index: usize| mask[index].then_some(1);
-    window_sums(size, radius, set, |i, _, count| near[i] = count > 0);
-    let mut closed = vec![false; mask.len()];
-    let missing = |index: usize| (!near[index]).then_some(1);
-    window_sums(size, radius, missing, |i, _, count| closed[i] = count == 0);
-    closed
-}
-
-/// Rectángulo que ocupa la máscara. `None` si está vacía.
-pub(super) fn bounds(mask: &[bool], (width, _): (usize, usize)) -> Option<Area> {
-    let mut found: Option<Area> = None;
-    for (y, row) in mask.chunks_exact(width).enumerate() {
-        let Some((left, right)) = ends(row) else {
-            continue;
-        };
-        let area = found.get_or_insert(Area {
-            left,
-            top: y,
-            right,
-            bottom: y + 1,
-        });
-        area.left = area.left.min(left);
-        area.right = area.right.max(right);
-        area.bottom = y + 1;
-    }
-    found
-}
-
-/// Principio y final de lo que ocupa la máscara en una fila.
-fn ends(row: &[bool]) -> Option<(usize, usize)> {
-    let left = row.iter().position(|&set| set)?;
-    let right = row.iter().rposition(|&set| set)? + 1;
-    Some((left, right))
-}
-
-/// Área de la envolvente convexa de los píxeles.
-pub(super) fn hull_area(mask: &[bool], (width, _): (usize, usize)) -> usize {
-    let mut lefts: Vec<(i64, i64)> = Vec::new();
-    let mut rights: Vec<(i64, i64)> = Vec::new();
-    // Por filas, cada lado ya está ordenado: basta con quitar los entrantes.
-    let push = |side: &mut Vec<(i64, i64)>, point: (i64, i64), turn: i64| {
-        while let [.., a, b] = side[..] {
-            let cross = (b.0 - a.0) * (point.1 - a.1) - (b.1 - a.1) * (point.0 - a.0);
-            if cross * turn > 0 {
-                break;
-            }
-            side.pop();
-        }
-        side.push(point);
-    };
-    for (y, row) in mask.chunks_exact(width).enumerate() {
-        if let Some((left, right)) = ends(row) {
-            for y in [y as i64, y as i64 + 1] {
-                push(&mut lefts, (left as i64, y), -1);
-                push(&mut rights, (right as i64, y), 1);
-            }
-        }
-    }
-    let outline: Vec<_> = lefts.into_iter().chain(rights.into_iter().rev()).collect();
-    let next = outline.iter().cycle().skip(1);
-    let twice: i64 = outline
-        .iter()
-        .zip(next)
-        .map(|(a, b)| a.0 * b.1 - b.0 * a.1)
-        .sum();
-    (twice.unsigned_abs() / 2) as usize
 }
 
 /// Elipse que ocupa la caja del globo o, si la comparten varios textos, la que

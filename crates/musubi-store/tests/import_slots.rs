@@ -1262,9 +1262,12 @@ fn version_4() -> (Import, [ImportState; 5]) {
     (scene, states)
 }
 
-/// Todas las filas, sin las columnas de la versión 5.
+/// Todas las filas, sin las columnas posteriores a la versión 4.
 fn rows(root: &Path) -> BTreeMap<String, Vec<String>> {
-    common::rows(root, &["reduced_dpi", "annotations"])
+    common::rows(
+        root,
+        &["reduced_dpi", "annotations", "result_cleaning_doubt"],
+    )
 }
 
 #[test]

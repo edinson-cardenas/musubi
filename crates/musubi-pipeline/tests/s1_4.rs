@@ -1602,6 +1602,18 @@ fn typeset_page_discards_result_after_edit_on_other_page() {
             StageKind::EffectiveClassification,
         ],
     );
+    // Con un tipo propio, que se deja de usar al quedar obsoleto.
+    let effective = StageKind::EffectiveClassification;
+    let unit = fx.unit_state(effective, UnitScope::Region(r1)).unwrap();
+    fx.project_mut()
+        .commit(
+            Precondition::CheckedByCaller,
+            &CommandKind::new("test.own-kind").unwrap(),
+            |writer| {
+                writer.put_unit_state(&unit.state, &unit.outputs, UnitResult::Digest(hash(55)))
+            },
+        )
+        .unwrap();
     let attempts = AtomicUsize::new(0);
     let started = Gate::new();
     let release = Gate::new();

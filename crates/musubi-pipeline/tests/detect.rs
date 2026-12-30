@@ -92,6 +92,7 @@ fn found(class: DetectionClass, confidence: f32, bbox: [f32; 4]) -> Detection {
         bbox: rect(x, y, width, height),
         class,
         confidence: Confidence::new(confidence).unwrap(),
+        is_class_doubtful: false,
     }
 }
 

@@ -28,11 +28,13 @@ pub mod authorization;
 mod bubble_seg;
 pub mod cancel;
 mod canonical;
+mod classify;
 pub mod config;
 mod detect;
 mod detections;
 mod draft;
 pub mod editorial;
+mod effective_classification;
 mod error;
 pub mod fingerprint;
 mod images;
@@ -44,7 +46,9 @@ mod mask;
 mod models;
 pub mod orchestrator;
 mod page_image;
+mod panels_order;
 pub mod progress;
+mod region_input;
 mod region_mask;
 pub mod report;
 mod run;
@@ -56,6 +60,7 @@ mod view;
 pub use authorization::AuthorizationHandle;
 pub use bubble_seg::BubbleSegStage;
 pub use cancel::CancellationToken;
+pub use classify::ClassifyStage;
 pub use config::{
     ConcurrencyLimits, ConfigError, FontSpec, PipelineConfig, StageSettings, StageVersion,
     TypographyConfig,
@@ -69,6 +74,7 @@ pub use editorial::{
     SceneFingerprints, SceneOutput, SceneReader, StaleField, TranslationContext, TranslationReply,
     decision_inputs, stale_fields,
 };
+pub use effective_classification::EffectiveClassificationStage;
 pub use error::{
     ExportFailure, IngestFailure, OpenFailure, OptionsError, PageImageFailure, PipelineError,
     ProjectMismatch,
@@ -87,6 +93,7 @@ pub use musubi_typeset::DraftLabel;
 pub use musubi_vision::detector::DetectionSettings;
 pub use orchestrator::{Orchestrator, RunOptions, plan_project};
 pub use page_image::{locate_page_image, read_page_image};
+pub use panels_order::PanelsOrderStage;
 pub use progress::{CallbackProgress, ProgressEvent, ProgressSink, UnitProgress};
 pub use report::{RunReport, UnitOutcome, UnitReport};
 pub use stages::{
@@ -106,7 +113,9 @@ pub use musubi_domain::stages::ingest::{
     OpenedSource, PageFailure, PageNotices, PdfExtraction, PdfFailure, PdfPageInfo, ProfileOutcome,
     SourceLocator, SourcePage, UnsupportedVariant,
 };
-pub use musubi_domain::stages::vision::{BubbleSegmenter, Detection, DetectionClass, Detector};
+pub use musubi_domain::stages::vision::{
+    BubbleSegmenter, Detection, DetectionClass, Detector, PanelDetector, RegionClassifier,
+};
 pub use musubi_domain::{
     AssetRole, AutomaticProvenance, BackgroundTreatment, ChapterId, CulturalNote, EditorialText,
     ElementRef, FieldState, Fingerprint, Issue, LlmFlag, MaskExtent, NoteAnchor, NoteDisposition,

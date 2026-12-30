@@ -273,6 +273,10 @@ impl RegionGeometry {
     }
 }
 
+/// Lado máximo de una página, en píxeles. La ingesta no admite una mayor (§6.3) y las etapas
+/// de visión no la procesan. Los lados caben exactos en `f32`, el tipo de las cajas.
+pub const MAX_PAGE_SIDE: u32 = 65_536;
+
 /// Dimensiones enteras en píxeles, ambas positivas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PixelSize {

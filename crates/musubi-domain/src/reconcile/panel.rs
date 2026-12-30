@@ -11,15 +11,19 @@
 //! `Ignore`, salvo que una viñeta activa pueda emparejarse con ellas y tenga
 //! un IoU igual o mayor. No está activa, así que se recibe aparte y no figura
 //! en [`ReconciliationPlan::existing`] ni en los conflictos.
+//!
+//! Al aplicar el plan se propone la viñeta de cada región que admite
+//! propuestas, con [`associate_panel`], y se derivan los ordinales de viñetas
+//! y regiones.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::geometry::RegionGeometry;
+use crate::geometry::{Rect, RegionGeometry};
 use crate::id::{IdGenerator, PageId, PanelId};
-use crate::order::derive_ordinals;
+use crate::order::{associate_panel, page_order, panel_boxes};
 use crate::page::{PageContent, Panel};
 use crate::region::TextRegion;
-use crate::tracked::{Proposal, Tracked};
+use crate::tracked::{AutomaticProvenance, Proposal, Tracked};
 
 use super::matching::{self, Candidate, Dismissal};
 use super::{
@@ -56,8 +60,10 @@ pub struct PanelChanges {
     pub updated: Vec<Panel>,
     pub created: Vec<Panel>,
     pub archived: Vec<PanelId>,
-    /// Regiones cuyo `panel_id` automático o humano liberado apuntaba a una
-    /// viñeta archivada. El valor se retira y el campo vuelve a `Unset`.
+    /// Regiones que cambian de viñeta o de ordinal. Un `panel_id` automático
+    /// que ya no corresponde se retira y el campo vuelve a `Unset`. Uno humano
+    /// liberado se conserva hasta que lo reemplaza una propuesta, salvo que su
+    /// viñeta se archive. Uno protegido o despejado no cambia.
     pub updated_regions: Vec<TextRegion>,
     /// Conflictos de viñetas de la página tras la reconciliación.
     pub conflicts: Vec<PanelConflictRecord>,
@@ -165,6 +171,41 @@ pub fn reconcile_panels(
     ))
 }
 
+/// Propone a una región la viñeta que le corresponde entre `panels`, o retira
+/// la que ya no. Falla con [`ReconcileError::StalePlan`] si el editor la asoció
+/// a una viñeta que se archiva.
+fn associate(
+    region: &mut TextRegion,
+    panels: &[(PanelId, Rect)],
+    archived: &BTreeSet<PanelId>,
+) -> Result<(), ReconcileError> {
+    let field = region.panel_id();
+    let current = field.value().copied();
+    let is_archived = current.is_some_and(|panel| archived.contains(&panel));
+    if !field.accepts_proposals() {
+        return if is_archived {
+            Err(ReconcileError::StalePlan)
+        } else {
+            Ok(())
+        };
+    }
+    let is_automatic = field.is_pure_proposal();
+    let found = associate_panel(region.geometry().value().bbox(), panels);
+    match found {
+        // Conserva la procedencia de una propuesta que sigue siendo válida.
+        Some(_) if found == current && is_automatic => {}
+        Some(panel) => {
+            let proposal = Proposal::new(panel, AutomaticProvenance::Heuristic);
+            let _ = region.panel_id_mut().propose(proposal);
+        }
+        None if is_automatic || is_archived => {
+            let _ = region.panel_id_mut().retract_proposal();
+        }
+        None => {}
+    }
+    Ok(())
+}
+
 impl ReconciliationPlan<PanelId, PanelDetection> {
     /// Estado resultante de aplicar el plan a `content`, que debe ser el
     /// estado sobre el que se calculó. Falla con
@@ -218,18 +259,15 @@ impl ReconciliationPlan<PanelId, PanelDetection> {
             created.push(detection.to_panel(id, content.page.id()));
         }
 
-        let order = derive_ordinals(
-            content.page.panel_sequence(),
-            result
-                .iter()
-                .chain(&created)
-                .map(|panel| (panel.id(), panel.geometry().value().bbox())),
-        );
-        for panel in result.iter_mut().chain(created.iter_mut()) {
-            if let Some(ordinal) = order.get(&panel.id()) {
-                panel.set_reading_order(*ordinal);
-            }
+        let archived_set: BTreeSet<PanelId> = archived.iter().copied().collect();
+        let boxes = panel_boxes(result.iter().chain(&created));
+        let mut regions = content.regions.clone();
+        for region in &mut regions {
+            associate(region, &boxes, &archived_set)?;
         }
+        let order = page_order(&content.page, result.iter().chain(&created), &regions);
+        order.number(result.iter_mut().chain(&mut created), &mut regions);
+
         let originals: BTreeMap<PanelId, &Panel> = content
             .panels
             .iter()
@@ -240,21 +278,12 @@ impl ReconciliationPlan<PanelId, PanelDetection> {
             .filter(|panel| originals.get(&panel.id()) != Some(&panel))
             .collect();
 
-        let archived_set: BTreeSet<PanelId> = archived.iter().copied().collect();
-        let mut updated_regions = Vec::new();
-        for region in &content.regions {
-            if region
-                .panel_id()
-                .value()
-                .is_some_and(|panel| archived_set.contains(panel))
-            {
-                let mut next = region.clone();
-                if !next.panel_id_mut().retract_proposal().is_applied() {
-                    return Err(ReconcileError::StalePlan);
-                }
-                updated_regions.push(next);
-            }
-        }
+        let updated_regions = regions
+            .into_iter()
+            .zip(&content.regions)
+            .filter(|(region, original)| region != *original)
+            .map(|(region, _)| region)
+            .collect();
         Ok(PanelChanges {
             updated,
             created,

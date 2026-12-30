@@ -328,7 +328,7 @@ Después solo cambiaron dos mensajes de error y su código de salida, una prueba
 - **Orden de lectura:** se numeró una copia de los archivos para fijarlo.
 - **Escala:** todas declaran 72 DPI. Con la regla anterior se conservaba y la hoja quedaba varias veces mayor que la real. El usuario decidió tratar 72 DPI como resolución no declarada (§6.3). La regla admite un margen de menos de 0,9 DPI, por los redondeos al guardar 72 DPI en enteros por metro o por centímetro (28 px/cm). Ese margen es un criterio técnico del coordinador. Con un solo eje en 72, o con 71 o 73, se respeta lo declarado. Con la regla nueva, `cap-01` se importó de nuevo en un proyecto temporal: las 21 páginas quedan a 300 DPI y con origen `assumed`, en 6,7 s.
 - **Páginas en vuelo:** dos, el valor por defecto.
-- **Anotación:** el usuario anotó una página en Desktop, con 8 regiones y 3 viñetas. El proyecto se exportó y se releyó con el lector del corpus, y las huellas de las 21 imágenes coinciden. Para la relectura se declaró completa en una copia temporal: aún le falta una región y corregir el orden de dos. Otra página está a medias.
+- **Anotación:** el usuario anotó una página en Desktop. El proyecto se exportó y se releyó con el lector del corpus, y las huellas de las 21 imágenes coinciden. Para la relectura se declaró completa en una copia temporal: todavía no está terminada.
 - El coordinador no abrió las imágenes. El usuario compartió capturas de dos páginas para revisar la anotación.
 
 **Comprobaciones de la regla de 72 DPI (2026-12-30).** Sobre el código final, con el `Cargo.lock` de SHA-256 `8df56f1ec6806fd730e5d2232e81cd55b6ec852428dae8f9d32acee123b53464`, sin cambios de dependencias.

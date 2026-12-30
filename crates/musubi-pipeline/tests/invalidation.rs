@@ -305,7 +305,7 @@ fn row_region_geometry() {
         |chain| resize_bubble_1(chain, 100.0, 400.0),
         |set| geometry_of_bubble_1(set).batch(P1),
     );
-    // Las máscaras de texto y de globo solo leen la caja.
+    // Las máscaras de texto y de globo y la clasificación solo leen la caja.
     check(
         "contorno dibujado en la misma caja",
         |chain| {
@@ -326,7 +326,12 @@ fn row_region_geometry() {
         |set| {
             let [bubble, label] = [set.chain.bubble(P1), set.chain.label(P1)];
             let mut set = geometry_of_bubble_1(set);
-            for (stage, region) in [(Detect, bubble), (BubbleSeg, bubble), (BubbleSeg, label)] {
+            for (stage, region) in [
+                (Detect, bubble),
+                (BubbleSeg, bubble),
+                (BubbleSeg, label),
+                (Classify, bubble),
+            ] {
                 assert!(set.keys.remove(&unit_key(stage, UnitScope::Region(region))));
             }
             set
@@ -435,8 +440,10 @@ fn row_masks() {
         },
         |set| {
             let bubble = set.chain.bubble(P1);
-            // Limpiarla cambia la base de arte de la escena.
+            // Limpiarla cambia la base de arte de la escena. La clasificación se fía
+            // más de una máscara apta.
             set.regions(BubbleSeg, &[bubble])
+                .regions(Classify, &[bubble])
                 .regions(EffectiveClassification, &[bubble])
                 .page(Clean, P1)
                 .regions(Budget, &[bubble])
@@ -698,7 +705,9 @@ fn row_region_kind() {
         },
         |set| {
             let label = set.chain.label(P1);
-            set.prefix()
+            // Su cálculo pasa a omitirse.
+            set.regions(Classify, &[label])
+                .prefix()
                 .page(Clean, P1)
                 .regions(Budget, &[label])
                 .page(SfxAnchor, P1)
@@ -712,6 +721,11 @@ fn row_region_kind() {
 /// calcula. Cambiar entre otros dos tipos no la toca.
 #[test]
 fn row_ignored_region() {
+    /// La clasificación solo cambia la primera vez que decide el editor.
+    fn first_kind(set: Expected<'_>) -> Expected<'_> {
+        let label = set.chain.label(P1);
+        kind(set).regions(Classify, &[label])
+    }
     fn kind(set: Expected<'_>) -> Expected<'_> {
         let label = set.chain.label(P1);
         set.regions(Detect, &[label])
@@ -730,7 +744,7 @@ fn row_ignored_region() {
     check(
         "región descartada",
         |chain| set_kind(chain, RegionKind::Ignore),
-        kind,
+        first_kind,
     );
     let mut chain = ChainProject::completed();
     set_kind(&mut chain, RegionKind::Ignore);
@@ -747,33 +761,26 @@ fn row_ignored_region() {
 /// máscaras, la segunda no llega a las etapas siguientes.
 #[test]
 fn row_detection_versions() {
-    let chain = ChainProject::completed();
-    let before = key_map(&chain.plan());
-    // Solo se compara el plan: al repetir la detección, el tipo que propone
-    // sustituye hoy al de `classify` (pendiente en S3.4).
-    let changed = |change: fn(&mut PipelineConfig)| {
-        let mut config = chain.config.clone();
-        change(&mut config);
-        let plan = plan_project(&chain.project, &config).unwrap();
-        changed_keys(&before, &key_map(&plan))
-    };
-    // Los globos quedan a la espera de los que se encuentren ahora. Si son los
-    // mismos, no se repiten (`tests/bubble_seg.rs`).
-    let all = all_regions(&chain);
-    let pages = Expected::new(&chain)
-        .pages(Detect)
-        .regions(BubbleSeg, &all)
-        .keys;
-    let version = changed(|config| {
-        config.set_version(StageVersion::new(Detect, "2", "", "", ""));
-    });
-    assert_eq!(version, pages);
-    let setting = changed(|config| {
-        config.set_detection(DetectionSettings {
-            min_confidence: Confidence::new(0.5).unwrap(),
-        });
-    });
-    assert_eq!(setting, pages);
+    // Si encuentra lo mismo, no se repite nada más: ni los globos, ni los tipos, que
+    // la detección no cambia en una región que ya existe (§4.4).
+    check(
+        "versión de la detección",
+        |chain| {
+            chain
+                .config
+                .set_version(StageVersion::new(Detect, "2", "", "", ""));
+        },
+        |set| set.pages(Detect),
+    );
+    check(
+        "ajustes de la detección",
+        |chain| {
+            chain.config.set_detection(DetectionSettings {
+                min_confidence: Confidence::new(0.5).unwrap(),
+            });
+        },
+        |set| set.pages(Detect),
+    );
     check(
         "versión de la máscara de texto",
         |chain| {
@@ -809,6 +816,55 @@ fn row_effective_kind() {
                 .export()
         },
     );
+    // `classify` propone otro tipo con la misma duda para un globo.
+    check(
+        "otro tipo automático",
+        |chain| {
+            chain
+                .config
+                .set_stage_setting(Classify, "tipo", "NarrationBox");
+        },
+        |set| {
+            let (all, bubble) = (all_regions(set.chain), set.chain.bubble(P1));
+            set.regions(Classify, &all)
+                .prefix()
+                .page(Clean, P1)
+                .regions(Budget, &[bubble])
+                .page(SfxAnchor, P1)
+                .page(Typeset, P1)
+                .export()
+        },
+    );
+    // Y el mismo tipo con otra duda: solo la lee `clean`. Si el arte sale igual, nadie
+    // más.
+    let with_fixed_art = || {
+        let mut config = remote_config(ConcurrencyLimits::new(2, 2).unwrap());
+        config.set_stage_setting(Clean, FIXED_ART, "sí");
+        let mut chain = ChainProject::with_pages(2, config);
+        chain.run(&chain.authorized());
+        chain
+    };
+    for (chain, changes_art) in [(ChainProject::completed(), true), (with_fixed_art(), false)] {
+        check_from(
+            chain,
+            "otra duda sobre la limpieza",
+            |chain| {
+                chain.config.set_stage_setting(Classify, "duda", "sí");
+            },
+            |set| {
+                let (all, bubble) = (all_regions(set.chain), set.chain.bubble(P1));
+                let set = set
+                    .regions(Classify, &all)
+                    .regions(EffectiveClassification, &[bubble])
+                    .page(Clean, P1);
+                if changes_art {
+                    set.page(Typeset, P1).export()
+                } else {
+                    set
+                }
+            },
+        );
+    }
     // Recalcularla con el mismo resultado no llega a nadie.
     check(
         "clasificación efectiva con el mismo resultado",

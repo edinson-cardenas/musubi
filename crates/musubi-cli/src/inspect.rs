@@ -188,6 +188,14 @@ fn show_overview(session: &mut Session<'_>, overview: &Overview) -> Result<(), C
         "Incidencias: {}",
         join_named(issues, "ninguna")
     )?;
+    if overview.regions > 0 {
+        writeln!(
+            session.out,
+            "Listas para limpiar: {} de {}",
+            overview.cleanable,
+            count(overview.regions, "región", "regiones")
+        )?;
+    }
     let conflicts = match overview.conflicts {
         0 => "ninguno".to_owned(),
         amount => format!("{amount} por resolver"),

@@ -1171,6 +1171,7 @@ fn a_page_confirmed_by_another_import_is_never_replaced() {
 /// almacén comprueba que sus tablas son exactamente las de esa versión.
 fn downgrade(root: &Path) {
     let connection = rusqlite::Connection::open(root.join(PROJECT_DATABASE)).unwrap();
+    remove_cleaning_doubt(&connection);
     let triggers: Vec<String> = connection
         .prepare("SELECT name FROM sqlite_schema WHERE type = 'trigger' AND (name LIKE 'ingest_%' OR name IN ('pages_need_slot', 'pages_keep_slot', 'import_slots_immutable_delete'))")
         .unwrap()
@@ -1193,6 +1194,56 @@ fn downgrade(root: &Path) {
     remove_detections_role(&connection);
     connection.pragma_update(None, "user_version", 3).unwrap();
 }
+
+/// Devuelve `work_units` a su forma anterior a la versión 7, con sus filas y sus
+/// disparadores. Los `CHECK` del resultado solo se cambian creando otra tabla.
+fn remove_cleaning_doubt(connection: &rusqlite::Connection) {
+    let triggers = ["insert", "update", "delete"].map(|kind| -> String {
+        connection
+            .query_row(
+                "SELECT sql FROM sqlite_schema WHERE name = ?1",
+                [format!("ingest_units_{kind}")],
+                |row| row.get(0),
+            )
+            .unwrap()
+    });
+    connection
+        .execute_batch(&format!(
+            "PRAGMA foreign_keys = OFF;
+             CREATE TEMP TABLE saved AS SELECT * FROM work_units;
+             DROP TABLE work_units;
+             {WORK_UNITS_V6}
+             INSERT INTO work_units
+             SELECT stage, scope, status, input_key, revision,
+                    result_kind, result_max_chars, result_digest FROM saved;
+             DROP TABLE saved;
+             {};
+             PRAGMA foreign_keys = ON;",
+            triggers.join(";\n")
+        ))
+        .unwrap();
+}
+
+const WORK_UNITS_V6: &str = "CREATE TABLE work_units (
+    stage TEXT NOT NULL CHECK (stage IN (
+        'ingest', 'detect', 'bubble_seg', 'panels_order', 'classify', 'ocr', 'bible',
+        'effective_classification', 'clean', 'budget', 'translate', 'resolve_notes',
+        'sfx_anchor', 'typeset', 'export')),
+    scope TEXT NOT NULL,
+    status TEXT NOT NULL
+        CHECK (status IN ('pending', 'current', 'stale', 'failed', 'skipped', 'uncertain')),
+    input_key BLOB CHECK (input_key IS NULL OR length(input_key) = 32),
+    revision INTEGER NOT NULL REFERENCES revisions(revision),
+    PRIMARY KEY (stage, scope)
+) STRICT, WITHOUT ROWID;
+ALTER TABLE work_units ADD COLUMN result_kind TEXT NOT NULL DEFAULT 'none'
+    CHECK (result_kind IN ('none', 'max_chars', 'digest'));
+ALTER TABLE work_units ADD COLUMN result_max_chars INTEGER
+    CHECK (result_max_chars IS NULL
+           OR (result_kind = 'max_chars' AND result_max_chars BETWEEN 1 AND 4294967295));
+ALTER TABLE work_units ADD COLUMN result_digest BLOB
+    CHECK ((result_kind = 'digest') = (result_digest IS NOT NULL)
+           AND (result_digest IS NULL OR length(result_digest) = 32));";
 
 /// Quita de `work_unit_outputs` el rol que añadió la versión 6. SQLite no deja
 /// cambiar un `CHECK`: hay que crear la tabla de nuevo.

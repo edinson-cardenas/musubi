@@ -229,7 +229,6 @@ fn an_approved_element_stays_in_the_queue_while_something_blocks_it() {
         Issue::ProtectedArtOverlap,
         Issue::NoSfxAnchor,
         Issue::NoteConflict,
-        Issue::LowKindConfidence,
     ] {
         set_issue(&mut desk, Some(issue));
         let summary = summary(&desk);
@@ -483,24 +482,24 @@ fn approving_confirms_a_doubtful_reading_only_with_something_to_judge_it() {
     assert_approved(&mut desk, sfx, false);
 }
 
+/// La duda sale del resultado de `classify`, no de lo que haya guardado en la región.
 #[test]
 fn only_the_editor_resolves_a_doubtful_kind() {
     let mut desk = Desk::new();
     let bubble = desk.chain.bubble(0);
     set_only_issue(&mut desk, bubble, Issue::LowKindConfidence);
+    assert_pending(&desk, bubble, false);
+    desk.chain
+        .edit_region(bubble, |region| region.issues_mut().clear());
+
+    let unit = desk.unit(&unit_key(StageKind::Classify, UnitScope::Region(bubble)));
+    desk.chain.edit(|writer| {
+        writer.put_unit_state(&unit.state, &unit.outputs, UnitResult::CleaningDoubt(true))
+    });
     assert_pending(&desk, bubble, true);
     assert_approved(&mut desk, bubble, true);
     desk.edit_region(bubble, RegionEdit::Kind(FieldEdit::Confirm));
     assert_approved(&mut desk, bubble, false);
-
-    // Tampoco bloquea antes de aprobar, y vuelve a hacerlo si el editor
-    // reabre el campo.
-    desk.edit_region(bubble, set_translation("Otra traducción"));
-    desk.run();
-    set_only_issue(&mut desk, bubble, Issue::LowKindConfidence);
-    assert_pending(&desk, bubble, false);
-    desk.edit_region(bubble, RegionEdit::Kind(FieldEdit::Reactivate));
-    assert_pending(&desk, bubble, true);
 }
 
 #[test]

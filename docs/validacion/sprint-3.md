@@ -109,7 +109,7 @@ El pico de memoria con los cuatro abiertos y en uso fue de 673 MiB. Los tiempos 
 - La máscara de cada región es una unidad aparte, con su propia versión: mover una caja solo repite su máscara. Se omite si la región es `Ignore` o la máscara es una decisión humana.
 - Si no hay una máscara utilizable se retira la automática. `MissingTextMask` llega en [S3.3](#s33-segmentación-de-globos).
 - El modelo se carga en la primera detección, con la mitad de los hilos lógicos y 4 como máximo. Sin modelo, la unidad no queda como fallida.
-- Límites del adaptador: un lado de más de 65 536 px es un error de esa página, y una caja de más de 16 Mpx, o con un lado de más de 65 536 px, se queda sin máscara. La memoria del redimensionado depende de la salida y no del alto de la página. Son límites técnicos; la ingesta sigue aceptando esas páginas.
+- Límites del adaptador: un lado de más de 65 536 px es un error de esa página, y una caja de más de 16 Mpx, o con un lado de más de 65 536 px, se queda sin máscara. La memoria del redimensionado depende de la salida y no del alto de la página. Son límites técnicos; la ingesta siguió aceptando esas páginas hasta S3.4.
 - El borde del globo o de la viñeta que corta la caja se quita de la máscara si está separado del texto. Si no se distingue con seguridad, se conserva y la máscara es `Provisional`.
 - Cada página se decodifica normalmente una vez: sus unidades se terminan antes de soltar su imagen. Se repite si una detección nueva mueve cajas o si hay que releer el capítulo.
 - El proveedor activo se registra al abrir el modelo y si pasa a CPU. Lo comprueba `musubi-cli/tests/detect.rs`. Para el OCR queda en S3.5.
@@ -129,9 +129,7 @@ El pico de memoria con los cuatro abiertos y en uso fue de 673 MiB. Los tiempos 
 **Revisiones.** `spec-conformance`, `rust-quality`, `test-qa` y `security-privacy` aprueban. En la primera ronda, seguridad y calidad no aprobaron por la memoria del redimensionado y de la máscara. En la segunda, calidad no aprobó porque una nota archivada podía seguir visible tras un conflicto. Las tres cosas están corregidas y con pruebas.
 
 **Pendiente.**
-- Antes de S3.4: decidir qué hacer con una página que la ingesta admite y `detect` no, como una tira muy larga. Se puede rechazar o dividir al importar, o permitir continuar con regiones manuales (§6.3 no limita el lado).
-- S3.4: repetir `detect` vuelve a proponer el tipo inicial y pisaría el de `classify`. Hay que usar el tipo detectado solo al crear la región y hacer que `classify` dependa de la detección de la página.
-- S3.4: al quitar un duplicado se pierde la duda entre `text_bubble` y `text_free`.
+- Resuelto en S3.4: qué hacer con una página que la ingesta admite y `detect` no, el tipo inicial al repetir `detect` y la duda entre las dos clases de texto.
 - S3.6: medir con páginas reales el umbral de confianza, las constantes de la máscara y las cajas que abarcan otros textos ya detectados.
 - Una marca casi tapada por el contorno del globo se puede perder con una máscara `Usable`: 38 de unas 3050 en una prueba forzada.
 - Antes de S4.2: una región `Ignore` conserva la máscara automática de su caja anterior y no la recalcula. Sirve para proteger el arte (§6.4), así que hay que decidir si se calcula también para esas regiones o si se protege la caja.
@@ -206,3 +204,59 @@ El pico de memoria con los cuatro abiertos y en uso fue de 673 MiB. Los tiempos 
 - Una trama en rejilla recta con puntos de 2 px y separación de 6 px no se reconoce como trama. Es anterior a S3.3.
 - El peor caso de 16 Mpx no se puede cancelar a mitad, y no hay un máximo de regiones por página: un proyecto preparado a propósito puede tardar horas. Cada región vuelve a leer su máscara de texto y las detecciones de la página.
 - Tras cada confirmación se vuelven a planificar todas las unidades de la página. Es anterior a S3.3 y solo se nota con miles de regiones.
+
+## S3.4 Viñetas, orden y clasificación local
+
+**Estado.** Verificada con muestras dibujadas. Los umbrales se miden con páginas reales en S3.6.
+
+**Diseño.**
+- `panels_order` es una unidad por página, con visión clásica y sin modelo. Busca medianiles blancos o negros y marcos cerrados, asocia cada región a una viñeta y numera la página. Sin detección de textos también se ejecuta, y se repite cuando aparecen regiones.
+- Una viñeta detectada es una caja, sin polígono. No se buscan viñetas dentro de otra: de 6 dibujadas en 200 páginas no se acertaba ninguna. Un dibujo repetido, como ladrillos o una reja, suele dar una viñeta o ninguna.
+- El orden se calcula por cortes de la página y es total, con desempate por ID. Una secuencia que fijó el editor se conserva, y los elementos nuevos se intercalan.
+- Un texto en dos viñetas superpuestas se queda con la que lo contiene casi entero; si está repartido, queda sin asociar. Un texto suelto se asocia a la viñeta cercana solo si no hay otra candidata.
+- `classify` es una unidad por región. Propone el tipo por el trazo, la forma y el fondo, y devuelve además si hay duda entre limpiar y proteger el arte. `detect` solo propone el tipo al crear la región.
+- La clasificación efectiva reúne la decisión humana y la local. Las sugerencias de la biblia llegan en S5.3. Si nadie ha comprobado la duda, se supone que la hay.
+- `LowKindConfidence` no se guarda: se calcula al leer el proyecto. Con ello queda resuelto el pendiente de S1.6 sobre qué etapa la registra.
+- `can_clean` es la única comprobación de limpieza y la usan el resumen e `inspect` («Listas para limpiar»). Exige detección y clasificación vigentes, máscaras aptas, ninguna duda de tipo y ninguna decisión del editor obsoleta sobre el tipo o las máscaras (decisión del usuario del 2026-12-30).
+- Cambiar el tamaño de una caja no borra la duda: si comparte la mitad con un texto detectado que puede ser arte, la conserva.
+- Una página con un lado de más de 65 536 px ya no se importa. Si es de un PDF, se reduce con aviso (decisión del usuario del 2026-12-30), salvo que lleve una imagen de más de 131 072 px de lado. Con ello queda resuelto el pendiente de S3.2 sobre las tiras largas.
+- `project.sqlite` pasa a la versión 7 para guardar la duda. El recurso de detecciones pasa al formato 2, así que un proyecto anterior vuelve a detectar sus páginas y conserva las decisiones humanas.
+
+**Evidencia** (2026-12-30, Intel Core i5-13420H, muestras dibujadas; ninguna es real).
+
+| Viñetas, en páginas de 1764×2508 que no se usaron para ajustar | Referencia | Aciertos | Falsas |
+|---|---|---|---|
+| Con marco, 200 páginas | 1073 | 966 (90 %) | 69 |
+| Sin marco, en las mismas páginas | 45 | 1 | – |
+| Viñetas iguales en rejilla, 100 páginas | 990 | 978 | 0 |
+| Páginas con dibujos repetidos, 200 páginas | 300 | 297 | 3 |
+
+Acierto es un IoU de 0,9 o más; en las viñetas sin marco, de 0,6.
+
+| Textos, 1500 muestras que no se usaron para ajustar | Resultado |
+|---|---|
+| Globos de óvalo, con rabillo, cuadrados y gritos | 460 de 460 como diálogo |
+| Globos de nube | 97 de 108 como pensamiento, 11 como diálogo |
+| Recuadros de narración | 217 de 217 |
+| Onomatopeyas y carteles que saldrían limpiables sin duda | 10 de 585, 6 de ellos con máscara apta |
+| Monólogos sin globo que quedan protegidos sin duda | 12 de 130 |
+
+- Buscar viñetas en una página normal tarda entre 73 y 96 ms, con hasta 16 MiB. El peor caso medido, en páginas de 128 MiB preparadas para dar trabajo, tarda 2,0 s con el equipo ocupado, y el pico es de 38 MiB. No se puede cancelar a mitad. Clasificar una región tarda menos de 1 ms; el peor caso, 0,23 s y 92 MiB.
+- Las mediciones se hicieron con herramientas aparte, que no se guardan en el repositorio.
+- Errores introducidos a propósito que las pruebas detectan: los 21 de la lista final. Entre ellos, perder la duda al ampliar una caja, limpiar con una decisión obsoleta, no repetir el orden al archivar una viñeta, tomar una reja por viñetas, una viñeta que sale de la página, recortar una pieza hasta dejarla vacía y quitar el límite de lado al importar.
+- Capítulo real `cap-01`, en una copia y solo con recuentos: las cinco etapas recorren sus 21 páginas en 34 s, sin errores, y ningún valor puesto a mano cambia. El acierto no se ha medido: corresponde a S3.6.
+- Código final: 1409 pruebas del workspace correctas, 0 fallos y 15 omitidas, y 94 de la interfaz. Formato, Clippy, documentación y Cargo Deny correctos. El grafo de `cargo metadata --locked` cumple §3.1 y `Cargo.lock` no cambia. Después solo se simplificó una línea de una prueba, que se repitió junto con Clippy.
+
+**Revisiones.** `spec-conformance`, `rust-quality`, `test-qa` y `security-privacy`. En la primera ronda, las tres primeras pidieron conservar la duda al cambiar el tamaño de una caja, repetir el orden al archivar una viñeta automática y cubrir más casos con pruebas. En la segunda aprobaron la especificación y la seguridad. Calidad encontró que una pieza de 5 o 6 celdas podía provocar un pánico, y `test-qa` pidió probar las páginas que no son múltiplo exacto de la reducción y las imágenes largas dentro de un PDF. Al corregirlo se quitaron dos reglas de dibujos repetidos que podían borrar viñetas reales pequeñas. Con esas correcciones, las cuatro aprueban.
+
+**Pendiente.**
+- S3.6: ninguna prueba comprueba que `READING_ORDER_VERSION` entre en la huella de `panels_order`. Hay que añadirla antes de subir esa versión, o los proyectos existentes conservarían el orden anterior.
+- S3.6: medir con páginas reales las viñetas, la asociación por cercanía y la clasificación. Todos los umbrales están ajustados con muestras dibujadas y varios son píxeles fijos.
+- Casi ninguna viñeta sin marco se reconoce. También se quedan unidas las que separa una sola línea y las que tienen los medianiles tapados por globos. El editor las corrige a mano.
+- El cambio que evita viñetas falsas en dibujos repetidos solo reconoce los de piezas iguales y los de más de 24 piezas en una página normal. En las 200 páginas de prueba quedan como mucho 8 trozos en una. A cambio, una página real con más de 24 viñetas se toma por un dibujo.
+- Un cartel recto que el detector toma por texto de globo no se distingue de una narración: es el origen de 6 de los 10 casos de arte limpiable.
+- El texto sin globo dentro de un recuadro siempre pide confirmar el tipo. S5.3 puede reducir esos avisos.
+- Una viñeta ambigua, o una duda entre diálogo y pensamiento, no genera incidencia propia.
+- Si el editor fija un tipo, se ejecuta y después lo libera, la duda no se conoce hasta la siguiente ejecución. Mientras tanto la región no se limpia.
+- S4.2, S5.3 y S6.4: los requisitos sobre `can_clean`, la duda de `classify` y las etapas vigentes están en el plan.
+- S3.6: el coste por región crece con la página, porque se vuelve a planificar tras cada confirmación, y cada región lee de nuevo sus dos máscaras y las detecciones. Solo se nota con miles de regiones.

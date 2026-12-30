@@ -62,6 +62,7 @@ pub(crate) fn decode(
                 bbox,
                 class,
                 confidence,
+                is_class_doubtful: false,
             });
         }
     }
@@ -91,7 +92,7 @@ fn clip_side(start: f32, end: f32, limit: u32) -> Option<(f32, f32)> {
 }
 
 /// Con la misma confianza gana `text_free`, que protege el arte; después decide
-/// la posición.
+/// la posición. Un texto visto con las dos clases queda marcado como dudoso.
 fn without_duplicates(mut found: Vec<Detection>) -> Vec<Detection> {
     found.sort_by(|a, b| {
         let position = |detection: &Detection| {
@@ -114,11 +115,16 @@ fn without_duplicates(mut found: Vec<Detection>) -> Vec<Detection> {
     let is_bubble = |detection: &Detection| detection.class == DetectionClass::Bubble;
     let mut kept: Vec<Detection> = Vec::new();
     for candidate in found {
-        let duplicate = kept.iter().any(|other| {
-            is_bubble(other) == is_bubble(&candidate)
+        let mut is_duplicate = false;
+        for other in &mut kept {
+            if is_bubble(other) == is_bubble(&candidate)
                 && other.bbox.iou(candidate.bbox) >= DUPLICATE_IOU
-        });
-        if !duplicate {
+            {
+                is_duplicate = true;
+                other.is_class_doubtful |= other.class != candidate.class;
+            }
+        }
+        if !is_duplicate {
             kept.push(candidate);
         }
     }

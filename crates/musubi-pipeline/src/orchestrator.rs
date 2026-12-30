@@ -47,18 +47,21 @@ use std::sync::Arc;
 use musubi_domain::StageKind;
 use musubi_domain::stages::ingest::Ingestor;
 use musubi_store::Project;
-use musubi_vision::ClassicBubbleSegmenter;
+use musubi_vision::{ClassicBubbleSegmenter, ClassicPanelDetector, HeuristicClassifier};
 
 use crate::PipelineError;
 use crate::authorization::AuthorizationHandle;
 use crate::bubble_seg::BubbleSegStage;
 use crate::cancel::CancellationToken;
+use crate::classify::ClassifyStage;
 use crate::config::PipelineConfig;
 use crate::editorial::SceneReader;
+use crate::effective_classification::EffectiveClassificationStage;
 use crate::fingerprint::{STAGE_ORDER, compute_plan};
 use crate::import::check_no_missing_pages;
 use crate::interval::check_options;
 use crate::models::{DetectorFiles, InstalledDetect, ModelFailure};
+use crate::panels_order::PanelsOrderStage;
 use crate::progress::ProgressSink;
 use crate::report::RunReport;
 use crate::run::Run;
@@ -232,6 +235,18 @@ impl Orchestrator {
     /// Registra `bubble_seg`. No necesita ningún archivo instalado.
     pub fn register_bubble_segmenter(&mut self) -> &mut Self {
         self.register(BubbleSegStage::new(Arc::new(ClassicBubbleSegmenter)))
+    }
+
+    /// Registra `panels_order`. No necesita ningún archivo instalado.
+    pub fn register_panel_detector(&mut self) -> &mut Self {
+        self.register(PanelsOrderStage::new(Arc::new(ClassicPanelDetector)))
+    }
+
+    /// Registra `classify` y la clasificación efectiva, que lee su resultado.
+    /// Tampoco necesitan ningún archivo.
+    pub fn register_classifier(&mut self) -> &mut Self {
+        self.register(ClassifyStage::new(Arc::new(HeuristicClassifier)))
+            .register(EffectiveClassificationStage)
     }
 
     /// Por qué no se puede usar el modelo de una etapa, si su ejecutor lo sabe.

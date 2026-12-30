@@ -1,5 +1,5 @@
-//! Contratos de visión: detector, segmentador de globos, OCR e inpainting
-//! (§5, §6.4).
+//! Contratos de visión: detector, segmentadores de globos y viñetas,
+//! clasificador, OCR e inpainting (§5, §6.4).
 //!
 //! Las imágenes de entrada son la imagen de trabajo de la página y todas las
 //! coordenadas están en su espacio. Las máscaras devueltas indican su
@@ -12,10 +12,11 @@
 
 use super::AdapterFailure;
 use crate::asset::MaskQuality;
-use crate::geometry::{PixelPoint, Polygon, Rect};
+use crate::geometry::{PixelPoint, Polygon, Rect, RegionGeometry};
 use crate::id::{PageId, RegionId};
 use crate::image::{ImageView, MaskBitmap, OwnedImage};
 use crate::language::SourceLanguage;
+use crate::region::RegionKind;
 use crate::text::EditorialText;
 use crate::tracked::Confidence;
 
@@ -67,6 +68,10 @@ pub struct Detection {
     pub bbox: Rect,
     pub class: DetectionClass,
     pub confidence: Confidence,
+    /// El detector vio el mismo texto también como la otra clase de texto
+    /// (`TextBubble` o `TextFree`) y se quedó con esta. Siempre `false` en
+    /// `Bubble`.
+    pub is_class_doubtful: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -121,6 +126,81 @@ pub struct BubbleSegmentInput<'a> {
 /// baja confianza se devuelve como `MaskQuality::Provisional`.
 pub trait BubbleSegmenter: Send + Sync {
     fn segment(&self, input: &BubbleSegmentInput<'_>) -> Result<Option<MaskProposal>, VisionError>;
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct PanelInput<'a> {
+    pub page_id: PageId,
+    pub image: ImageView<'a>,
+    /// Cajas de texto de la página, para que el texto fuera de viñetas o que
+    /// cruza un medianil no estorbe.
+    pub text_boxes: &'a [Rect],
+}
+
+/// Viñeta candidata.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PanelCandidate {
+    pub geometry: RegionGeometry,
+    pub confidence: Option<Confidence>,
+}
+
+/// Segmentador de viñetas: origen y cajas de texto → viñetas (§5
+/// `panels_order`).
+///
+/// Las viñetas caben en la página y no hay dos con un IoU de 0.5 o más: la
+/// reconciliación cuenta con ello (§4.4). El orden de la lista es determinista,
+/// pero no es el de lectura. Una lista vacía es un resultado válido.
+pub trait PanelDetector: Send + Sync {
+    fn panels(&self, input: &PanelInput<'_>) -> Result<Vec<PanelCandidate>, VisionError>;
+}
+
+/// Lo que dijo el detector del texto de una región.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DetectedText {
+    pub class: DetectionClass,
+    /// Véase [`Detection::is_class_doubtful`].
+    pub is_class_doubtful: bool,
+}
+
+/// Máscara de globo de una región, con su calidad.
+#[derive(Debug, Clone, Copy)]
+pub struct BubbleMask<'a> {
+    pub mask: &'a MaskBitmap,
+    pub quality: MaskQuality,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ClassifyInput<'a> {
+    pub page_id: PageId,
+    pub region_id: RegionId,
+    pub image: ImageView<'a>,
+    /// Caja efectiva de la región.
+    pub region_bbox: Rect,
+    /// `None` si ningún texto detectado corresponde a la región, también si la
+    /// añadió el editor. Una detección que solo se solapa en parte y es
+    /// `TextFree` o dudosa se pasa con `is_class_doubtful: true`.
+    pub detected: Option<DetectedText>,
+    /// Caja `bubble` que contiene la región, si la hay.
+    pub container: Option<Rect>,
+    pub text_mask: Option<&'a MaskBitmap>,
+    pub bubble_mask: Option<BubbleMask<'a>>,
+}
+
+/// Tipo propuesto por la heurística local.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct KindProposal {
+    /// Nunca `Ignore`: solo el editor descarta una región (§4.4).
+    pub kind: RegionKind,
+    pub confidence: Confidence,
+    /// Hay duda entre un tipo que se limpia y otro que protege el arte, sea
+    /// cual sea el propuesto (§5).
+    pub has_cleaning_doubt: bool,
+}
+
+/// Clasificador local: cajas, máscaras y rasgos visuales → tipo heurístico
+/// (§5 `classify`).
+pub trait RegionClassifier: Send + Sync {
+    fn classify(&self, input: &ClassifyInput<'_>) -> Result<KindProposal, VisionError>;
 }
 
 #[derive(Debug, Clone, Copy)]

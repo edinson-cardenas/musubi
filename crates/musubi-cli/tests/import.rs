@@ -313,7 +313,7 @@ fn each_reason_has_its_own_advice_and_key() {
         (
             PageFailure::TooLarge,
             "too_large",
-            "como PNG sin metadatos y, si no basta, con menos resolución",
+            "divídela en varias imágenes. Si no, vuelve a guardarla como PNG sin metadatos",
         ),
         (
             PageFailure::Unsupported(UnsupportedVariant::Animated),

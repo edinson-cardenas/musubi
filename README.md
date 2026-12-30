@@ -10,7 +10,7 @@
 **Traduce y rotula manga al español sin perder el arte original**
 
 <img alt="Estado de la CI" src="https://img.shields.io/github/actions/workflow/status/edinson-cardenas/musubi/ci.yml?branch=main&label=CI&style=for-the-badge">
-<img alt="Avance: 18 de 47 tareas" src="https://img.shields.io/badge/avance-18%20de%2047-ff8a3c?style=for-the-badge">
+<img alt="Avance: 19 de 47 tareas" src="https://img.shields.io/badge/avance-19%20de%2047-ff8a3c?style=for-the-badge">
 <img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-10668c?style=for-the-badge">
 <img alt="Licencia MIT o Apache 2.0" src="https://img.shields.io/badge/licencia-MIT%20%7C%20Apache--2.0-5a1a5c?style=for-the-badge">
 
@@ -19,7 +19,7 @@
 </div>
 
 > [!IMPORTANT]
-> Musubi está en desarrollo. Hoy importa capítulos, detecta sus textos y permite anotarlos a mano. El OCR todavía no forma parte del proceso, la limpieza y la traducción no están implementadas, y el editor completo es un diseño.
+> Musubi está en desarrollo. Hoy importa capítulos, detecta sus textos y viñetas, propone su orden y permite anotarlos a mano. El OCR todavía no forma parte del proceso, la limpieza y la traducción no están implementadas, y el editor completo es un diseño.
 
 <div align="center">
 <img src="docs/imagenes/portada.webp" alt="Bocetos del editor completo de Musubi: la revisión de una página en el centro, la ventana de proyectos a la izquierda y la traducción junto a su página a la derecha">
@@ -43,7 +43,7 @@ Bocetos del editor completo. La aplicación actual es el [anotador](#anotador).
 
 **Anotar**
 
-- **Primeras cajas automáticas:** `musubi run` detecta los textos y en el anotador se corrigen.
+- **Primera propuesta automática:** `musubi run` detecta textos y viñetas, propone el tipo y el orden, y en el anotador se corrige.
 - **Viñetas, globos y onomatopeyas**, con su orden de lectura.
 - **Contornos punto a punto** para lo que no cabe bien en una caja.
 - **Texto original** y tipo de cada región.
@@ -190,9 +190,9 @@ Las comprobaciones completas y la preparación del entorno se describen en [docs
 | 0 | Base técnica y pruebas de riesgo | 6 de 6 |
 | 1 | Proyectos, historial, reanudación y CLI | 6 de 6 |
 | 2 | Importación, anotador y corpus de prueba | 3 de 4 |
-| 3 | Detección, OCR japonés y medición | 3 de 6 |
+| 3 | Detección, OCR japonés y medición | 4 de 6 |
 
-De S2.4 están listos el formato del corpus y su exportación, probados con un capítulo real en inglés. Falta completar la muestra anotada. `run` ya detecta globos y textos en CPU y calcula sus máscaras. El OCR japonés también se ejecuta en CPU, pero todavía no forma parte del procesamiento. El recorrido completo se prueba con etapas sintéticas hasta que lleguen el OCR, la limpieza y la traducción.
+De S2.4 están listos el formato del corpus y su exportación, probados con un capítulo real en inglés. Falta completar la muestra anotada. `run` ya detecta globos, textos y viñetas en CPU, calcula las máscaras y propone el tipo y el orden de lectura. El OCR japonés también se ejecuta en CPU, pero todavía no forma parte del procesamiento. El recorrido completo se prueba con etapas sintéticas hasta que lleguen el OCR, la limpieza y la traducción.
 
 <details>
 <summary>Detalle por tarea</summary>
@@ -218,6 +218,7 @@ De S2.4 están listos el formato del corpus y su exportación, probados con un c
 | S3.1 Adaptador de inferencia y modelos de visión | Verificada |
 | S3.2 Detección y máscaras de texto | Verificada |
 | S3.3 Segmentación de globos | Verificada |
+| S3.4 Viñetas, orden y clasificación local | Verificada |
 
 </details>
 

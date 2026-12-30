@@ -1087,7 +1087,13 @@ fn replace_unit(root: &Path, key: &UnitKey, change: impl FnOnce(&mut StoredUnit)
 /// ninguna revisión: lo calculado con el anterior no se confirma.
 #[test]
 fn a_dependency_result_that_changes_during_the_work_discards_it() {
-    for stage in [StageKind::Clean, StageKind::EffectiveClassification] {
+    for (stage, before) in [
+        (StageKind::Clean, UnitResult::None),
+        (
+            StageKind::EffectiveClassification,
+            UnitResult::CleaningDoubt(false),
+        ),
+    ] {
         let mut chain = ChainProject::completed();
         chain
             .config
@@ -1134,10 +1140,7 @@ fn a_dependency_result_that_changes_during_the_work_discards_it() {
             ],
             "{stage:?}"
         );
-        assert_eq!(
-            *seen.lock().unwrap(),
-            [Some(UnitResult::None), Some(changed)]
-        );
+        assert_eq!(*seen.lock().unwrap(), [Some(before), Some(changed)]);
     }
 }
 
@@ -1375,7 +1378,8 @@ fn two_openings_send_a_batch_once() {
                 result,
                 Err(PipelineError::Store(StoreError::RemoteRunInProgress))
             ));
-            let local = TestDriver::new(StageKind::Classify, |_| noop());
+            // Una de la que no dependa ningún lote.
+            let local = TestDriver::new(StageKind::PanelsOrder, |_| noop());
             let report = orchestrator(&inner_config, &[&local])
                 .run_blocking(&mut other, &RunOptions::local_only(), None)
                 .unwrap();

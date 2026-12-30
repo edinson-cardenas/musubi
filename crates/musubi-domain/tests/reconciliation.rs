@@ -336,7 +336,8 @@ fn a_match_keeps_the_id_and_only_updates_fields_that_are_not_human() {
         updated.geometry().value().bbox(),
         rect(110.0, 105.0, 200.0, 100.0)
     );
-    assert_eq!(*updated.kind().value(), RegionKind::NarrationBox);
+    // El tipo detectado solo sirve para crear la región.
+    assert_eq!(updated.kind(), scene.get(id).kind());
     assert_eq!(updated.translation(), scene.get(id).translation());
 }
 
@@ -374,6 +375,7 @@ fn an_unmatched_detection_gets_a_new_id() {
         rect(500.0, 800.0, 150.0, 150.0)
     );
     assert!(!changes.created[0].geometry().is_protected());
+    assert_eq!(*changes.created[0].kind().value(), RegionKind::NarrationBox);
 }
 
 #[test]
@@ -917,10 +919,17 @@ fn panels_follow_the_same_criterion() {
 
     let changes = plan.apply(&scene.content).unwrap();
     assert_eq!(changes.archived, [plain]);
-    assert_eq!(changes.updated_regions.len(), 1);
-    assert_eq!(changes.updated_regions[0].id(), automatic);
+    // La automática pierde su viñeta y queda a 90 píxeles de la fijada y a 110
+    // de la emparejada: ninguna clara. La del editor solo cambia de ordinal,
+    // porque se lee con su viñeta, detrás de la suelta.
+    let regions: Vec<RegionId> = changes.updated_regions.iter().map(TextRegion::id).collect();
+    assert_eq!(regions, [automatic, human]);
     assert!(changes.updated_regions[0].panel_id().is_unset());
-    // Orden provisional: la emparejada (arriba), la fijada y la nueva (abajo).
+    assert_eq!(
+        changes.updated_regions[1].panel_id(),
+        scene.get(human).panel_id()
+    );
+    // Orden automático: la emparejada (arriba), la fijada y la nueva (abajo).
     // La emparejada no tiene ningún elemento fijado delante y va primero.
     let ordinal = |id: PanelId| {
         changes
@@ -1048,7 +1057,7 @@ fn a_panel_merge_with_intervention_is_a_conflict() {
 #[test]
 fn a_new_region_between_fixed_regions_keeps_their_relative_order() {
     let mut scene = Scene::new();
-    // Orden provisional de arriba abajo: A, B, C. El editor fija C, A, B.
+    // Orden automático de arriba abajo: A, B, C. El editor fija C, A, B.
     let a = scene.region(rect(100.0, 100.0, 100.0, 100.0));
     let b = scene.region(rect(100.0, 500.0, 100.0, 100.0));
     let c = scene.region(rect(100.0, 900.0, 100.0, 100.0));
@@ -1074,6 +1083,31 @@ fn a_new_region_between_fixed_regions_keeps_their_relative_order() {
     let order: Vec<RegionId> = all.iter().map(TextRegion::id).collect();
     assert_eq!(order, [c, a, new, b]);
     assert!(preserves_sequence_here(&[c, a, b], &order));
+}
+
+/// Las viñetas mandan sobre la altura, tanto en las regiones que ya estaban
+/// como en las nuevas.
+#[test]
+fn detected_regions_are_ordered_by_their_panels() {
+    let mut scene = Scene::new();
+    scene.panel(rect(0.0, 0.0, 490.0, 700.0));
+    scene.panel(rect(510.0, 0.0, 490.0, 700.0));
+    let left_top = rect(100.0, 50.0, 100.0, 100.0);
+    let right_foot = rect(700.0, 550.0, 100.0, 100.0);
+    let existing = scene.region(left_top);
+    let changes = scene
+        .plan(vec![detection(left_top), detection(right_foot)])
+        .apply(&scene.content, &scene.linked())
+        .unwrap();
+    let order = |regions: &[TextRegion]| -> Vec<(Rect, u32)> {
+        regions
+            .iter()
+            .map(|region| (region.geometry().value().bbox(), region.reading_order()))
+            .collect()
+    };
+    assert_eq!(order(&changes.created), [(right_foot, 0)]);
+    assert_eq!(order(&changes.updated), [(left_top, 1)]);
+    assert_eq!(changes.updated[0].id(), existing);
 }
 
 // ---------------------------------------------------------------------------
@@ -2160,7 +2194,7 @@ fn check_region_pass_invariants(
                         detection.geometry.value.bbox()
                     );
                 }
-                prop_assert_eq!(*current.kind().value(), detection.kind.value);
+                prop_assert_eq!(current.kind(), original.kind());
             }
         } else if matches!(outcome, Some(ExistingOutcome::Matched { .. })) {
             let (_, detection) = plan.matched().find(|(matched, _)| *matched == id).unwrap();
@@ -2168,7 +2202,7 @@ fn check_region_pass_invariants(
                 current.geometry().value().bbox(),
                 detection.geometry.value.bbox()
             );
-            prop_assert_eq!(*current.kind().value(), detection.kind.value);
+            prop_assert_eq!(current.kind(), original.kind());
         }
         let conflicted = outcome == Some(ExistingOutcome::Conflict);
         prop_assert_eq!(
@@ -2329,15 +2363,20 @@ fn check_panel_pass_invariants(
         &order
     ));
     for region in &scene.content.regions {
+        let updated = changes
+            .updated_regions
+            .iter()
+            .find(|updated| updated.id() == region.id())
+            .unwrap_or(region);
+        if region.panel_id().is_human_decision() {
+            prop_assert_eq!(updated.panel_id(), region.panel_id());
+        } else if let Some(panel) = updated.panel_id().value() {
+            prop_assert!(order.contains(panel));
+        }
         if let Some(panel) = region.panel_id().value()
             && archived.contains(panel)
         {
-            let updated = changes
-                .updated_regions
-                .iter()
-                .find(|updated| updated.id() == region.id())
-                .unwrap();
-            prop_assert!(updated.panel_id().is_unset());
+            prop_assert_ne!(updated.panel_id().value(), Some(panel));
         }
     }
     Ok(())
@@ -2738,7 +2777,7 @@ fn check_scenario(
                     detection.geometry.value.bbox()
                 );
             }
-            prop_assert_eq!(*current.kind().value(), detection.kind.value);
+            prop_assert_eq!(current.kind(), original.kind());
         }
         let conflicted = plan.outcome(original.id()) == Some(ExistingOutcome::Conflict);
         prop_assert_eq!(
@@ -3240,15 +3279,20 @@ fn check_panel_scenario(
         &order
     ));
     for region in &scene.content.regions {
+        let updated = changes
+            .updated_regions
+            .iter()
+            .find(|updated| updated.id() == region.id())
+            .unwrap_or(region);
+        if region.panel_id().is_human_decision() {
+            prop_assert_eq!(updated.panel_id(), region.panel_id());
+        } else if let Some(panel) = updated.panel_id().value() {
+            prop_assert!(order.contains(panel));
+        }
         if let Some(panel) = region.panel_id().value()
             && archived.contains(panel)
         {
-            let updated = changes
-                .updated_regions
-                .iter()
-                .find(|updated| updated.id() == region.id())
-                .unwrap();
-            prop_assert!(updated.panel_id().is_unset());
+            prop_assert_ne!(updated.panel_id().value(), Some(panel));
         }
     }
 

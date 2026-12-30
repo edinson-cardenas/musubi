@@ -246,7 +246,7 @@ fn reconcile(scene: &mut Scene) -> (musubi_store::ProjectRevision, RegionId, Pan
             .iter()
             .map(TextRegion::id)
             .collect::<Vec<_>>(),
-        vec![scene.matched]
+        vec![scene.matched, scene.approved, created_region]
     );
     (committed.version, created_region, created_panel)
 }
@@ -273,21 +273,26 @@ fn assert_reconciled(
             .unwrap()
     };
 
-    // Emparejada: mismo ID, geometría propuesta y `panel_id` automático
-    // retirado al archivar su viñeta.
+    // Emparejada: mismo ID, geometría propuesta y `panel_id` automático de la
+    // viñeta que la contiene en lugar de la archivada.
     let matched = region(scene.matched);
     assert_eq!(
         matched.geometry().value().bbox(),
         rect(105.0, 102.0, 200.0, 100.0)
     );
-    assert!(matched.panel_id().is_unset());
+    assert_eq!(matched.panel_id().value(), Some(&scene.kept_panel));
     // Aprobada y desaparecida: conservada con conflicto.
     let approved = region(scene.approved);
     assert!(approved.issues().contains(&Issue::RegionConflict));
     assert!(approved.review().is_approved_for(hash(90)));
+    // La nueva queda en la viñeta creada en la misma confirmación.
+    assert_eq!(
+        region(created_region).panel_id().value(),
+        Some(&created_panel)
+    );
 
     // Orden: la secuencia manual no cambia y la nueva se inserta tras la
-    // región fijada que la precede en el orden provisional.
+    // región fijada que la precede en el orden automático.
     assert_eq!(
         page.page.region_sequence(),
         &[scene.approved, scene.matched]
@@ -1044,6 +1049,7 @@ fn reprocessing_a_region_conflict_with_proposals_keeps_reserved_ids_and_changes_
 fn panel_conflicts_persist_round_trip_and_purge_on_remove_or_archive() {
     let mut fixture = fixture();
     let page = fixture.page_id(1);
+    let region = fixture.content.pages[1].regions[0].id();
     let mut first = Panel::new(
         PanelId::generate(&mut fixture.ids),
         page,
@@ -1079,7 +1085,12 @@ fn panel_conflicts_persist_round_trip_and_purge_on_remove_or_archive() {
         .project
         .commit(base, &command("panel.add"), |writer| {
             writer.put_panel(&first)?;
-            writer.put_panel(&second)
+            writer.put_panel(&second)?;
+            // Sin viñeta por decisión del editor: se podrán borrar.
+            writer.update_region(region, |region| {
+                region.panel_id_mut().clear_by_human(None);
+                Ok(())
+            })
         })
         .unwrap();
     let (content, revisions) = fixture.project.page(page).unwrap();
@@ -1811,4 +1822,89 @@ proptest! {
             }
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Viñeta y orden de las regiones (S3.4)
+
+/// Las viñetas, la asociación de cada región y los ordinales se confirman
+/// juntos, y una decisión del editor sobre la viñeta no cambia.
+#[test]
+fn panels_associate_and_order_the_regions_in_the_same_commit() {
+    let mut fixture = fixture();
+    let page = fixture.page_id(1);
+    let existing = fixture.content.pages[1].regions[0].id();
+    let new =
+        |fixture: &mut Fixture, x| detected_region(fixture, page, rect(x, 200.0, 100.0, 100.0), 0);
+    let left = new(&mut fixture, 200.0);
+    let right = new(&mut fixture, 700.0);
+    let mut cleared = new(&mut fixture, 850.0);
+    cleared.panel_id_mut().clear_by_human(None);
+    let base = fixture.project.revisions().unwrap().expect_all();
+    fixture
+        .project
+        .commit(base, &command("region.add"), |writer| {
+            for region in [&left, &right, &cleared] {
+                writer.put_region(region)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let detections: Vec<PanelDetection> = [0.0, 510.0]
+        .map(|x| PanelDetection {
+            geometry: model(
+                RegionGeometry::from_bbox(rect(x, 0.0, 490.0, 700.0)),
+                0.9,
+                91,
+            ),
+        })
+        .to_vec();
+    let Fixture {
+        directory,
+        root,
+        project,
+        mut ids,
+        ..
+    } = fixture;
+    let mut project = project;
+    let mut detect = |project: &mut musubi_store::Project| {
+        project
+            .commit(
+                Precondition::CheckedByCaller,
+                &command("pipeline.panels_order"),
+                |writer| writer.reconcile_panels(page, detections.clone(), &mut ids),
+            )
+            .unwrap()
+    };
+    let panels = detect(&mut project).value.created;
+    let panel = |x: f32| {
+        let found = panels
+            .iter()
+            .find(|panel| panel.geometry().value().bbox().x() == x);
+        found.unwrap().id()
+    };
+    drop(project);
+
+    let (mut project, report) = musubi_store::Project::open(&root).unwrap();
+    assert!(report.is_clean(), "{report:?}");
+    let (content, _) = project.page(page).unwrap();
+    let mut regions = content.regions;
+    regions.sort_by_key(TextRegion::reading_order);
+    let found: Vec<_> = regions
+        .iter()
+        .map(|region| (region.id(), region.panel_id().value().copied()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (right.id(), Some(panel(510.0))),
+            (cleared.id(), None),
+            (existing, Some(panel(0.0))),
+            (left.id(), Some(panel(0.0))),
+        ]
+    );
+    assert!(regions[1].panel_id().is_cleared_by_human());
+    // Repetir la detección no cambia nada.
+    assert!(!detect(&mut project).changed);
+    drop(directory);
 }

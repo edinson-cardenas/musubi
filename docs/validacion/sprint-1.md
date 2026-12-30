@@ -435,7 +435,7 @@ La salida está en `target/s1-6/comprobaciones-final.txt` y `test-final.txt`, y 
 **Pendiente.**
 - S2.1: confirmar por página, aceptar `ingest` en `--from` y `--until`, y tratar los demás formatos de imagen.
 - S3: probar Ctrl+C con señales reales y etapas de verdad. El binario aún no registra ejecutores.
-- S3.4: precisar qué etapa registra `LowKindConfidence` y cuándo. Hoy impide publicar hasta que el editor fije el tipo, así que registrarla entre dos tipos que permiten limpiar bloquearía de más (§5, §6.4).
+- Resuelto en S3.4: `LowKindConfidence` se calcula al leer, a partir de la duda de `classify`, y solo entre un tipo que permite limpiar y uno que protege el arte.
 - S5.4: opción de `run` para pedir el relanzamiento de unidades remotas obsoletas.
 - S5.5: las notas no guardan incidencias. Revisar la cola cuando una etapa produzca conflictos de nota.
 - S6.4: bloquear una región publicable sin texto, no despejada y sin incidencias. Hoy, si se aprueba, sale de la cola.
