@@ -67,6 +67,7 @@ pub(crate) fn asset_role_tag(role: AssetRole) -> &'static str {
         AssetRole::BubbleMask => "bubble-mask",
         AssetRole::PatchMask => "patch-mask",
         AssetRole::PatchPaint => "patch-paint",
+        AssetRole::Detections => "detections",
     }
 }
 
@@ -255,6 +256,13 @@ pub(crate) fn hash_stage_config(
         }
         None => {
             h.text("version:none");
+        }
+    }
+    if stage == StageKind::Detect {
+        for (key, value) in config.detection().identity() {
+            h.text("detection");
+            h.text(key);
+            h.text(&value);
         }
     }
     if let Some(settings) = config.stage_settings(stage) {

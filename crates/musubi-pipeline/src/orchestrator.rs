@@ -56,6 +56,7 @@ use crate::editorial::SceneReader;
 use crate::fingerprint::{STAGE_ORDER, compute_plan};
 use crate::import::check_no_missing_pages;
 use crate::interval::check_options;
+use crate::models::{DetectorFiles, InstalledDetect, ModelFailure};
 use crate::progress::ProgressSink;
 use crate::report::RunReport;
 use crate::run::Run;
@@ -214,6 +215,21 @@ impl Orchestrator {
     pub fn register_ingestor(&mut self, ingestor: Arc<dyn Ingestor>) -> &mut Self {
         self.registry.register_ingestor(ingestor);
         self
+    }
+
+    /// Registra `detect` con el modelo instalado y los ajustes de esta
+    /// configuración. No abre los archivos ni comprueba que estén: si faltan o
+    /// no sirven, las páginas por detectar terminan en
+    /// [`crate::UnitOutcome::ModelUnavailable`] y [`Self::model_failure`] dice
+    /// por qué.
+    pub fn register_detector(&mut self, files: DetectorFiles) -> &mut Self {
+        let driver = InstalledDetect::new(files, *self.config.detection());
+        self.register(driver)
+    }
+
+    /// Por qué no se puede usar el modelo de una etapa, si su ejecutor lo sabe.
+    pub fn model_failure(&self, stage: StageKind) -> Option<ModelFailure> {
+        self.registry.driver(stage)?.model_failure()
     }
 
     /// Planifica el proyecto sin ejecutar ninguna unidad.

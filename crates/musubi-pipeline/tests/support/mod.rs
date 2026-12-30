@@ -42,6 +42,9 @@ pub use musubi_store::{
     PublishedAsset, RevisionScope, Revisions, SeriesStore, SeriesWriter, StoreError, StoredUnit,
 };
 
+/// Versión de la máscara de texto que no es la del programa.
+pub const OTHER_TEXT_MASK: &str = "otra";
+
 /// Unidades que no son de la importación. Cada página tiene además la suya.
 pub fn stage_units(project: &Project) -> Vec<StoredUnit> {
     let mut units = project.unit_states().unwrap();

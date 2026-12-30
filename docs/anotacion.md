@@ -8,7 +8,7 @@ Trabaja en una carpeta normal del equipo: ni sincronizada, como las de OneDrive,
 
 ## Pasos
 
-1. Importa el capítulo con `musubi run`.
+1. Importa el capítulo con `musubi run … --until ingest`. Sin esa opción las páginas llegarían con las cajas del detector, y la referencia no puede partir de lo que se va a medir.
 2. Anota sus páginas en Desktop con las [reglas de anotación](#reglas-de-anotación).
 3. Exporta las anotaciones al corpus.
 4. En una parte de las páginas, pinta la [máscara de texto y la de globos](#máscaras) con otro programa.
@@ -97,9 +97,10 @@ Las dos máscaras son PNG en escala de grises de 8 bits, sin transparencia ni pa
 
 ### Máscara de texto
 
-`masks/NNN.png`: `255` donde hay tinta del texto que se limpiaría, y `0` en todo lo demás. Mide D7.
+`masks/NNN.png`: `255` donde hay texto que se limpiaría, con el contorno de las letras, y `0` en todo lo demás. Mide D7.
 
-- Pinta el texto de las regiones de diálogo, pensamiento y narración, con su furigana. No lo amplíes más allá de los trazos.
+- Pinta el texto de las regiones de diálogo, pensamiento y narración, con su furigana. No lo amplíes más allá de los trazos y su contorno.
+- Si las letras llevan contorno, píntalo como parte del texto. Donde se confunda con el fondo, como un contorno blanco en un globo blanco, no pintes nada.
 - No pintes onomatopeyas, texto del escenario ni dibujo: Musubi no los limpia. D7 se mide dentro de las cajas de diálogo, pensamiento y narración.
 - Un valor intermedio se rechaza. Suele ser un borde suavizado.
 

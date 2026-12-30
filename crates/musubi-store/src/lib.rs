@@ -62,10 +62,10 @@ pub use fingerprint::{FingerprintHasher, sha256, sha256_reader};
 pub use ids::SystemIdGenerator;
 pub use lock::RemoteRunGuard;
 pub use project::{
-    Archived, AssetProblem, AssetProblemKind, AssetPublisher, AssetReport, CACHE_DIRECTORY,
-    ChapterWriter, CleanupReport, ConflictChange, EXPORTS_DIRECTORY, EditorialAction,
-    EditorialHistory, EntityChange, EntityKind, EntitySnapshot, HistoryEntry, ImportSlot,
-    ImportState, LostDetections, NextEdits, PROJECT_DATABASE, PageConflicts, Project,
+    Archived, AssetProblem, AssetProblemKind, AssetPublisher, AssetReader, AssetReport,
+    CACHE_DIRECTORY, ChapterWriter, CleanupReport, ConflictChange, EXPORTS_DIRECTORY,
+    EditorialAction, EditorialHistory, EntityChange, EntityKind, EntitySnapshot, HistoryEntry,
+    ImportSlot, ImportState, LostDetections, NextEdits, PROJECT_DATABASE, PageConflicts, Project,
     RequiredScopes, ResolvedConflict, RevisionRecord, StoredUnit, UnitChange,
 };
 pub use revision::{

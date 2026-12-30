@@ -1,16 +1,18 @@
 //! `musubi run`: crea o reanuda un proyecto, lo procesa y, si se pide, exporta
 //! un borrador y un informe (§6.8).
 
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use clap::ArgMatches;
 use musubi_pipeline::{
-    FailedPage, ImportOutcome, ImportRequest, ImportedProject, Location, NoticedPage, OptionsError,
-    PageNotices, PipelineError, Project, RunOptions, RunReport, SourceLanguage, StageKind,
-    TargetLanguage, check_draft_output, default_series_path, draft_output_path, export_draft,
-    is_device_path, resume_project, stage_name,
+    FailedPage, ImportOutcome, ImportRequest, ImportSlot, ImportedProject, Location, ModelFailure,
+    ModelFailureKind, NoticedPage, OptionsError, PageId, PageNotices, PipelineError, Project,
+    RunOptions, RunReport, SourceLanguage, StageKind, TargetLanguage, UnitOutcome, UnitScope,
+    check_draft_output, default_series_path, draft_output_path, export_draft, is_device_path,
+    resume_project, stage_name,
 };
 
 use crate::Session;
@@ -250,8 +252,25 @@ impl Request {
         // Antes de mostrarlo: el informe JSON no depende de la salida.
         let report = progress.report.insert(report);
         show_report(session, report);
-        let (cancelled, interrupted, failed) =
-            (report.cancelled, report.interrupted, report.failed > 0);
+        let (cancelled, interrupted) = (report.cancelled, report.interrupted);
+        let failed = report.failed > 0;
+        let too_large: Vec<(StageKind, PageId)> = report
+            .units
+            .iter()
+            .filter(|unit| unit.too_large)
+            .filter_map(|unit| match unit.key.scope {
+                UnitScope::Page(page) => Some((unit.key.stage, page)),
+                _ => None,
+            })
+            .collect();
+        // Fallos que repetir la orden puede resolver.
+        let retryable = report.failed > too_large.len();
+        let without_model: BTreeSet<StageKind> = report
+            .units
+            .iter()
+            .filter(|unit| unit.outcome == UnitOutcome::ModelUnavailable)
+            .map(|unit| unit.key.stage)
+            .collect();
         if cancelled {
             return Err(PipelineError::Cancelled.into());
         }
@@ -266,14 +285,53 @@ impl Request {
             progress.draft = true;
             session.inform(format_args!("Borrador exportado a {}", saved.display()));
         }
-        if failed {
+        let mut lacks_requested = false;
+        for stage in without_model {
+            lacks_requested |= self.explain_model(session, stage);
+        }
+        if !too_large.is_empty() {
+            show_too_large(session, &too_large, progress.pages.as_deref());
+        }
+        if retryable {
             session.warn(format_args!(
                 "Algunas unidades fallaron; el resto quedó guardado. Repite la orden para \
                  reintentarlas y usa inspect para ver a qué páginas afectan."
             ));
-            return Ok(Exit::Failure);
         }
-        Ok(Exit::Success)
+        Ok(if failed || lacks_requested {
+            Exit::Failure
+        } else {
+            Exit::Success
+        })
+    }
+
+    /// Explica por qué no se ejecutó una etapa que necesita su modelo y dice si
+    /// es un error. Que falte por instalar o no exista para la plataforma no lo
+    /// es, como cualquier etapa no disponible, salvo que se pida un intervalo.
+    fn explain_model(&self, session: &mut Session<'_>, stage: StageKind) -> bool {
+        let failure = session.orchestrator.model_failure(stage);
+        let kind = failure.as_ref().map(ModelFailure::kind);
+        let expected = matches!(
+            kind,
+            Some(ModelFailureKind::NotInstalled | ModelFailureKind::UnsupportedPlatform)
+        );
+        let is_requested = self.options.from.is_some() || self.options.until.is_some();
+        let cause = failure.map_or_else(
+            || "no se pudo cargar su modelo".to_owned(),
+            |failure| failure.to_string(),
+        );
+        let message = format!(
+            "La etapa {} no está disponible: {cause}.{}",
+            stage_name(stage),
+            model_advice(kind)
+        );
+        if expected && !is_requested {
+            session.inform(format_args!("{message}"));
+            false
+        } else {
+            session.warn(format_args!("{message}"));
+            true
+        }
     }
 
     /// Importa las páginas o reabre el proyecto. Devuelve `None` si alguna
@@ -340,6 +398,49 @@ impl Request {
         show_failed_pages(session, &failed);
         Ok(None)
     }
+}
+
+/// Lo que se añade a la causa, que ya dice si hay que ejecutar `init-models`.
+const fn model_advice(kind: Option<ModelFailureKind>) -> &'static str {
+    match kind {
+        Some(ModelFailureKind::NotInstalled | ModelFailureKind::Damaged) => {
+            " Hazlo en la carpeta de Musubi, no en la del capítulo, y repite la orden desde ahí: \
+             seguirá donde se quedó."
+        }
+        Some(ModelFailureKind::NotLocal) => {
+            " Copia Musubi y su carpeta models a un disco de este equipo y repite la orden desde \
+             ahí: seguirá donde se quedó."
+        }
+        Some(ModelFailureKind::UnsupportedPlatform) => "",
+        Some(ModelFailureKind::Other) | None => {
+            " Lo demás quedó guardado. Cuando lo resuelvas, repite la orden: seguirá donde se quedó."
+        }
+    }
+}
+
+/// Páginas que una etapa no admite por su tamaño. Repetir la orden no lo
+/// resuelve.
+fn show_too_large(
+    session: &mut Session<'_>,
+    failed: &[(StageKind, PageId)],
+    slots: Option<&[ImportSlot]>,
+) {
+    session.warn(format_args!("Error: páginas demasiado grandes:"));
+    for (stage, page) in failed {
+        let slot = slots
+            .unwrap_or_default()
+            .iter()
+            .find(|slot| slot.page_id == *page);
+        let number = slot.map_or(String::new(), |slot| format!(" {}", slot.number));
+        session.warn(format_args!(
+            "  página{number}: supera el tamaño que admite la etapa {}",
+            stage_name(*stage)
+        ));
+    }
+    session.warn(format_args!(
+        "Repetir la orden no lo resuelve. Para procesarlas, crea otro proyecto con esas páginas \
+         reducidas o divididas en varias. Lo demás quedó guardado."
+    ));
 }
 
 /// Un aviso por cada clase de cambio, con sus páginas.

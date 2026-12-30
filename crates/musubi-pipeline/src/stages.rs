@@ -1,9 +1,9 @@
 //! Contrato de los ejecutores de etapa y su registro (§3.1, §5, §6.7).
 //!
-//! Las etapas reales de visión, agentes y composición se conectan en S2, S3 y
-//! S5. El pipeline les pasa datos del dominio, coordina la ejecución fuera de
-//! transacción y confirma su resultado en una transacción corta. Los
-//! ejecutores no acceden al [`musubi_store::Project`]: solo calculan y
+//! `detect` está en [`crate::DetectStage`]; las demás etapas de visión, agentes y
+//! composición se conectan en S3 y S5. El pipeline les pasa datos del dominio,
+//! coordina la ejecución fuera de transacción y confirma su resultado en una
+//! transacción corta. Los ejecutores no acceden al [`musubi_store::Project`]: solo calculan y
 //! devuelven propuestas y recursos; el pipeline publica los recursos y aplica
 //! los cambios con [`musubi_store::ChapterWriter`].
 //!
@@ -30,7 +30,7 @@ use musubi_domain::stages::AdapterFailure;
 use musubi_domain::stages::ingest::Ingestor;
 use musubi_domain::stages::translation::RemoteAuthorization;
 use musubi_domain::{
-    AssetRef, AssetRole, ChapterContent, Fingerprint, PageId, StageKind, UnitResult,
+    AssetRef, AssetRole, ChapterContent, Fingerprint, OwnedImage, PageId, StageKind, UnitResult,
 };
 use musubi_ingest::LocalIngestor;
 use musubi_store::{ChapterWriter, PageConflicts, PublishedAsset, SeriesSnapshot, StoreError};
@@ -39,6 +39,8 @@ use crate::cancel::CancellationToken;
 use crate::config::PipelineConfig;
 use crate::editorial::SceneReader;
 use crate::editorial::inputs::{Settings, TranslationContext};
+use crate::images::{PageImages, WorkImageFailure};
+use crate::models::ModelFailure;
 use crate::unit::UnitKey;
 
 const STAGE_NAMES: [(StageKind, &str); 15] = [
@@ -88,6 +90,19 @@ pub enum StageError {
     /// La unidad no se marca como fallida.
     #[error("interrupción controlada de la ejecución")]
     Interrupted,
+    /// Falta el modelo de la etapa o no se pudo cargar. No es un fallo de la
+    /// unidad: no se guarda como `Failed` y queda como estaba. El pipeline no
+    /// despacha en esta ejecución más unidades de la etapa con la misma forma de
+    /// alcance ([`crate::UnitOutcome::ModelUnavailable`]).
+    #[error("el modelo de la etapa no está disponible")]
+    ModelUnavailable,
+    /// No se puede usar la imagen de la página.
+    #[error("la imagen de la página no se puede usar: {0}")]
+    PageImage(#[from] WorkImageFailure),
+    /// La imagen de la página supera el tamaño que admite la etapa. Repetir la
+    /// unidad no lo resuelve ([`crate::UnitReport::too_large`]).
+    #[error("la imagen de la página supera el tamaño que admite la etapa")]
+    ImageTooLarge,
     /// Fallo técnico del adaptador.
     #[error("falló el adaptador de la etapa: {0:?}")]
     Adapter(AdapterFailure),
@@ -221,9 +236,9 @@ pub struct DependencyResult {
 
 /// Datos del dominio que recibe un ejecutor fuera de toda transacción.
 ///
-/// No incluye el almacén ni los bytes de los recursos: los adaptadores de
-/// S2/S3/S5 recibirán un lector de recursos controlado cuando se conecten.
-/// `cancel` permite a un ejecutor largo detenerse antes de terminar.
+/// No incluye el almacén. De los recursos solo da la imagen de trabajo de una
+/// página ([`StageInput::page_image`]). `cancel` permite a un ejecutor largo
+/// detenerse antes de terminar.
 pub struct StageInput<'a> {
     pub unit: &'a UnitKey,
     pub input_key: Fingerprint,
@@ -245,9 +260,36 @@ pub struct StageInput<'a> {
     /// efectivas de [`PipelineConfig`]. Solo permite imágenes si la
     /// configuración las adjunta.
     pub authorization: Option<&'a RemoteAuthorization>,
+    pub(crate) images: &'a PageImages,
 }
 
 impl StageInput<'_> {
+    /// Imagen de trabajo de una página del capítulo, en gris o RGB de 8 bits y
+    /// con las dimensiones de la página.
+    ///
+    /// Se lee al pedirla y las unidades de una misma página la comparten: no hay
+    /// que retenerla más allá de `execute`, ni la de una página mientras se usa
+    /// otra.
+    pub fn page_image(&self, page: PageId) -> Result<Arc<OwnedImage>, StageError> {
+        self.check_cancelled()?;
+        let page = self
+            .chapter
+            .pages
+            .iter()
+            .find(|content| content.page.id() == page)
+            .ok_or(StageError::Rejected)?;
+        Ok(self.images.get(&page.page)?)
+    }
+
+    /// Para comprobar la cancelación entre dos pasos largos.
+    pub fn check_cancelled(&self) -> Result<(), StageError> {
+        if self.cancel.is_cancelled() {
+            Err(StageError::Interrupted)
+        } else {
+            Ok(())
+        }
+    }
+
     /// Contexto con el que `translate` propone sus respuestas: glosario, guía,
     /// idioma de destino y la biblia que recibe la unidad.
     pub fn translation_context(&self) -> TranslationContext {
@@ -277,6 +319,12 @@ pub trait StageDriver: Send + Sync {
     /// en [`StageOutcome::produced_assets`] o [`StageOutcome::apply`] detienen
     /// la ejecución.
     fn execute(&self, input: &StageInput<'_>) -> Result<Box<dyn StageOutcome>, StageError>;
+
+    /// Por qué no se puede usar el modelo de la etapa, para explicar un
+    /// [`StageError::ModelUnavailable`]. No carga nada.
+    fn model_failure(&self) -> Option<ModelFailure> {
+        None
+    }
 }
 
 /// Registro de ejecutores por etapa, del lector de sus escenas y del adaptador

@@ -1,14 +1,49 @@
-//! Máscaras del corpus de anotaciones (`docs/anotacion.md`).
+//! Máscaras en PNG.
 //!
-//! Se pintan con otro programa y se guardan como PNG en gris de 8 bits, del
-//! tamaño de la página. Pueden venir de otra persona.
+//! * Las del proyecto, de 1 bit, que escriben las etapas ([`encode_mask`]).
+//! * Las del corpus de anotaciones (`docs/anotacion.md`), que se pintan con otro
+//!   programa y se guardan en gris de 8 bits, del tamaño de la página. Pueden
+//!   venir de otra persona.
 
 use std::io::Cursor;
 
-use musubi_domain::PixelSize;
-use png::{BitDepth, ColorType, Decoder, Limits};
+use musubi_domain::stages::AdapterFailure;
+use musubi_domain::{MaskBitmap, PixelSize};
+use png::{BitDepth, ColorType, Compression, Decoder, Encoder, EncodingError, Filter, Limits};
 
 const MAX_DECODED_BYTES: u64 = 128 * 1024 * 1024;
+
+/// PNG en gris de 1 bit con los píxeles de una máscara, del tamaño de su
+/// cobertura: blanco es dentro y negro, fuera (§4.2). La misma máscara da
+/// siempre los mismos bytes con la misma versión de las dependencias.
+pub(crate) fn encode_mask(mask: &MaskBitmap) -> Result<Vec<u8>, AdapterFailure> {
+    let size = mask.size();
+    let packed: Vec<u8> = mask
+        .bits()
+        .chunks_exact(size.width() as usize)
+        .flat_map(|row| row.chunks(8))
+        .map(|bits| {
+            // El primer píxel va en el bit más alto. El relleno queda a cero.
+            (0..8).zip(bits).fold(0, |byte, (index, set)| {
+                byte | (u8::from(*set) << (7 - index))
+            })
+        })
+        .collect();
+    let write = || -> Result<Vec<u8>, EncodingError> {
+        let mut png = Vec::new();
+        let mut encoder = Encoder::new(&mut png, size.width(), size.height());
+        encoder.set_color(ColorType::Grayscale);
+        encoder.set_depth(BitDepth::One);
+        encoder.set_compression(Compression::Balanced);
+        // Los filtros no ayudan con menos de un byte por píxel.
+        encoder.set_filter(Filter::NoFilter);
+        let mut writer = encoder.write_header()?;
+        writer.write_image_data(&packed)?;
+        writer.finish()?;
+        Ok(png)
+    };
+    write().map_err(|_| AdapterFailure::Other)
+}
 
 /// Medidas de una máscara de texto.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,4 +182,40 @@ fn decode(bytes: &[u8], expected: PixelSize) -> Result<Vec<u8>, MaskError> {
         .next_frame(&mut pixels)
         .map_err(|_| MaskError::NotPng)?;
     Ok(pixels)
+}
+
+#[cfg(test)]
+mod tests {
+    use musubi_domain::{MaskExtent, PixelPoint, PixelRect};
+
+    use super::*;
+
+    /// Otro decodificador lee la misma máscara, con anchos que llenan o no el
+    /// último byte de la fila.
+    #[test]
+    fn a_mask_is_written_as_one_bit_per_pixel() {
+        let page = PixelSize::new(40, 30).unwrap();
+        for (width, height) in [(1, 1), (7, 3), (8, 2), (9, 5), (17, 30), (40, 30)] {
+            let size = PixelSize::new(width, height).unwrap();
+            let extent = if size == page {
+                MaskExtent::FullPage
+            } else {
+                MaskExtent::Crop(PixelRect::new(PixelPoint { x: 0, y: 0 }, size).unwrap())
+            };
+            let bits: Vec<bool> = (0..width * height)
+                .map(|index| (index * index + index / 3) % 5 < 2)
+                .collect();
+            let mask = MaskBitmap::new(extent, page, bits.clone()).unwrap();
+            let png = encode_mask(&mask).unwrap();
+            assert_eq!(png, encode_mask(&mask).unwrap());
+            // Profundidad de bits y color de la cabecera.
+            assert_eq!(png[24..26], [1, 0]);
+            let read = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
+                .unwrap()
+                .into_luma8();
+            assert_eq!(read.dimensions(), (width, height));
+            let read: Vec<bool> = read.into_raw().iter().map(|value| *value == 255).collect();
+            assert_eq!(read, bits, "{width}x{height}");
+        }
+    }
 }

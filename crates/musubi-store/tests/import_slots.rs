@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Barrier;
 
-use common::{asset_path, asset_ref, command, hash};
+use common::{asset_path, asset_ref, command, hash, schema_version};
 use musubi_domain::stages::AdapterFailure;
 use musubi_domain::stages::ingest::{PageFailure, PageNotices, UnsupportedVariant};
 use musubi_domain::{
@@ -1105,13 +1105,6 @@ fn a_publisher_can_be_shared_between_threads() {
 // ---------------------------------------------------------------------------
 // Migración desde las versiones 3 y 4
 
-fn schema_version(root: &Path) -> i64 {
-    Connection::open(root.join(PROJECT_DATABASE))
-        .unwrap()
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .unwrap()
-}
-
 #[test]
 fn a_version_3_project_gets_a_confirmed_slot_per_page() {
     let mut fixture = common::fixture();
@@ -1269,28 +1262,9 @@ fn version_4() -> (Import, [ImportState; 5]) {
     (scene, states)
 }
 
-/// Todas las filas de todas las tablas, sin las columnas de la versión 5.
+/// Todas las filas, sin las columnas de la versión 5.
 fn rows(root: &Path) -> BTreeMap<String, Vec<String>> {
-    let raw = Connection::open(root.join(PROJECT_DATABASE)).unwrap();
-    let list = |sql: &str| -> Vec<String> {
-        raw.prepare(sql)
-            .unwrap()
-            .query_map([], |row| row.get(0))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap()
-    };
-    let tables = list("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name");
-    let dump = |table: String| {
-        let columns = list(&format!(
-            "SELECT 'quote(' || name || ')' FROM pragma_table_info('{table}')
-             WHERE name NOT IN ('reduced_dpi', 'annotations')"
-        ));
-        let values = columns.join(" || ',' || ");
-        let rows = list(&format!("SELECT {values} AS row FROM {table} ORDER BY row"));
-        (table, rows)
-    };
-    tables.into_iter().map(dump).collect()
+    common::rows(root, &["reduced_dpi", "annotations"])
 }
 
 #[test]

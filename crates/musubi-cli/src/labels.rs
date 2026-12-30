@@ -14,7 +14,7 @@ const fn same(text: &'static str) -> Label {
 
 /// Resultados de una unidad en el orden en que se muestran, con su clave en el
 /// informe JSON y su texto.
-pub(crate) const OUTCOMES: [(UnitOutcome, &str, Label); 13] = [
+pub(crate) const OUTCOMES: [(UnitOutcome, &str, Label); 14] = [
     (
         UnitOutcome::Executed,
         "executed",
@@ -27,6 +27,11 @@ pub(crate) const OUTCOMES: [(UnitOutcome, &str, Label); 13] = [
         UnitOutcome::Blocked,
         "blocked",
         same("a la espera de otra etapa"),
+    ),
+    (
+        UnitOutcome::ModelUnavailable,
+        "model_unavailable",
+        same("a la espera de su modelo"),
     ),
     (
         UnitOutcome::Discarded,

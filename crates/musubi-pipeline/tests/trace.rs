@@ -70,6 +70,19 @@ fn a_failure_leaves_its_cause_in_the_trace_without_content() {
         .run_blocking(fx.project_mut(), &RunOptions::default(), None)
         .unwrap();
     assert_eq!(report.failed, 3);
+    // Una página que no se puede leer: sus bytes no son un PNG.
+    let mut unreadable = fixture();
+    let mut detection = Orchestrator::new(PipelineConfig::default());
+    detection.register_shared(TestDriver::new(StageKind::Detect, |input| {
+        match input.unit.scope {
+            UnitScope::Page(page) => input.page_image(page).and_then(|_| noop()),
+            _ => noop(),
+        }
+    }));
+    let report = detection
+        .run_blocking(unreadable.project_mut(), &RunOptions::default(), None)
+        .unwrap();
+    assert_eq!((report.failed, report.blocked), (2, 2));
     // La importación, el resumen y el borrador identifican el capítulo y la
     // página.
     let folder = tempfile::Builder::new()
@@ -114,6 +127,7 @@ fn a_failure_leaves_its_cause_in_the_trace_without_content() {
 
     let trace = capture.0.lock().unwrap().clone();
     assert!(trace.contains("Unavailable"), "{trace}");
+    assert!(trace.contains("no es un PNG"), "{trace}");
     assert!(trace.contains("no existe fallo de prueba"), "{trace}");
     for private in [
         "secret",
