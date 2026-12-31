@@ -386,4 +386,19 @@ fn models_that_could_not_be_used_here_are_not_offered() {
     };
     assert_eq!(write(entry("model", false) + &library_entry(other)), 0);
     assert_eq!(write(entry("model", false) + &library_entry(&here())), 2);
+
+    // Tampoco se ofrecen para descargar ni se descargan.
+    assert_eq!(write(entry("model", false) + &library_entry(other)), 0);
+    let folder = folder(workspace.path());
+    let cancel = CancellationToken::new();
+    assert!(folder.models_to_install(&cancel).unwrap().is_empty());
+    folder
+        .install_models(
+            |_: Download<'_>| -> Result<Cursor<&[u8]>, InstallError> {
+                panic!("no se debe descargar nada para otra plataforma");
+            },
+            &cancel,
+            |_| {},
+        )
+        .unwrap();
 }

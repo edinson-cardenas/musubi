@@ -40,6 +40,27 @@ it("dice qué se va a descargar y no lo descarga hasta que se acepta", async () 
   expect(installer.snapshot()).toMatchObject({ missing: false, outcome: null });
 });
 
+it("no da la instalación por terminada hasta terminar de comprobar lo que quedó", async () => {
+  vi.spyOn(backend, "planModels").mockResolvedValue(absent);
+  vi.spyOn(backend, "installModels").mockResolvedValue(true);
+  const read = vi.spyOn(backend, "readModels").mockResolvedValue(absent);
+  await installer.check();
+  let finish = (_: ModelsView) => {};
+  read.mockReturnValueOnce(new Promise((done) => (finish = done)));
+  await installer.prepare();
+  const installing = installer.answer(true);
+  // Ya se descargó, pero la comprobación que lo confirma aún no terminó.
+  await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+  expect(installer.snapshot()).toMatchObject({ busy: true, outcome: null });
+  finish(none);
+  await installing;
+  expect(installer.snapshot()).toMatchObject({
+    busy: false,
+    missing: false,
+    outcome: "installed",
+  });
+});
+
 it("mientras instala se ve por dónde va, y al cancelar no se da por instalado", async () => {
   vi.spyOn(backend, "planModels").mockResolvedValue(absent);
   await installer.prepare();

@@ -1411,6 +1411,12 @@ const told = (app, what, words) =>
     120_000,
   );
 const someOf = (count) => `/: [1-9]\\d* de ${count}$/.test(${DETECTING})`;
+/** Espera a que el botón se pueda pulsar, como haría una persona. */
+const usable = (app, text) =>
+  app.until(
+    `el botón «${text}»`,
+    `[...document.querySelectorAll("button")].some((b) => b.textContent.trim().startsWith(${JSON.stringify(text)}) && !b.disabled)`,
+  );
 
 /** Instala los modelos en un capítulo nuevo y detecta, cancelando y cerrando a mitad. */
 async function stopDetecting(app, { count, models }) {
@@ -1448,6 +1454,7 @@ async function stopDetecting(app, { count, models }) {
   const damaged = openSync(join(models, "downloads/comic-detector"), "r+");
   writeSync(damaged, "daño", 1000);
   closeSync(damaged);
+  await usable(app, "Detectar globos");
   await app.button("Detectar globos");
   await told(app, "el aviso del modelo dañado", "está dañado");
   await app.button("Instalar los modelos");
@@ -1455,6 +1462,7 @@ async function stopDetecting(app, { count, models }) {
   assert.equal(await app.evaluate(`document.querySelectorAll("dialog .licenses li").length`), 1);
   await app.press(`document.querySelector("dialog .button.primary")`);
   await told(app, "que se repuso", "Los modelos están instalados.");
+  await usable(app, "Detectar globos");
   await app.button("Detectar globos");
   await app.until("la primera página", someOf(count), 120_000);
   await app.capture("32-detectando");

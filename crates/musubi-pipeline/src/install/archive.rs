@@ -1,4 +1,4 @@
-use super::error::{Context, InstallError, InstallFailure, ensure};
+use super::error::{InstallError, InstallFailure, ensure};
 use flate2::read::GzDecoder;
 use std::io::{self, Read, Seek};
 use tar::Archive;
@@ -136,12 +136,15 @@ fn check_limit<R>(unpacked: &io::Take<R>) -> Result<(), InstallError> {
     Ok(())
 }
 
-/// El error original puede llevar rutas del archivo comprimido.
+/// El error original puede llevar rutas del archivo comprimido: solo se conserva
+/// su tipo.
 fn damaged(error: impl Into<ZipError>) -> InstallError {
     let kind = io::Error::from(error.into()).kind();
-    let explained: Result<(), _> =
-        Err(io::Error::from(kind)).context("El archivo comprimido está dañado o incompleto");
-    explained.unwrap_err().with(InstallFailure::Mismatch)
+    let cause = io::Error::from(kind);
+    InstallError::new(
+        InstallFailure::Mismatch,
+        format!("El archivo comprimido está dañado o incompleto: {cause}"),
+    )
 }
 
 fn mismatch(message: &str) -> InstallError {

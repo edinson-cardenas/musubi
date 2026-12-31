@@ -58,13 +58,15 @@ export class Installer extends Work<InstallStep, "installed" | "cancelled", Inst
     if (!accepted) return Promise.resolve();
     return this.run(async () => {
       this.set({ progress: CHECKING });
+      let outcome: "installed" | "cancelled" = "cancelled";
       try {
-        const done = await this.#backend.installModels();
-        this.set({ outcome: done ? "installed" : "cancelled" });
+        if (await this.#backend.installModels()) outcome = "installed";
       } finally {
         // Aunque falle, puede haberse instalado una parte.
         await this.#look();
       }
+      // Se anuncia al terminar de comprobar: hasta entonces sigue ocupado.
+      this.set({ outcome });
     });
   }
 

@@ -134,8 +134,7 @@ impl ModelFolder {
     pub fn missing_models(&self) -> Result<Vec<MissingModel>, InstallError> {
         let (manifest, downloads) = self.open()?;
         transfer::remove_leftovers(&downloads);
-        let libraries = &manifest.libraries;
-        if !libraries.is_empty() && !libraries.iter().any(Library::is_for_this_platform) {
+        if !usable_here(&manifest) {
             return Ok(Vec::new());
         }
         let has_size = |file: &str, _: &str, bytes: Option<u64>| {
@@ -157,6 +156,9 @@ impl ModelFolder {
         cancel: &CancellationToken,
     ) -> Result<Vec<MissingModel>, InstallError> {
         let (manifest, downloads) = self.open()?;
+        if !usable_here(&manifest) {
+            return Ok(Vec::new());
+        }
         Ok(Plan::verified(&manifest, &downloads, cancel)?.missing())
     }
 
@@ -312,26 +314,25 @@ fn install<R: Read>(
     cancel: &CancellationToken,
     events: Events<'_>,
 ) -> Result<(), InstallError> {
-    let plan = Plan::verified(manifest, downloads, cancel)?;
-    for Model { id, .. } in &manifest.models {
-        if !plan.models.iter().any(|model| model.id == *id) {
-            events(InstallEvent::AlreadyVerified { id });
-        }
-    }
-    for library in &manifest.libraries {
-        let Library { id, platform, .. } = library;
-        if !library.is_for_this_platform() {
+    if !usable_here(manifest) {
+        // Nada que instalar aquí, pero se dice qué se omite.
+        for library in &manifest.libraries {
+            let Library { id, platform, .. } = library;
             events(InstallEvent::OtherPlatform { id, platform });
-        } else if !plan.libraries.iter().any(|(planned, _)| planned.id == *id) {
-            events(InstallEvent::AlreadyVerified { id });
         }
+        return Ok(());
     }
-
+    let plan = Plan::verified(manifest, downloads, cancel)?;
     transfer::remove_leftovers(downloads);
     let total = plan.missing().iter().map(|missing| missing.bytes).sum();
     let mut watch = Watch::new(cancel, events, total);
-    for model in plan.models {
+    // Se cuenta en el orden del manifiesto, como hacía la consola.
+    for model in &manifest.models {
         let id = &model.id;
+        if !plan.models.iter().any(|planned| planned.id == *id) {
+            watch.tell(InstallEvent::AlreadyVerified { id });
+            continue;
+        }
         ensure_download_directory(downloads)?;
         let license = &model.license;
         watch.tell(InstallEvent::Downloading { id, license });
@@ -345,10 +346,27 @@ fn install<R: Read>(
             .context(format!("No se pudo instalar {id}"))?;
         watch.tell(InstallEvent::Installed { id });
     }
-    for (library, has) in plan.libraries {
-        install_library(library, has, downloads, &mut open, &mut watch)?;
+    for library in &manifest.libraries {
+        let Library { id, platform, .. } = library;
+        if !library.is_for_this_platform() {
+            watch.tell(InstallEvent::OtherPlatform { id, platform });
+            continue;
+        }
+        let planned = plan.libraries.iter().find(|(planned, _)| planned.id == *id);
+        if let Some((_, has)) = planned {
+            install_library(library, *has, downloads, &mut open, &mut watch)?;
+        } else {
+            watch.tell(InstallEvent::AlreadyVerified { id });
+        }
     }
     Ok(())
+}
+
+/// Si el manifiesto trae bibliotecas y ninguna es de esta plataforma, los modelos
+/// no se podrían usar aquí: no hay nada que instalar.
+fn usable_here(manifest: &Manifest) -> bool {
+    let libraries = &manifest.libraries;
+    libraries.is_empty() || libraries.iter().any(Library::is_for_this_platform)
 }
 
 /// Repone lo que falte del archivo comprimido y de su biblioteca. No sustituye
