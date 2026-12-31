@@ -52,9 +52,40 @@ fn install<R: Read>(
 }
 
 fn verify(manifest: &Manifest, downloads: &Path, output: &mut Vec<u8>) -> bool {
-    super::verify(manifest, downloads, &mut |event| {
+    let cancel = CancellationToken::new();
+    super::verify(manifest, downloads, &cancel, &mut |event| {
         writeln!(output, "{event}").unwrap()
     })
+}
+
+/// La consola cuenta cada recurso en el orden del manifiesto, no primero todos
+/// los verificados.
+#[test]
+fn the_console_output_follows_the_manifest_order() {
+    let workspace = tempfile::tempdir().unwrap();
+    let path = workspace.path().join("manifest.toml");
+    fs::write(&path, entry("second", false) + &entry("first", false)).unwrap();
+    let manifest = manifest::load(&path).unwrap();
+    let downloads = workspace.path().join("downloads");
+    fs::create_dir(&downloads).unwrap();
+    // «first» ya está bien; «second», que va antes en el manifiesto, falta.
+    fs::write(downloads.join("first"), b"abc").unwrap();
+
+    let mut output = Vec::new();
+    install(&manifest, &downloads, &mut output, |source| {
+        assert_eq!(source.id, "second");
+        Ok(Cursor::new(b"abc"))
+    })
+    .unwrap();
+    let lines: Vec<_> = String::from_utf8(output)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let at = |text: &str| lines.iter().position(|line| line.starts_with(text));
+    let installed = at("second: instalado y verificado").unwrap();
+    let verified = at("first: ya verificado").unwrap();
+    assert!(installed < verified, "{lines:?}");
 }
 
 #[test]
@@ -181,7 +212,7 @@ fn what_is_missing_is_known_before_downloading_and_counted_while_doing_it() {
         panic!("hay uno dañado");
     };
     assert_eq!((damaged.id.as_str(), damaged.bytes), ("sample", 3));
-    assert!(!folder.verify_models(|_| {}).unwrap());
+    assert!(!folder.verify_models(&cancel, |_| {}).unwrap());
     fs::write(downloads.join("sample"), b"corto").unwrap();
     assert_eq!(folder.missing_models().unwrap().len(), 1);
 }
@@ -390,6 +421,14 @@ fn models_that_could_not_be_used_here_are_not_offered() {
     // Tampoco se ofrecen para descargar ni se descargan.
     assert_eq!(write(entry("model", false) + &library_entry(other)), 0);
     let folder = folder(workspace.path());
+    let mut output = Vec::new();
+    let complete = folder
+        .verify_models(&CancellationToken::new(), |event| {
+            writeln!(output, "{event}").unwrap()
+        })
+        .unwrap();
+    let notice = format!("library: omitido, es para otra plataforma ({other})");
+    assert!(complete && String::from_utf8(output).unwrap().contains(&notice));
     let cancel = CancellationToken::new();
     assert!(folder.models_to_install(&cancel).unwrap().is_empty());
     folder

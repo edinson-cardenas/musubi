@@ -148,6 +148,11 @@ fn the_real_manifest_can_be_offered() {
     )
     .unwrap();
     let view = missing(&ModelFolder::new(&directory.0).unwrap()).unwrap();
-    assert!(names(&view).contains(&"comic-detector"));
-    assert!((600..1000).contains(&view.megabytes), "{}", view.megabytes);
+    if cfg!(all(windows, target_arch = "x86_64")) {
+        assert!(names(&view).contains(&"comic-detector"));
+        assert!((600..1000).contains(&view.megabytes), "{}", view.megabytes);
+    } else {
+        // El manifiesto solo trae bibliotecas de Windows x64.
+        assert!(view.missing.is_empty());
+    }
 }

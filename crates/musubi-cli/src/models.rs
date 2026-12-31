@@ -24,7 +24,7 @@ pub(crate) fn run<R: Read, S: FnMut(Download<'_>) -> Result<R, InstallError>>(
         }
     };
     if verify_only {
-        let complete = folder.verify_models(tell)?;
+        let complete = folder.verify_models(&cancel, tell)?;
         written?;
         ensure!(complete, "Hay recursos locales ausentes o no verificados");
         return Ok(());

@@ -61,6 +61,40 @@ it("no da la instalación por terminada hasta terminar de comprobar lo que qued�
   });
 });
 
+it("no hay ningún estado que anuncie el resultado mientras sigue ocupado", async () => {
+  vi.spyOn(backend, "planModels").mockResolvedValue(absent);
+  vi.spyOn(backend, "installModels").mockResolvedValue(true);
+  const seen: { busy: boolean; outcome: string | null }[] = [];
+  installer.subscribe(() => {
+    const { busy, outcome } = installer.snapshot();
+    seen.push({ busy, outcome });
+  });
+  await installer.check();
+  await installer.prepare();
+  await installer.answer(true);
+  expect(seen.filter(({ busy, outcome }) => busy && outcome !== null)).toEqual([]);
+  expect(seen.some(({ outcome }) => outcome === "installed")).toBe(true);
+});
+
+it("no da la instalación por buena si la comprobación ve que falta algo o falla", async () => {
+  vi.spyOn(backend, "planModels").mockResolvedValue(absent);
+  vi.spyOn(backend, "installModels").mockResolvedValue(true);
+  const read = vi.spyOn(backend, "readModels").mockResolvedValue(absent);
+  await installer.prepare();
+  await installer.answer(true);
+  expect(installer.snapshot()).toMatchObject({
+    busy: false,
+    missing: true,
+    outcome: null,
+  });
+
+  read.mockRejectedValueOnce(error("open"));
+  await installer.prepare();
+  await installer.answer(true);
+  expect(installer.snapshot()).toMatchObject({ busy: false, outcome: null });
+  expect(installer.snapshot().error?.code).toBe("open");
+});
+
 it("mientras instala se ve por dónde va, y al cancelar no se da por instalado", async () => {
   vi.spyOn(backend, "planModels").mockResolvedValue(absent);
   await installer.prepare();
@@ -84,10 +118,20 @@ it("mientras instala se ve por dónde va, y al cancelar no se da por instalado",
 });
 
 it("comprobar lo que hay también se puede cancelar, y entonces no pregunta", async () => {
-  vi.spyOn(backend, "planModels").mockResolvedValue(null);
-  await installer.prepare();
+  let answer = (_: ModelsView | null) => {};
+  const plan = vi
+    .spyOn(backend, "planModels")
+    .mockReturnValue(new Promise((done) => (answer = done)));
+  const cancel = vi.spyOn(backend, "cancelWork");
+  const checking = installer.prepare();
+  installer.cancel();
+  expect(cancel).toHaveBeenCalledTimes(1);
+  expect(installer.snapshot().progress?.cancelling).toBe(true);
+  answer(null);
+  await checking;
   expect(installer.snapshot()).toMatchObject({ busy: false, offer: null, outcome: null });
-  vi.spyOn(backend, "planModels").mockResolvedValue(none);
+  // Si ya no falta nada, se da por instalado sin preguntar.
+  plan.mockResolvedValue(none);
   await installer.prepare();
   expect(installer.snapshot()).toMatchObject({ offer: null, outcome: "installed" });
 });

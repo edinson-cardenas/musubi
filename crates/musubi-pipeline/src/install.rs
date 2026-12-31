@@ -163,13 +163,15 @@ impl ModelFolder {
     }
 
     /// Comprueba la huella de todos los recursos sin descargar ni cambiar nada. `true`
-    /// si están los necesarios y ninguno está alterado.
+    /// si están los necesarios y ninguno está alterado, o si Musubi no tiene
+    /// bibliotecas para esta plataforma: entonces no hay nada que verificar.
     pub fn verify_models(
         &self,
+        cancel: &CancellationToken,
         mut events: impl FnMut(InstallEvent<'_>),
     ) -> Result<bool, InstallError> {
         let (manifest, downloads) = self.open()?;
-        Ok(verify(&manifest, &downloads, &mut events))
+        Ok(verify(&manifest, &downloads, cancel, &mut events))
     }
 
     /// Descarga lo que falte o esté alterado. Lo que ya esté bien no se toca. Si falla o
@@ -202,11 +204,28 @@ impl ModelFolder {
 
 type Events<'a> = &'a mut dyn FnMut(InstallEvent<'_>);
 
-fn verify(manifest: &Manifest, downloads: &Path, events: Events<'_>) -> bool {
+fn verify(
+    manifest: &Manifest,
+    downloads: &Path,
+    cancel: &CancellationToken,
+    events: Events<'_>,
+) -> bool {
+    if !usable_here(manifest) {
+        // Lo mismo que instalar: aquí no hay nada que verificar.
+        tell_other_platform(manifest, events);
+        return true;
+    }
     let mut complete = true;
     for model in &manifest.models {
         let path = downloads.join(&model.id);
-        complete &= check(events, &model.id, &path, &model.sha256, model.optional);
+        complete &= check(
+            events,
+            cancel,
+            &model.id,
+            &path,
+            &model.sha256,
+            model.optional,
+        );
     }
     for library in &manifest.libraries {
         let Library { id, file, .. } = library;
@@ -219,15 +238,29 @@ fn verify(manifest: &Manifest, downloads: &Path, events: Events<'_>) -> bool {
             ("archivo comprimido", downloads.join(id), &library.sha256),
             (file.as_str(), downloads.join(file), &library.entry_sha256),
         ] {
-            complete &= check(events, &format!("{id} ({what})"), &path, sha256, false);
+            complete &= check(
+                events,
+                cancel,
+                &format!("{id} ({what})"),
+                &path,
+                sha256,
+                false,
+            );
         }
     }
     complete
 }
 
 /// Cuenta el estado de un recurso y devuelve si es válido.
-fn check(events: Events<'_>, name: &str, path: &Path, sha256: &str, optional: bool) -> bool {
-    let state = match transfer::inspect(path, sha256, &CancellationToken::new()) {
+fn check(
+    events: Events<'_>,
+    cancel: &CancellationToken,
+    name: &str,
+    path: &Path,
+    sha256: &str,
+    optional: bool,
+) -> bool {
+    let state = match transfer::inspect(path, sha256, cancel) {
         Ok(LocalState::Verified) => ModelState::Verified,
         Ok(LocalState::Missing) if optional => ModelState::MissingOptional,
         Ok(LocalState::Missing) => ModelState::Missing,
@@ -314,16 +347,13 @@ fn install<R: Read>(
     cancel: &CancellationToken,
     events: Events<'_>,
 ) -> Result<(), InstallError> {
+    transfer::remove_leftovers(downloads);
     if !usable_here(manifest) {
         // Nada que instalar aquí, pero se dice qué se omite.
-        for library in &manifest.libraries {
-            let Library { id, platform, .. } = library;
-            events(InstallEvent::OtherPlatform { id, platform });
-        }
+        tell_other_platform(manifest, events);
         return Ok(());
     }
     let plan = Plan::verified(manifest, downloads, cancel)?;
-    transfer::remove_leftovers(downloads);
     let total = plan.missing().iter().map(|missing| missing.bytes).sum();
     let mut watch = Watch::new(cancel, events, total);
     // Se cuenta en el orden del manifiesto, como hacía la consola.
@@ -367,6 +397,14 @@ fn install<R: Read>(
 fn usable_here(manifest: &Manifest) -> bool {
     let libraries = &manifest.libraries;
     libraries.is_empty() || libraries.iter().any(Library::is_for_this_platform)
+}
+
+/// Cuenta las bibliotecas que son de otra plataforma, en orden del manifiesto.
+fn tell_other_platform(manifest: &Manifest, mut tell: impl FnMut(InstallEvent<'_>)) {
+    for library in &manifest.libraries {
+        let Library { id, platform, .. } = library;
+        tell(InstallEvent::OtherPlatform { id, platform });
+    }
 }
 
 /// Repone lo que falte del archivo comprimido y de su biblioteca. No sustituye

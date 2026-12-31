@@ -45,7 +45,7 @@ export class Detector extends Work<DetectStep, Detected, DetectorState> {
       // La página a la vista puede tener ya otras regiones.
       const { page } = this.#session.snapshot();
       if (page) await this.#session.show(page.id);
-      this.set({ outcome });
+      this.conclude({ outcome });
     });
   }
 }

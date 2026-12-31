@@ -44,9 +44,9 @@ export class Installer extends Work<InstallStep, "installed" | "cancelled", Inst
       const offer = await this.#backend.planModels();
       if (offer?.missing.length === 0) {
         // Se arregló por otro lado.
-        this.set({ outcome: "installed", missing: false });
+        this.conclude({ outcome: "installed", missing: false });
       } else {
-        this.set({ offer });
+        this.conclude({ offer });
       }
     });
   }
@@ -58,15 +58,17 @@ export class Installer extends Work<InstallStep, "installed" | "cancelled", Inst
     if (!accepted) return Promise.resolve();
     return this.run(async () => {
       this.set({ progress: CHECKING });
-      let outcome: "installed" | "cancelled" = "cancelled";
+      let installed = false;
       try {
-        if (await this.#backend.installModels()) outcome = "installed";
+        installed = await this.#backend.installModels();
       } finally {
         // Aunque falle, puede haberse instalado una parte.
         await this.#look();
       }
-      // Se anuncia al terminar de comprobar: hasta entonces sigue ocupado.
-      this.set({ outcome });
+      const { missing, error } = this.snapshot();
+      // Se anuncia al terminar de comprobar, y solo si no queda nada pendiente.
+      if (!installed) this.conclude({ outcome: "cancelled" });
+      else if (!missing && error === null) this.conclude({ outcome: "installed" });
     });
   }
 

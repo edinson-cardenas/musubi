@@ -242,6 +242,12 @@ it("si faltan los modelos, lo primero es instalarlos", () => {
   );
 });
 
+it("mientras se instalan los modelos no se puede detectar ni instalar otra vez", () => {
+  const html = detection([page(1)], {}, { busy: true, missing: true });
+  expect(html).toMatch(/disabled="">Instalar.*disabled="">Detectar/);
+  expect(detection([page(1)], {}, { busy: true })).toContain('disabled="">Detectar globos');
+});
+
 it("un modelo dañado también se ofrece instalar, y lo que no se arregla así, no", () => {
   const problem = (code: "install" | "model") => ({ code, message: "No se abre.", hint: null });
   expect(detection([page(1)], { error: problem("install") })).toContain(INSTALL);

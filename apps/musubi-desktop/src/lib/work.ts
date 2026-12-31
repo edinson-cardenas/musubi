@@ -25,6 +25,8 @@ export abstract class Work<Step, Outcome, State extends WorkState<Step, Outcome>
   /** Se ha pedido parar, quizá antes de empezar. */
   #cancelled = false;
   #running: Promise<void> = Promise.resolve();
+  /** Lo que se anuncia al concluir el trabajo. */
+  #conclusion: Partial<State> | null = null;
 
   protected constructor(idle: State, cancelWork: () => Promise<void>) {
     this.#idle = idle;
@@ -83,6 +85,14 @@ export abstract class Work<Step, Outcome, State extends WorkState<Step, Outcome>
     this.#change({ error });
   }
 
+  /**
+   * Da por concluido el trabajo con este cambio, que se anuncia a la vez que deja
+   * de estar ocupado: así nadie lo ve a medias.
+   */
+  protected conclude(change: Partial<State>): void {
+    this.#conclusion = change;
+  }
+
   protected set(change: Partial<State>): void {
     this.#state = { ...this.#state, ...change };
     for (const listener of this.#listeners) listener();
@@ -101,9 +111,12 @@ export abstract class Work<Step, Outcome, State extends WorkState<Step, Outcome>
     try {
       await work();
     } catch (cause) {
+      this.#conclusion = null;
       this.fail(toCommandError(cause));
     } finally {
-      this.#change({ busy: false, progress: null });
+      const conclusion = this.#conclusion ?? {};
+      this.#conclusion = null;
+      this.set({ ...conclusion, busy: false, progress: null } as Partial<State>);
     }
   }
 

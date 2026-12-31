@@ -1426,6 +1426,7 @@ async function stopDetecting(app, { count, models }) {
   await app.key("Enter");
   await app.until("Páginas", `!!document.querySelector(".detection")`);
   await app.capture("30-paginas-sin-detectar");
+  await usable(app, "Detectar globos");
   await app.button("Detectar globos");
   await told(app, "el aviso de que faltan los modelos", "Faltan los modelos.");
   await app.capture("31-sin-modelos");
@@ -1470,6 +1471,7 @@ async function stopDetecting(app, { count, models }) {
   await told(app, "que se canceló", "Se canceló.");
   await app.capture("33-deteccion-cancelada");
   const close = await app.prepareClose();
+  await usable(app, "Detectar globos");
   await app.button("Detectar globos");
   await app.until("otra página", someOf(count), 120_000);
   await close();
@@ -1572,6 +1574,7 @@ async function finishDetecting(app, { count }) {
   await app.key("v");
   await app.press(`document.querySelector(".path button")`);
   await app.until("Páginas", `!!document.querySelector(".detection")`);
+  await usable(app, "Detectar globos");
   await app.button("Detectar globos");
   await app.until("la lectura de los textos", `${DETECTING}.startsWith("Leyendo los textos")`, 120_000);
   await app.capture("34-leyendo");
@@ -1601,6 +1604,7 @@ async function finishDetecting(app, { count }) {
   await app.press(`document.querySelector('[aria-label="Volver al Inicio"]')`);
   await openPages();
   assert.equal((await detection(app)).includes("El capítulo tiene ahora"), false);
+  await usable(app, "Detectar globos");
   await app.button("Detectar globos");
   // Se repite el orden de esa página, pero no la búsqueda.
   await told(app, "lo que queda", `El capítulo tiene ahora ${2 * count - 1} regiones`);
