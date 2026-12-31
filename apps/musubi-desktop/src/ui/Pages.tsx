@@ -14,7 +14,7 @@ import { groupNotices, pageRanges } from "../lib/notices";
 import { shrink, Thumbnails } from "../lib/thumbnails";
 import { Detection, isUndetected } from "./Detection";
 import { Icon } from "./Icon";
-import { describe, missingNote, plural, state, summary } from "./PageList";
+import { describe, missingNote, plural, State, summary } from "./PageList";
 import { Thumbnail } from "./Thumbnail";
 
 const LIMIT = { width: 256, height: 560 };
@@ -140,7 +140,7 @@ export function Pages({
                   <span className="caption">
                     <span className="number">{page.number}</span>
                     {page.notice && <Icon name="alert" />}
-                    {!page.unavailable && <span className="state">{state(page)}</span>}
+                    {!page.unavailable && <State page={page} />}
                   </span>
                 </button>
               </li>

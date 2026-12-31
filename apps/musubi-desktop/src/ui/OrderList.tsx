@@ -10,6 +10,8 @@ export interface Row {
   /** Nombre para lectores de pantalla. */
   name: string;
   color: string;
+  /** Espera una decisión. */
+  disputed: boolean;
   content: ReactNode;
 }
 
@@ -129,6 +131,12 @@ export function OrderList({
               {index + 1}
             </span>
             {row.content}
+            {row.disputed && (
+              <>
+                <Icon name="alert" />
+                <span className="hidden">, por decidir</span>
+              </>
+            )}
           </button>
         </li>
       ))}

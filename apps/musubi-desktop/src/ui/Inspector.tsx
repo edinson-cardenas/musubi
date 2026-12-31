@@ -1,5 +1,13 @@
 import { type ReactNode, type Ref, useEffect, useRef } from "react";
-import type { Geometry, PageView, RegionKind, RegionView, Shape } from "../generated/types";
+import type {
+  Geometry,
+  PageView,
+  RegionKind,
+  RegionView,
+  Resolution,
+  Shape,
+} from "../generated/types";
+import { conflictOf, type Dispute, explain } from "../lib/conflicts";
 import { boxShape, MIN_SIDE, shapeOf, translate } from "../lib/geometry";
 import { kindInfo, PANEL_COLOR } from "../lib/kinds";
 import { KindPicker, NumberField, TextField, type TextFieldHandle } from "./Fields";
@@ -21,6 +29,8 @@ export interface InspectorProps {
   onText: (region: string, text: string | null) => void;
   onShape: (id: string, shape: Shape) => void;
   onRemove: (id: string) => void;
+  /** Decide el conflicto al que pertenece un elemento. */
+  onResolve: (id: string, resolution: Resolution) => void;
   onOrderRegions: (ids: string[]) => void;
   onOrderPanels: (ids: string[]) => void;
   onCopyImagePath: () => void;
@@ -40,6 +50,7 @@ export function Inspector(props: InspectorProps) {
   return (
     <aside ref={aside} className="inspector" inert={props.locked} aria-label="Propiedades">
       <div className="lists">
+        <Undecided page={page} selected={selected} onSelect={onSelect} />
         <h2>
           Orden de lectura <span className="count">{page.regions.length}</span>
         </h2>
@@ -54,6 +65,7 @@ export function Inspector(props: InspectorProps) {
               key: stableKey(item.id),
               name: `Región ${index + 1}`,
               color: kindInfo(item.kind).color,
+              disputed: conflictOf(page, item.id) !== null,
               content: <RegionSummary region={item} language={props.language} />,
             }))}
           />
@@ -78,6 +90,7 @@ export function Inspector(props: InspectorProps) {
               key: stableKey(item.id),
               name: `Viñeta ${index + 1}`,
               color: PANEL_COLOR,
+              disputed: conflictOf(page, item.id) !== null,
               content: (
                 <span className="summary quiet">
                   {Math.round(item.geometry.bbox.width)} × {Math.round(item.geometry.bbox.height)}
@@ -134,6 +147,65 @@ export function Inspector(props: InspectorProps) {
         </button>
       </footer>
     </aside>
+  );
+}
+
+/** Los conflictos de la página. Al elegir uno se ve qué se puede hacer. */
+function Undecided({
+  page,
+  selected,
+  onSelect,
+}: Pick<InspectorProps, "page" | "selected" | "onSelect">) {
+  if (page.conflicts.length === 0) return null;
+  return (
+    <section className="undecided-list" aria-labelledby="por-decidir">
+      <h2 id="por-decidir">
+        <Icon name="alert" />
+        Por decidir <span className="count">{page.conflicts.length}</span>
+      </h2>
+      <ul>
+        {page.conflicts.map((conflict) => {
+          const { name, finding } = explain(page, conflict);
+          const [first] = conflict.existing;
+          return (
+            <li key={first}>
+              <button
+                type="button"
+                aria-pressed={conflict.existing.some((id) => id === selected)}
+                onClick={() => onSelect(first!)}
+              >
+                <strong>{name}</strong> <span>{finding}</span>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+function Decision({
+  dispute: { explanation, consequence, keep, accept },
+  onResolve,
+}: {
+  dispute: Dispute;
+  onResolve: (resolution: Resolution) => void;
+}) {
+  return (
+    <div className="decision" role="group" aria-label="Por decidir">
+      <p>
+        <strong>{explanation}</strong>
+      </p>
+      <div className="choices">
+        <button type="button" className="button" onClick={() => onResolve("keep")}>
+          {keep}
+        </button>
+        <button type="button" className="button" onClick={() => onResolve("accept")}>
+          {accept}
+        </button>
+      </div>
+      <p>{consequence}</p>
+    </div>
   );
 }
 
@@ -196,6 +268,7 @@ function Properties({
   page,
   onShape,
   onRemove,
+  onResolve,
 }: InspectorProps & {
   id: string;
   title: string;
@@ -204,6 +277,7 @@ function Properties({
   children?: ReactNode;
 }) {
   const { bbox, contour } = geometry;
+  const conflict = conflictOf(page, id);
   const shift = (dx: number, dy: number) => onShape(id, shapeOf(translate(geometry, dx, dy, page)));
   const measure = (change: Partial<typeof bbox>) => onShape(id, boxShape({ ...bbox, ...change }));
   return (
@@ -221,6 +295,12 @@ function Properties({
           <Icon name="remove" />
         </button>
       </header>
+      {conflict && (
+        <Decision
+          dispute={explain(page, conflict)}
+          onResolve={(resolution) => onResolve(id, resolution)}
+        />
+      )}
       {children}
       <div className="field">
         <div className="label">

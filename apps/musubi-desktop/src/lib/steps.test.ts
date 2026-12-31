@@ -7,6 +7,7 @@ const page = (change: Partial<PageItem> = {}): PageItem => ({
   number: 1,
   regions: 0,
   panels: 0,
+  conflicts: 0,
   image: "imagen",
   size: { width: 10, height: 10 },
   notice: null,

@@ -7,7 +7,7 @@ import { Circle, Group, Layer, Line, Rect, Stage, Text } from "react-konva";
 import type { Bounds, Geometry, PageView, Point, RegionView } from "../generated/types";
 import { type ContourDraft, crossesItself } from "../lib/contour";
 import { contourProblem, HANDLES, handlePoint } from "../lib/geometry";
-import { kindInfo, ORDER_COLOR, PANEL_COLOR, PROBLEM_COLOR, SELECTION_COLOR } from "../lib/kinds";
+import { kindInfo, ORDER_COLOR, PANEL_COLOR, PROBLEM_COLOR, PROPOSAL_COLOR, SELECTION_COLOR } from "../lib/kinds";
 import type { Layers } from "../lib/layers";
 import { middles } from "../lib/target";
 import { type Size, toScreen, type Viewport } from "../lib/viewport";
@@ -54,6 +54,12 @@ export function Overlay(props: OverlayProps) {
     })),
   ];
   const current = elements.find(({ id }) => id === selected);
+  const proposals = page.conflicts.flatMap(({ existing, proposals }) => {
+    const chosen = existing.some((id) => id === selected);
+    const panel = page.panels.some(({ id }) => existing.includes(id));
+    if (!chosen && !(panel ? layers.panels : layers.boxes)) return [];
+    return proposals.map((geometry) => ({ geometry, panel, chosen }));
+  });
   return (
     <Stage width={area.width} height={area.height} listening={false} className="overlay">
       <Layer x={view.x} y={view.y} scaleX={view.scale} scaleY={view.scale}>
@@ -65,6 +71,16 @@ export function Overlay(props: OverlayProps) {
             width={id === selected ? 2.5 : id === hovered ? 2.5 : 1.75}
             fill={id === selected ? 0.12 : panel ? 0 : id === hovered ? 0.16 : 0.08}
             dash={dash ? [5, 4] : panel ? [9, 5] : undefined}
+          />
+        ))}
+        {proposals.map(({ geometry, chosen }, index) => (
+          <Outline
+            key={index}
+            geometry={geometry}
+            color={PROPOSAL_COLOR}
+            width={chosen ? 3 : 2}
+            fill={chosen ? 0.2 : 0.08}
+            dash={[2, 5]}
           />
         ))}
         {layers.order && <ReadingPath regions={page.regions} />}
@@ -83,10 +99,20 @@ export function Overlay(props: OverlayProps) {
           <Badge
             key={id}
             at={toScreen(view, badgePoint(geometry))}
-            number={number}
+            text={String(number)}
             color={color}
             panel={panel}
             emphasis={id === selected}
+          />
+        ))}
+        {proposals.map(({ geometry, panel }, index) => (
+          <Badge
+            key={index}
+            at={toScreen(view, proposalPoint(geometry))}
+            text="?"
+            color={PROPOSAL_COLOR}
+            panel={panel}
+            emphasis={false}
           />
         ))}
         {current && props.grips && (
@@ -165,20 +191,22 @@ function badgePoint({ bbox, contour }: Geometry): Point {
   return contour.reduce((best, point) => (point.y < best.y ? point : best));
 }
 
+/** El de una propuesta va al otro lado, porque puede empezar donde lo que ya estaba. */
+const proposalPoint = ({ bbox }: Geometry): Point => ({ x: bbox.x + bbox.width, y: bbox.y });
+
 function Badge({
   at,
-  number,
+  text,
   color,
   panel,
   emphasis,
 }: {
   at: Point;
-  number: number;
+  text: string;
   color: string;
   panel: boolean;
   emphasis: boolean;
 }) {
-  const text = String(number);
   const height = 20;
   const width = Math.max(height, 12 + 7 * text.length);
   // El de una región va encima, para no tapar sus asideros. El de una viñeta,

@@ -177,8 +177,21 @@ En Páginas, con todas las páginas importadas, pulsa «Detectar globos». Hace 
 - «Cancelar» conserva lo que ya esté hecho. Al detectar otra vez se sigue desde ahí.
 - Lo que marques o corrijas a mano se conserva aunque se vuelva a detectar. Lo que borres no vuelve al detectar otra vez, ni con otro modelo que marque lo mismo. Para recuperarlo, deshaz el borrado o márcalo de nuevo. Un texto borrado sí puede aparecer si su página aún no se había detectado, si le cambiaste mucho la caja antes de borrarlo o si lo borraste con una versión anterior de Musubi. En ese caso, bórralo otra vez.
 - Si borras una caja en la que el detector había encontrado varios textos, esos textos aparecen al detectar otra vez.
-- La aplicación todavía no señala las lecturas dudosas ni los conflictos con lo que ya estaba marcado. Los muestra `musubi inspect`.
+- Si el detector no coincide con lo que habías marcado o corregido, no cambia lo que marcaste y te [pregunta](#decidir-lo-que-no-coincide).
+- La aplicación todavía no señala las lecturas dudosas. Las muestra `musubi inspect`.
 - Necesita los [modelos](#modelos-y-bibliotecas-locales). Si faltan, la aplicación lo dice y no hace falta cerrarla para instalarlos. Los busca en la carpeta `models` que esté junto al programa o, si el programa está en la carpeta `target` del repositorio, en la del repositorio. Si compilas en otro sitio, copia `models` junto al programa.
+
+### Decidir lo que no coincide
+
+Las páginas con algo por decidir lo dicen debajo de su miniatura. En Globos, la lista «Por decidir» del panel derecho dice qué encontró el detector en cada caso. Al elegir uno, su propuesta se ve en ámbar, con línea de puntos y un «?».
+
+- **Dejar lo mío** conserva lo que tenías y olvida la propuesta. Si la página se vuelve a detectar, por ejemplo con otro modelo, puede volver a preguntarse.
+- **Usar lo detectado** quita lo que tenías, con su texto, y pone las cajas propuestas. En japonés, detecta otra vez para leerlas. En inglés, escribe tú el texto.
+- Si el detector no encontró lo que habías marcado, las opciones son **Dejarla** y **Quitarla**.
+
+Lo que quites así puede volver si otro modelo lo encuentra.
+
+Todo se puede deshacer con `Ctrl+Z`.
 
 ### Anotar una página
 

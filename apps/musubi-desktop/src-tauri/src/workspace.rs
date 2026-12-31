@@ -14,9 +14,9 @@ use musubi_pipeline::{
 };
 
 use crate::dto::{
-    Bounds, EditRequest, EditResult, Geometry, HistoryStep, HistoryView, PageEdit, PageItem,
-    PageSize, PageView, PanelView, Point, ProjectView, Recovery, RegionView, SeenRevisions, Shape,
-    SourceText, Unavailable,
+    Bounds, ConflictView, EditRequest, EditResult, Geometry, HistoryStep, HistoryView, PageEdit,
+    PageItem, PageSize, PageView, PanelView, Point, ProjectView, Recovery, RegionView,
+    SeenRevisions, Shape, SourceText, Unavailable,
 };
 use crate::error::CommandError;
 use crate::images;
@@ -229,10 +229,10 @@ impl OpenProject {
     fn view(&self) -> Result<ProjectView> {
         let (content, _) = self.project.load()?;
         let slots = self.project.import_slots()?;
-        let mut pages: Vec<PageItem> = content
-            .pages
-            .iter()
-            .map(|page| PageItem {
+        let mut pages = Vec::with_capacity(slots.len());
+        for page in &content.pages {
+            let (conflicts, _) = self.project.conflicts(page.page.id())?;
+            pages.push(PageItem {
                 size: Some(page_size(page.page.dimensions().work())),
                 notice: slots
                     .iter()
@@ -245,10 +245,11 @@ impl OpenProject {
                 number: page.page.number().get(),
                 regions: count(page.regions.len()),
                 panels: count(page.panels.len()),
+                conflicts: count(conflicts.regions.len() + conflicts.panels.len()),
                 image: Some(images::url(self.session, page.page.id())),
                 unavailable: None,
-            })
-            .collect();
+            });
+        }
         for slot in slots {
             let id = slot.page_id.to_string();
             if pages.iter().any(|page| page.id == id) {
@@ -259,6 +260,7 @@ impl OpenProject {
                 number: slot.number.get(),
                 regions: 0,
                 panels: 0,
+                conflicts: 0,
                 image: None,
                 size: None,
                 notice: None,
@@ -290,14 +292,16 @@ impl OpenProject {
 
     /// Contenido, revisiones e historial de una página.
     fn page(&self, orchestrator: &Orchestrator, id: PageId) -> Result<PageView> {
-        // El contenido y el historial se leen por separado. Son coherentes si
-        // no hubo ninguna confirmación entre las dos lecturas.
-        let (content, notes, revisions, next, current) = coherent(|| {
+        // El contenido, los conflictos y el historial se leen por separado. Son
+        // coherentes si no hubo ninguna confirmación entre las lecturas.
+        let (content, notes, revisions, conflicts, next, current) = coherent(|| {
             let (content, notes, revisions) =
                 self.project.page_with_notes(id).map_err(page_error)?;
+            let (conflicts, _) = self.project.conflicts(id).map_err(page_error)?;
+            // La última: si coincide con la primera, nada cambió entre medias.
             let (next, current) = orchestrator.next_edits(&self.project)?;
             let same = revisions.commit() == current.commit();
-            Ok(same.then_some((content, notes, revisions, next, current)))
+            Ok(same.then_some((content, notes, revisions, conflicts, next, current)))
         })?;
         // Archivar una región archiva sus notas, que pueden estar ancladas en
         // otra página.
@@ -322,14 +326,38 @@ impl OpenProject {
             })
         });
         let size = content.page.dimensions().work();
+        let (regions, panels) = (regions(&content), panels(&content));
+        let region_ids = regions.iter().map(|region| &region.id);
+        let panel_ids = panels.iter().map(|panel| &panel.id);
+        let mut disputed = in_order(
+            region_ids,
+            conflicts.regions.iter().map(|conflict| {
+                let proposals = conflict.proposals.iter();
+                conflict_view(
+                    &conflict.existing,
+                    proposals.map(|proposal| &proposal.detection.geometry.value),
+                )
+            }),
+        );
+        disputed.extend(in_order(
+            panel_ids,
+            conflicts.panels.iter().map(|conflict| {
+                let proposals = conflict.proposals.iter();
+                conflict_view(
+                    &conflict.existing,
+                    proposals.map(|proposal| &proposal.detection.geometry.value),
+                )
+            }),
+        ));
         Ok(PageView {
             id: id.to_string(),
             number: content.page.number().get(),
             width: size.width(),
             height: size.height(),
             image: images::url(self.session, id),
-            regions: regions(&content),
-            panels: panels(&content),
+            regions,
+            panels,
+            conflicts: disputed,
             revisions: SeenRevisions {
                 chapter: current
                     .chapter()
@@ -436,6 +464,33 @@ fn panels(content: &PageContent) -> Vec<PanelView> {
         .collect()
 }
 
+fn conflict_view<'a, Id: ToString>(
+    existing: &[Id],
+    proposals: impl Iterator<Item = &'a RegionGeometry>,
+) -> ConflictView {
+    ConflictView {
+        existing: existing.iter().map(Id::to_string).collect(),
+        proposals: proposals.map(geometry_view).collect(),
+    }
+}
+
+/// Ordena los conflictos y lo que ya estaba en cada uno como `ids`.
+fn in_order<'a>(
+    ids: impl Iterator<Item = &'a String>,
+    conflicts: impl Iterator<Item = ConflictView>,
+) -> Vec<ConflictView> {
+    let ids: Vec<&String> = ids.collect();
+    let position = |id: &String| ids.iter().position(|other| *other == id);
+    let mut conflicts: Vec<ConflictView> = conflicts
+        .map(|mut conflict| {
+            conflict.existing.sort_by_key(position);
+            conflict
+        })
+        .collect();
+    conflicts.sort_by_key(|conflict| conflict.existing.first().and_then(position));
+    conflicts
+}
+
 fn geometry_view(geometry: &RegionGeometry) -> Geometry {
     let bbox = geometry.bbox();
     Geometry {
@@ -526,6 +581,20 @@ fn command(content: &PageContent, edit: PageEdit) -> Result<EditorialCommand> {
             ),
         }),
         PageEdit::ArchivePanel { panel: id } => Ok(EditorialCommand::ArchivePanel(panel(&id)?)),
+        PageEdit::ResolveRegionConflict {
+            region: id,
+            resolution,
+        } => Ok(EditorialCommand::ResolveRegionConflict {
+            region: region(&id)?,
+            resolution: resolution.into(),
+        }),
+        PageEdit::ResolvePanelConflict {
+            panel: id,
+            resolution,
+        } => Ok(EditorialCommand::ResolvePanelConflict {
+            panel: panel(&id)?,
+            resolution: resolution.into(),
+        }),
     }
 }
 
@@ -657,6 +726,10 @@ fn command_label(command: &str) -> &'static str {
         "edit.region.source_text.set" => "cambiar el texto",
         "edit.region.source_text.clear" => "marcar sin texto",
         "edit.region.archive" => "quitar la región",
+        "edit.region.conflict.keep" => "dejar tus regiones",
+        "edit.region.conflict.accept" => "aplicar la detección a las regiones",
+        "edit.panel.conflict.keep" => "dejar tus viñetas",
+        "edit.panel.conflict.accept" => "aplicar la detección a las viñetas",
         "edit.page.region_sequence.set" => "cambiar el orden de las regiones",
         "edit.panel.create" => "crear la viñeta",
         "edit.panel.geometry.set" => "cambiar la viñeta",

@@ -35,7 +35,7 @@ import type {
 } from "../generated/types";
 import type { ContourDraft } from "./contour";
 import { firstScreen, type Screen } from "./steps";
-import { complete, elementOf, keyOf, mapIds, preview, rename, without } from "./edits";
+import { complete, decides, elementOf, keyOf, mapIds, preview, rename, without } from "./edits";
 
 export interface Backend {
   readHome(): Promise<HomeView>;
@@ -280,13 +280,15 @@ export class Session {
       const id = elementOf(edit)!;
       // Si aún no se ha enviado, basta con no crearlo.
       if (this.#cancelCreation(id)) return void this.#drain();
-      this.#withdraw((other) => elementOf(other.edit) === id);
-      if (id === this.#selected) this.#selected = null;
+      // Lo decidido vale también para lo demás del conflicto, y evita que el
+      // detector vuelva a proponer lo que se rechazó.
+      this.#withdraw((other) => elementOf(other.edit) === id && !decides(other.edit));
     } else {
       const key = keyOf(edit);
       this.#withdraw((other) => keyOf(other.edit) === key);
     }
     this.#queue.push({ type: "edit", page: this.#page.id, edit, provisional, sent: false });
+    this.#forgetMissing();
     void this.#drain();
   }
 
@@ -523,7 +525,11 @@ export class Session {
     this.#page = page;
     this.#unread = null;
     if (!this.#project) return;
-    const counts = { regions: page.regions.length, panels: page.panels.length };
+    const counts = {
+      regions: page.regions.length,
+      panels: page.panels.length,
+      conflicts: page.conflicts.length,
+    };
     this.#project = {
       ...this.#project,
       pages: this.#project.pages.map((item) =>

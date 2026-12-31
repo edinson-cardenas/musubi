@@ -20,6 +20,10 @@ synced: boolean, };
 
 export type PageItem = { id: string, number: number, regions: number, panels: number, 
 /**
+ * Conflictos que esperan una decisión.
+ */
+conflicts: number, 
+/**
  * Dirección de su imagen, para la miniatura. `null` si no está disponible.
  */
 image: string | null, 
@@ -54,7 +58,11 @@ image: string,
 /**
  * En orden de lectura.
  */
-regions: Array<RegionView>, panels: Array<PanelView>, revisions: SeenRevisions, history: HistoryView, };
+regions: Array<RegionView>, panels: Array<PanelView>, 
+/**
+ * En el orden de lectura de lo que ya estaba.
+ */
+conflicts: Array<ConflictView>, revisions: SeenRevisions, history: HistoryView, };
 
 export type SeenRevisions = { chapter: string, 
 /**
@@ -65,6 +73,16 @@ pages: Record<string, string>, };
 export type RegionView = { id: string, kind: RegionKind, geometry: Geometry, sourceText: SourceText, };
 
 export type PanelView = { id: string, geometry: Geometry, };
+
+export type ConflictView = { 
+/**
+ * Regiones, o viñetas, que ya estaban, en orden de lectura.
+ */
+existing: Array<string>, 
+/**
+ * Lo que propone el detector. Vacío si no encuentra lo que ya estaba.
+ */
+proposals: Array<Geometry>, };
 
 export type SourceText = { "state": "unset" } | { "state": "set", text: string, } | { "state": "cleared" };
 
@@ -90,7 +108,9 @@ label: string, };
 
 export type EditRequest = { page: string, seen: SeenRevisions, edit: PageEdit, };
 
-export type PageEdit = { "type": "createRegion", kind: RegionKind, shape: Shape, } | { "type": "setRegionShape", region: string, shape: Shape, } | { "type": "setRegionKind", region: string, kind: RegionKind, } | { "type": "setSourceText", region: string, text: string | null, } | { "type": "orderRegions", regions: Array<string>, } | { "type": "archiveRegion", region: string, } | { "type": "createPanel", shape: Shape, } | { "type": "setPanelShape", panel: string, shape: Shape, } | { "type": "orderPanels", panels: Array<string>, } | { "type": "archivePanel", panel: string, };
+export type PageEdit = { "type": "createRegion", kind: RegionKind, shape: Shape, } | { "type": "setRegionShape", region: string, shape: Shape, } | { "type": "setRegionKind", region: string, kind: RegionKind, } | { "type": "setSourceText", region: string, text: string | null, } | { "type": "orderRegions", regions: Array<string>, } | { "type": "archiveRegion", region: string, } | { "type": "createPanel", shape: Shape, } | { "type": "setPanelShape", panel: string, shape: Shape, } | { "type": "orderPanels", panels: Array<string>, } | { "type": "archivePanel", panel: string, } | { "type": "resolveRegionConflict", region: string, resolution: Resolution, } | { "type": "resolvePanelConflict", panel: string, resolution: Resolution, };
+
+export type Resolution = "keep" | "accept";
 
 export type Shape = { "type": "box", bbox: Bounds, } | { "type": "contour", points: Array<Point>, };
 

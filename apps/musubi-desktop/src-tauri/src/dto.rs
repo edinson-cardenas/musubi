@@ -7,7 +7,8 @@
 use std::collections::BTreeMap;
 
 use musubi_pipeline::{
-    RegionKind as DomainKind, SourceLanguage as DomainSource, TargetLanguage as DomainTarget,
+    ConflictResolution, RegionKind as DomainKind, SourceLanguage as DomainSource,
+    TargetLanguage as DomainTarget,
 };
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -199,6 +200,8 @@ pub struct PageItem {
     pub number: u32,
     pub regions: u32,
     pub panels: u32,
+    /// Conflictos que esperan una decisión.
+    pub conflicts: u32,
     /// Dirección de su imagen, para la miniatura. `null` si no está disponible.
     pub image: Option<String>,
     /// Tamaño de su imagen. `null` si no está disponible.
@@ -249,6 +252,8 @@ pub struct PageView {
     /// En orden de lectura.
     pub regions: Vec<RegionView>,
     pub panels: Vec<PanelView>,
+    /// En el orden de lectura de lo que ya estaba.
+    pub conflicts: Vec<ConflictView>,
     pub revisions: SeenRevisions,
     pub history: HistoryView,
 }
@@ -277,6 +282,17 @@ pub struct RegionView {
 pub struct PanelView {
     pub id: String,
     pub geometry: Geometry,
+}
+
+/// El detector no coincide con lo que marcó el editor, que tiene que decidir
+/// (§4.4).
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ConflictView {
+    /// Regiones, o viñetas, que ya estaban, en orden de lectura.
+    pub existing: Vec<String>,
+    /// Lo que propone el detector. Vacío si no encuentra lo que ya estaba.
+    pub proposals: Vec<Geometry>,
 }
 
 /// Texto fuente de una región.
@@ -426,6 +442,34 @@ pub enum PageEdit {
     ArchivePanel {
         panel: String,
     },
+    /// Resuelve el conflicto al que pertenece la región.
+    ResolveRegionConflict {
+        region: String,
+        resolution: Resolution,
+    },
+    ResolvePanelConflict {
+        panel: String,
+        resolution: Resolution,
+    },
+}
+
+/// Qué se hace con un conflicto.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum Resolution {
+    /// Deja lo que ya estaba.
+    Keep,
+    /// Quita lo que ya estaba y pone lo que propone el detector.
+    Accept,
+}
+
+impl From<Resolution> for ConflictResolution {
+    fn from(resolution: Resolution) -> Self {
+        match resolution {
+            Resolution::Keep => Self::KeepExisting,
+            Resolution::Accept => Self::AcceptDetections,
+        }
+    }
 }
 
 /// Forma que fija el editor. La caja de un contorno son sus límites.
@@ -487,6 +531,7 @@ mod tests {
             SeenRevisions,
             RegionView,
             PanelView,
+            ConflictView,
             SourceText,
             Geometry,
             Bounds,
@@ -496,6 +541,7 @@ mod tests {
             HistoryStep,
             EditRequest,
             PageEdit,
+            Resolution,
             Shape,
             EditResult,
             CommandError,
@@ -539,6 +585,7 @@ mod tests {
             r#"{"type":"setTranslation","region":"01ARZ3NDEKTSV4RRFFQ69G5FAV","text":"hola"}"#,
             r#"{"type":"archiveRegion","region":"01ARZ3NDEKTSV4RRFFQ69G5FAV","force":true}"#,
             r#"{"type":"setRegionKind","region":"01ARZ3NDEKTSV4RRFFQ69G5FAV","kind":"Approved"}"#,
+            r#"{"type":"resolveRegionConflict","region":"01ARZ3NDEKTSV4RRFFQ69G5FAV"}"#,
             r#"{"type":"createPanel","shape":{"type":"box","bbox":{"x":"0","y":0,"width":1,"height":1}}}"#,
         ] {
             assert!(serde_json::from_str::<PageEdit>(text).is_err(), "{text}");

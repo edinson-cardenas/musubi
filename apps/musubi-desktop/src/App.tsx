@@ -15,7 +15,15 @@ import {
   onDetectStep,
   onImportStep,
 } from "./backend";
-import type { CommandError, HomeView, Point, RegionKind, Shape } from "./generated/types";
+import type {
+  CommandError,
+  HomeView,
+  Point,
+  RegionKind,
+  Resolution,
+  Shape,
+} from "./generated/types";
+import { conflictOf } from "./lib/conflicts";
 import { addPoint, draftProblem, PROBLEMS, removeLast, removeVertex } from "./lib/contour";
 import { Detector } from "./lib/detector";
 import { contourShape } from "./lib/geometry";
@@ -160,6 +168,19 @@ export function App({ session }: { session: Session }) {
         ? { type: "archivePanel", panel: id }
         : { type: "archiveRegion", region: id },
     );
+
+  const resolve = (id: string, resolution: Resolution) => {
+    session.edit(
+      isPanel(id)
+        ? { type: "resolvePanelConflict", panel: id, resolution }
+        : { type: "resolveRegionConflict", region: id, resolution },
+    );
+    const found = page && conflictOf(page, id)?.proposals.length;
+    const accepted = found ? "Se usa lo detectado." : "Se quita lo que tenías.";
+    setAnnouncement(resolution === "keep" ? "Se deja lo que tenías." : accepted);
+    // Sus botones desaparecen, y con ellos el foco.
+    canvas.current?.focus();
+  };
 
   const dropVertex = (index: number) => {
     const contour = item?.geometry.contour;
@@ -625,6 +646,7 @@ export function App({ session }: { session: Session }) {
           onText={(id, text) => session.edit({ type: "setSourceText", region: id, text })}
           onShape={setShape}
           onRemove={remove}
+          onResolve={resolve}
           onOrderRegions={(regions) => session.edit({ type: "orderRegions", regions })}
           onOrderPanels={(panels) => session.edit({ type: "orderPanels", panels })}
           onCopyImagePath={() => void copyImagePath(page)}

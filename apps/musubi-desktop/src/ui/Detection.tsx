@@ -2,9 +2,9 @@ import type { CommandError, PageItem } from "../generated/types";
 import type { Detected, DetectorState } from "../lib/detector";
 import { pageRanges } from "../lib/notices";
 import { Icon } from "./Icon";
-import { summary } from "./PageList";
+import { plural, summary } from "./PageList";
 
-const sum = (pages: readonly PageItem[], key: "regions" | "panels"): number =>
+const sum = (pages: readonly PageItem[], key: "regions" | "panels" | "conflicts"): number =>
   pages.reduce((total, page) => total + page[key], 0);
 
 /**
@@ -30,12 +30,21 @@ export function Detection({
 }) {
   // Un capítulo no se procesa hasta tener todas sus páginas (§6.3).
   if (pages.length === 0 || pages.some((page) => page.unavailable !== null)) return null;
+  const undecided = pages.filter(({ conflicts }) => conflicts > 0);
   const problems = [...(error ? [error] : []), ...(outcome?.problems ?? [])];
   return (
     <section className="detection">
       <h2>Globos y viñetas</h2>
       <div role="status">
         {outcome && <Result outcome={outcome} pages={pages} />}
+        {undecided.length > 0 && (
+          <Problem
+            problem={{
+              message: `${pageRanges(undecided.map(({ number }) => number))}: hay ${plural(sum(undecided, "conflicts"), "cosa", "cosas")} por decidir.`,
+              hint: "El detector no coincide con lo que marcaste. Elige en Globos.",
+            }}
+          />
+        )}
         {problems.map((problem) => (
           <Problem key={problem.message} problem={problem} />
         ))}

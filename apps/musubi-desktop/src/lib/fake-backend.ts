@@ -1,6 +1,7 @@
 import type {
   Bounds,
   CommandError,
+  ConflictView,
   DetectView,
   DraftView,
   EditRequest,
@@ -22,6 +23,7 @@ import type { Backend } from "./session";
 interface Content {
   regions: RegionView[];
   panels: PanelView[];
+  conflicts: ConflictView[];
 }
 
 /** Edición guardada, con la página antes y después de ella. */
@@ -72,14 +74,14 @@ export class FakeBackend implements Backend {
   constructor() {
     for (const number of [1, 2]) {
       const revision = 9_007_199_254_740_993n;
-      this.saved.set(`pagina-${number}`, { number, revision, regions: [], panels: [] });
+      this.saved.set(`pagina-${number}`, { number, revision, regions: [], panels: [], conflicts: [] });
     }
   }
 
   /** Lo que hay guardado en una página. */
   content(id: string): Content {
-    const { regions, panels } = this.#page(id);
-    return structuredClone({ regions, panels });
+    const { regions, panels, conflicts } = this.#page(id);
+    return structuredClone({ regions, panels, conflicts });
   }
 
   /** Otro programa añade una región. */
@@ -114,6 +116,7 @@ export class FakeBackend implements Backend {
       number,
       regions: 0,
       panels: 0,
+      conflicts: 0,
       image: `imagen-${number}`,
       size: { width: 400, height: 600 },
       notice: null,
@@ -125,6 +128,7 @@ export class FakeBackend implements Backend {
       number: 3,
       regions: 0,
       panels: 0,
+      conflicts: 0,
       image: null,
       size: null,
       notice: null,
@@ -256,7 +260,7 @@ export class FakeBackend implements Backend {
     return created;
   }
 
-  #change({ regions, panels }: Content, edit: PageEdit): string | null {
+  #change({ regions, panels, conflicts }: Content, edit: PageEdit): string | null {
     const find = <T extends { id: string }>(items: T[], id: string): T => {
       const item = items.find((other) => other.id === id);
       if (!item) throw error("missing");
@@ -299,10 +303,29 @@ export class FakeBackend implements Backend {
         return null;
       case "archiveRegion":
         regions.splice(regions.indexOf(find(regions, edit.region)), 1);
+        for (const conflict of conflicts.splice(0)) {
+          const existing = conflict.existing.filter((id) => id !== edit.region);
+          if (existing.length > 0) conflicts.push({ ...conflict, existing });
+        }
         return null;
       case "archivePanel":
         panels.splice(panels.indexOf(find(panels, edit.panel)), 1);
         return null;
+      case "resolveRegionConflict": {
+        const index = conflicts.findIndex(({ existing }) => existing.includes(edit.region));
+        const [conflict] = index < 0 ? [] : conflicts.splice(index, 1);
+        if (!conflict) throw error("missing");
+        if (edit.resolution === "keep") return null;
+        for (const id of conflict.existing) regions.splice(regions.indexOf(find(regions, id)), 1);
+        const ids = conflict.proposals.map((geometry) => {
+          const id = `id-${++this.#ids}`;
+          regions.push({ id, kind: "dialogueBubble", geometry, sourceText: { state: "unset" } });
+          return id;
+        });
+        return ids[0] ?? null;
+      }
+      case "resolvePanelConflict":
+        throw error("rejected");
     }
   }
 }

@@ -931,6 +931,11 @@ kbd {
     color: var(--ink);
   }
 
+  & .state.undecided {
+    color: var(--amber);
+    font-weight: 600;
+  }
+
   & .missing {
     grid-column: 1 / -1;
     padding: 6px;
@@ -1100,6 +1105,11 @@ kbd {
     overflow: hidden;
     color: var(--quiet);
     text-overflow: ellipsis;
+  }
+
+  & .tile .state.undecided {
+    color: var(--amber);
+    font-weight: 600;
   }
 
   & .messages {
@@ -1345,6 +1355,72 @@ dialog .problem {
       font-size: 15px;
       font-weight: 600;
     }
+  }
+}
+
+.undecided-list {
+  & .icon {
+    width: 18px;
+    height: 18px;
+    color: var(--amber);
+  }
+
+  & ul {
+    margin: 0 8px 8px;
+    padding: 4px;
+    border-radius: var(--radius);
+    background: var(--amber-soft);
+    list-style: none;
+  }
+
+  & button {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0 12px;
+    width: 100%;
+    padding: 5px 8px;
+    border-radius: 6px;
+    text-align: left;
+
+    &:hover {
+      background: color-mix(in srgb, var(--panel) 55%, transparent);
+    }
+
+    &[aria-pressed="true"] {
+      background: var(--panel);
+    }
+  }
+
+  & strong {
+    font-weight: 600;
+  }
+}
+
+.decision {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin: 0 8px 14px;
+  padding: 10px;
+  border-radius: var(--radius);
+  background: var(--amber-soft);
+  font-size: 13px;
+
+  & strong {
+    font-size: 14px;
+    font-weight: 600;
+  }
+
+  & .choices {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+  }
+
+  & .button {
+    padding: 0 6px;
+    background: var(--panel);
   }
 }
 
@@ -1602,6 +1678,14 @@ textarea {
     padding-right: 8px;
     border-radius: var(--radius);
     text-align: left;
+
+    & .icon {
+      flex: none;
+      width: 16px;
+      height: 16px;
+      margin-left: auto;
+      color: var(--amber);
+    }
   }
 
   & .badge {

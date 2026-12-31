@@ -73,6 +73,7 @@ La interfaz nueva se va integrando en la aplicación, sin esperar al Sprint 7. C
 | Inicio: lista de proyectos, buscador, orden, logo, versión y «Nuevo proyecto» | Integrada | |
 | Inicio: banner y capítulos de la obra, glosario, ajustes | Pendiente | Agrupar capítulos por obra, portada y preferencias (S7.1) |
 | Globos: pasos, miniaturas, orden de lectura, capas y ocultar paneles | Integrada | |
+| Globos: decidir lo que el detector no hace coincidir con lo marcado | Integrada | |
 | Globos: color de la obra, mover y plegar paneles, agentes y «Pasar a Guion» | Pendiente | Portada, Personalizar y los pasos siguientes (S7) |
 | Páginas: cuadrícula, tamaño de las miniaturas, crear desde una carpeta, completar la importación y detectar | Integrada | |
 | Páginas: importar un PDF, elegir la serie o entre agentes y a mano, instalar los modelos y evitar la suspensión del equipo al importar o detectar | Pendiente | PDFium en un proceso aparte, agrupar capítulos por obra, el instalador de S0.2 y la suspensión (S7.1), y los agentes (S5) |
@@ -85,6 +86,7 @@ Globos sustituye al aspecto que tenía el anotador de S2.3 y conserva sus funcio
 - **Viñetas:** se ven de partida, porque también se marcan en este paso.
 - **Miniaturas:** debajo dicen cuántas regiones tiene la página o si está sin marcar.
 - **Panel derecho:** añade las viñetas, los seis tipos de región y la ruta de la imagen, que hacen falta para anotar.
+- **Por decidir:** los conflictos van en ámbar, el color de lo que espera a una persona. Cada uno explica en una frase qué encontró el detector, qué se quitaría y sus dos opciones, sin destacar ninguna. La propuesta se dibuja sobre la página con línea de puntos y un «?», para no distinguirla solo por el color.
 
 Páginas sigue el boceto, con estas diferencias, que son precisiones de implementación:
 

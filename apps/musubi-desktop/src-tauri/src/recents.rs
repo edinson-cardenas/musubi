@@ -244,6 +244,7 @@ mod tests {
             number,
             regions: 0,
             panels: 0,
+            conflicts: 0,
             image: None,
             size: None,
             notice: None,

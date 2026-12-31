@@ -22,6 +22,8 @@ export const PANEL_COLOR = "#33415c";
 export const SELECTION_COLOR = "#0b7bab";
 export const ORDER_COLOR = "#d3352b";
 export const PROBLEM_COLOR = "#b45309";
+/** Lo que propone el detector y espera una decisión. */
+export const PROPOSAL_COLOR = "#e08600";
 
 const BY_KIND = new Map(KINDS.map((info) => [info.kind, info]));
 

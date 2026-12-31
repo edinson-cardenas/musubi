@@ -7,6 +7,7 @@ const page = (number: number, notice: string | null): PageItem => ({
   number,
   regions: 0,
   panels: 0,
+  conflicts: 0,
   image: null,
   size: null,
   notice,

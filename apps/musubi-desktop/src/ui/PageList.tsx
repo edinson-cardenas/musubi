@@ -19,16 +19,25 @@ export function summary(page: Pick<PageItem, "regions" | "panels">): string {
 }
 
 /** Lo mismo, en lo que cabe bajo la miniatura. */
-export function state({ regions, panels }: PageItem): string {
+export function state({ regions, panels, conflicts }: PageItem): string {
+  if (conflicts > 0) return `${conflicts} por decidir`;
   if (regions > 0) return plural(regions, "región", "regiones");
   return panels > 0 ? plural(panels, "viñeta", "viñetas") : "sin marcar";
 }
 
-/** Lo mismo, con lo que cambió al importarla. */
+/** Lo mismo, con lo que hay por decidir y lo que cambió al importarla. */
 export const describe = (page: PageItem): string =>
-  [`Página ${page.number}, ${page.unavailable?.reason ?? summary(page)}`, page.notice]
+  [
+    `Página ${page.number}, ${page.unavailable?.reason ?? summary(page)}`,
+    page.conflicts > 0 && `${page.conflicts} por decidir`,
+    page.notice,
+  ]
     .filter(Boolean)
     .join(". ");
+
+export const State = ({ page }: { page: PageItem }) => (
+  <span className={page.conflicts > 0 ? "state undecided" : "state"}>{state(page)}</span>
+);
 
 /** Cómo completar la importación, según por qué faltan páginas. */
 export function missingNote(pages: readonly PageItem[]): string | null {
@@ -100,7 +109,7 @@ export function PageList({
                 <span className="caption">
                   <span className="number">{page.number}</span>
                   {page.notice && <Icon name="alert" />}
-                  <span className="state">{state(page)}</span>
+                  <State page={page} />
                 </span>
               </button>
             )}

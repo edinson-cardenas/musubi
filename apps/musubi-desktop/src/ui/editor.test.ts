@@ -1,10 +1,11 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
-import type { PageItem } from "../generated/types";
+import type { PageItem, PageView } from "../generated/types";
 import type { Screen } from "../lib/steps";
 import type { Detected } from "../lib/detector";
 import { Detection } from "./Detection";
+import { Inspector } from "./Inspector";
 import { missingNote, PageList } from "./PageList";
 import { Pages, Pending, sizeNote } from "./Pages";
 import { DetectProgress } from "./Progress";
@@ -18,6 +19,7 @@ const page = (number: number, missing = false): PageItem => ({
   number,
   regions: 0,
   panels: 0,
+  conflicts: 0,
   image: missing ? null : `imagen-${number}`,
   size: missing ? null : { width: 1500, height: 2100 },
   notice: null,
@@ -280,6 +282,76 @@ it("el avance dice el paso y lo que lleva", () => {
   const cancelling = progress({ cancelling: true });
   expect(cancelling).toContain("Terminando lo que está en curso…");
   expect(cancelling).toContain("disabled");
+});
+
+it("las páginas con algo por decidir se señalan en las miniaturas y al detectar", () => {
+  const pages = [
+    { ...page(1), regions: 4, conflicts: 2 },
+    { ...page(2), regions: 1 },
+    { ...page(3), regions: 1, conflicts: 1 },
+  ];
+  expect(detection(pages)).toContain("<strong>Páginas 1 y 3: hay 3 cosas por decidir.</strong>");
+  expect(detection([pages[2]!])).toContain("<strong>Página 3: hay 1 cosa por decidir.</strong>");
+  expect(detection([pages[1]!])).not.toContain("por decidir");
+  const html = overview(pages, "1");
+  expect(html).toContain('aria-label="Página 1, 4 regiones. 2 por decidir"');
+  expect(html).toContain('class="state undecided">2 por decidir<');
+  expect(html).toContain('class="state">1 región<');
+});
+
+it("el inspector lista lo que hay por decidir y lo resuelve en lo elegido", () => {
+  const geometry = { bbox: { x: 0, y: 0, width: 10, height: 10 }, contour: null };
+  const region = (id: string) => ({
+    id,
+    kind: "dialogueBubble" as const,
+    geometry,
+    sourceText: { state: "unset" as const },
+  });
+  const view: PageView = {
+    id: "p",
+    number: 1,
+    width: 100,
+    height: 100,
+    image: "",
+    regions: [region("a"), region("b")],
+    panels: [],
+    conflicts: [{ existing: ["b"], proposals: [geometry, geometry] }],
+    revisions: { chapter: "1", pages: {} },
+    history: { undo: null, redo: null },
+  };
+  const inspector = (selected: string | null, conflicts = view.conflicts) =>
+    renderToStaticMarkup(
+      createElement(Inspector, {
+        page: { ...view, conflicts },
+        locked: false,
+        selected,
+        language: "ja",
+        newKind: "dialogueBubble",
+        textField: null,
+        stableKey: (id: string) => id,
+        onSelect: nothing,
+        onNewKind: nothing,
+        onKind: nothing,
+        onText: nothing,
+        onShape: nothing,
+        onRemove: nothing,
+        onResolve: nothing,
+        onOrderRegions: nothing,
+        onOrderPanels: nothing,
+        onCopyImagePath: nothing,
+        onAnnounce: nothing,
+      }),
+    );
+  const listed = inspector("a");
+  expect(listed).toContain('<strong>Región 2</strong> <span>2 textos detectados<');
+  expect(listed).not.toContain("Usar lo detectado");
+  // En el orden de lectura se señala solo la suya.
+  expect(listed.split(", por decidir<")).toHaveLength(2);
+  const chosen = inspector("b");
+  expect(chosen).toContain("El detector encuentra 2 textos donde tienes la región 2.");
+  expect(chosen).toContain(">Dejar lo mío</button>");
+  expect(chosen).toContain(">Usar lo detectado</button>");
+  expect(inspector("b", [])).not.toContain("or decidir");
 });
 
 it("Globos también avisa de las páginas que cambiaron al importarse", () => {

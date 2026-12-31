@@ -1436,6 +1436,66 @@ async function stopDetecting(app, { count, models }) {
   assert.equal(closed, true, "la ventana no se cerró");
 }
 
+/** El detector encuentra dos textos en una caja: se deja, se deshace y se le hace caso. */
+async function decide(app, tile) {
+  assert.ok((await app.evaluate(`${tile}.textContent`)).includes("2 por decidir"));
+  await app.press(tile);
+  await app.key("Enter");
+  await app.ready();
+  const page = await app.current();
+  const [mine] = page.regions;
+  assert.equal(page.regions.length, 1);
+  const extra = page.panels.find(({ geometry }) => geometry.bbox.width < 100);
+  const [region, panel] = page.conflicts;
+  assert.equal(page.conflicts.length, 2);
+  assert.deepEqual(region.existing, [mine.id]);
+  assert.ok(panel.existing.length === 2 && panel.existing.includes(extra.id));
+  const list = `document.querySelector(".undecided-list button")`;
+  await app.until("lo que hay por decidir", `${list}?.textContent === "Región 1 2 textos detectados"`);
+  await app.theme("light");
+  await app.capture("37-por-decidir");
+  await app.press(list);
+  const decision = `document.querySelector(".decision")`;
+  await app.until(
+    "la decisión",
+    `${decision}?.textContent.includes("El detector encuentra 2 textos donde tienes la región 1.")`,
+  );
+  await app.capture("38-decidir");
+  await app.theme("dark");
+  await app.capture("39-decidir-oscuro");
+  await app.resize(SMALL);
+  await app.capture("40-decidir-ventana-pequena");
+  await app.theme("light");
+  await app.resize(LARGE);
+
+  await app.press(`document.querySelectorAll(".undecided-list button")[1]`);
+  await app.until("la viñeta", `${decision}?.textContent.includes("El detector encuentra una viñeta donde tienes las viñetas 1 y 2.")`);
+  await app.button("Usar lo detectado");
+  await app.saved();
+  const { panels } = await app.current();
+  assert.equal(panels.length, 2);
+  assert.ok(panels.every(({ id }) => !panel.existing.includes(id)));
+  await app.press(list);
+  await app.button("Dejar lo mío");
+  await app.saved();
+  await app.until("nada por decidir", `!${list} && !${decision}`);
+  assert.equal(await app.evaluate(`document.activeElement.matches(".canvas")`), true);
+  assert.deepEqual(shapes(await app.current()).regions, shapes(page).regions);
+  await app.key("z", CONTROL);
+  await app.saved();
+  await app.press(list);
+  await app.button("Usar lo detectado");
+  await app.saved();
+  const { regions, conflicts } = await app.current();
+  assert.deepEqual(conflicts, []);
+  assert.equal(regions.length, 2);
+  assert.ok(regions.every(({ id }) => id !== mine.id));
+  await app.capture("41-decidido");
+  await app.press(`document.querySelector(".path button")`);
+  await app.until("Páginas", `!!document.querySelector(".detection")`);
+  assert.equal((await detection(app)).includes("por decidir"), false);
+}
+
 /** Termina en otra sesión lo que quedó a medias y corrige lo detectado. */
 async function finishDetecting(app, { count }) {
   await app.resize(LARGE);
@@ -1452,12 +1512,33 @@ async function finishDetecting(app, { count }) {
     `[...document.querySelectorAll(".tile")].filter((tile) => /regi(ón|ones)/.test(tile.textContent)).length`,
   );
   assert.ok(kept > 0 && kept < count, `${kept} de ${count}`);
+  // En una de la que faltan los textos se marcan los dos globos con una caja.
+  const unmarked = await app.evaluate(
+    `[...document.querySelectorAll(".tile")].findLastIndex((tile) => !/regi(ón|ones)/.test(tile.textContent))`,
+  );
+  // La primera se revisa después, tal como se detecte.
+  assert.ok(unmarked > 0, `sin textos: ${unmarked}`);
+  const tile = `document.querySelectorAll(".tile")[${unmarked}]`;
+  await app.press(tile);
+  await app.key("Enter");
+  await app.ready();
+  const { width, height } = await app.current();
+  await app.key("m");
+  await app.box(10, 10, width - 20, height - 20);
+  // Y una viñeta dentro de otra que ya está.
+  await app.key("k");
+  await app.box(40, 40, 70, 50);
+  await app.key("v");
+  await app.press(`document.querySelector(".path button")`);
+  await app.until("Páginas", `!!document.querySelector(".detection")`);
   await app.button("Detectar globos");
   await app.until("la lectura de los textos", `${DETECTING}.startsWith("Leyendo los textos")`, 120_000);
   await app.capture("34-leyendo");
   await told(app, "lo detectado", "El capítulo tiene ahora");
   assert.equal((await detection(app)).includes("falló"), false);
+  assert.ok((await detection(app)).includes(`Página ${unmarked + 1}: hay 2 cosas por decidir.`));
   await app.capture("35-paginas-detectadas");
+  await decide(app, tile);
 
   // Lo detectado se ve en Globos, con su texto.
   await app.press(`document.querySelector(".tile")`);

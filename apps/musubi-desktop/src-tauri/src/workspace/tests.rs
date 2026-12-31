@@ -3,13 +3,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use musubi_pipeline::{
-    CancellationToken, CulturalNote, ImportRequest, NoteAnchor, NoteDisposition, PageImageFailure,
-    PipelineError, SourceLanguage, TargetLanguage, Tracked,
+    AutomaticProvenance, CancellationToken, CulturalNote, ImportRequest, NoteAnchor,
+    NoteDisposition, PageImageFailure, PanelDetection, PipelineError, Proposal, RegionDetection,
+    SourceLanguage, SystemIdGenerator, TargetLanguage, Tracked,
 };
 use tauri::http::{Request, StatusCode};
 
 use super::*;
-use crate::dto::RegionKind;
+use crate::dto::{RegionKind, Resolution};
 use crate::error::ErrorCode;
 
 /// Archivo que no se puede importar.
@@ -682,6 +683,214 @@ fn add_note(workspace: &mut Workspace, origin: RegionId, anchor: RegionId) {
             writer.put_note(&note)
         })
         .unwrap();
+}
+
+/// Lo que haría el detector con esas cajas en una página.
+fn detect(workspace: &mut Workspace, page: &str, regions: &[[f32; 4]], panels: &[[f32; 4]]) {
+    let page: PageId = page.parse().unwrap();
+    let geometry = |[x, y, width, height]: [f32; 4]| {
+        let bbox = Rect::new(x, y, width, height).unwrap();
+        Proposal::new(RegionGeometry::from_bbox(bbox), AutomaticProvenance::Model)
+    };
+    let kind = musubi_pipeline::RegionKind::DialogueBubble;
+    let regions = regions.iter().map(|bbox| RegionDetection {
+        geometry: geometry(*bbox),
+        kind: Proposal::new(kind, AutomaticProvenance::Model),
+    });
+    let regions: Vec<_> = regions.collect();
+    let panels = panels.iter().map(|bbox| PanelDetection {
+        geometry: geometry(*bbox),
+    });
+    let panels: Vec<_> = panels.collect();
+    let (next, revisions) = {
+        let open = workspace.open.as_ref().unwrap();
+        workspace.orchestrator.next_edits(&open.project).unwrap()
+    };
+    // El nombre de la orden no importa aquí.
+    let command = next.undo.unwrap().command;
+    let project = &mut workspace.open.as_mut().unwrap().project;
+    project
+        .commit(revisions.expect_all(), &command, |writer| {
+            let mut ids = SystemIdGenerator::new()?;
+            writer.reconcile_regions(page, regions, &mut ids)?;
+            writer.reconcile_panels(page, panels, &mut ids)?;
+            Ok(())
+        })
+        .unwrap();
+}
+
+fn boxes<'a>(geometries: impl IntoIterator<Item = &'a Geometry>) -> Vec<[f32; 4]> {
+    let mut boxes: Vec<_> = geometries
+        .into_iter()
+        .map(|Geometry { bbox, .. }| [bbox.x, bbox.y, bbox.width, bbox.height])
+        .collect();
+    boxes.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    boxes
+}
+
+/// El editor marcó los textos 1 y 2 y el detector divide el segundo.
+fn disputed(folder: &Folder) -> (Workspace, PageView) {
+    let project = folder.project("cap01", &[Some((400, 600)), Some((400, 600))]);
+    let (mut workspace, view) = open(&project);
+    let mut page = workspace.read_page(&view.pages[0].id).unwrap();
+    for y in [20.0, 200.0] {
+        page = edit(&mut workspace, &page, region(bounds(20.0, y, 200.0, 100.0)))
+            .unwrap()
+            .page;
+    }
+    assert!(page.conflicts.is_empty());
+    detect(&mut workspace, &page.id, &[FIRST, LEFT, RIGHT], &[]);
+    let page = workspace.read_page(&page.id).unwrap();
+    (workspace, page)
+}
+
+const FIRST: [f32; 4] = [20.0, 20.0, 200.0, 100.0];
+const SECOND: [f32; 4] = [20.0, 200.0, 200.0, 100.0];
+const LEFT: [f32; 4] = [20.0, 200.0, 90.0, 100.0];
+const RIGHT: [f32; 4] = [130.0, 200.0, 90.0, 100.0];
+
+fn counts(workspace: &Workspace) -> Vec<u32> {
+    let view = workspace.open.as_ref().unwrap().view().unwrap();
+    view.pages.iter().map(|page| page.conflicts).collect()
+}
+
+#[test]
+fn a_conflict_is_shown_and_accepting_it_can_be_undone() {
+    let folder = Folder::new();
+    let (mut workspace, page) = disputed(&folder);
+    assert_eq!(counts(&workspace), [1, 0]);
+    let [conflict] = &page.conflicts[..] else {
+        panic!("{:?}", page.conflicts);
+    };
+    assert_eq!(conflict.existing, [page.regions[1].id.clone()]);
+    assert_eq!(boxes(&conflict.proposals), [LEFT, RIGHT]);
+
+    let accept = PageEdit::ResolveRegionConflict {
+        region: page.regions[1].id.clone(),
+        resolution: Resolution::Accept,
+    };
+    let accepted = edit(&mut workspace, &page, accept.clone()).unwrap().page;
+    assert_eq!(accepted.conflicts, []);
+    let shown = accepted.regions.iter().map(|region| &region.geometry);
+    assert_eq!(boxes(shown), [FIRST, LEFT, RIGHT]);
+    assert_eq!(accepted.regions[0].id, page.regions[0].id);
+    assert_eq!(counts(&workspace), [0, 0]);
+    let undo = accepted.history.undo.clone().unwrap();
+    assert_eq!(undo.label, "aplicar la detección a las regiones");
+    // Ya no hay nada que resolver.
+    let error = edit(&mut workspace, &accepted, accept).unwrap_err();
+    assert_eq!(error.code, ErrorCode::Missing);
+
+    let undone = travel(&mut workspace, Travel::Undo, &undo, &page.id)
+        .unwrap()
+        .page;
+    assert_eq!(undone.regions, page.regions);
+    assert_eq!(undone.conflicts, page.conflicts);
+}
+
+#[test]
+fn keeping_what_was_marked_ends_the_conflict() {
+    let folder = Folder::new();
+    let (mut workspace, page) = disputed(&folder);
+    let keep = PageEdit::ResolveRegionConflict {
+        region: page.regions[1].id.clone(),
+        resolution: Resolution::Keep,
+    };
+    let kept = edit(&mut workspace, &page, keep).unwrap().page;
+    assert_eq!(kept.conflicts, []);
+    assert_eq!(kept.regions, page.regions);
+    assert_eq!(
+        boxes(kept.regions.iter().map(|region| &region.geometry)),
+        [FIRST, SECOND]
+    );
+    assert_eq!(kept.history.undo.unwrap().label, "dejar tus regiones");
+    assert_eq!(counts(&workspace), [0, 0]);
+}
+
+/// Los conflictos van en el orden de lectura, primero los de regiones, y uno
+/// puede no tener propuestas o reunir varios elementos.
+#[test]
+fn conflicts_follow_the_reading_order() {
+    let folder = Folder::new();
+    let project = folder.project("cap01", &[Some((400, 600))]);
+    let (mut workspace, view) = open(&project);
+    let mut page = workspace.read_page(&view.pages[0].id).unwrap();
+    for y in [400.0, 200.0, 20.0] {
+        page = edit(&mut workspace, &page, region(bounds(20.0, y, 200.0, 100.0)))
+            .unwrap()
+            .page;
+    }
+    for y in [300.0, 0.0] {
+        let new = PageEdit::CreatePanel {
+            shape: bounds(0.0, y, 400.0, 290.0),
+        };
+        page = edit(&mut workspace, &page, new).unwrap().page;
+    }
+    let ids = |page: &PageView| -> (Vec<String>, Vec<String>) {
+        (
+            page.regions
+                .iter()
+                .map(|region| region.id.clone())
+                .collect(),
+            page.panels.iter().map(|panel| panel.id.clone()).collect(),
+        )
+    };
+    let (regions, panels) = ids(&page);
+    // El último texto no se detecta, y una sola viñeta ocupa las dos.
+    let whole = [0.0, 0.0, 400.0, 600.0];
+    detect(&mut workspace, &page.id, &[LEFT, RIGHT, FIRST], &[whole]);
+    let page = workspace.read_page(&page.id).unwrap();
+    assert_eq!(ids(&page), (regions.clone(), panels.clone()));
+    let shown: Vec<_> = page
+        .conflicts
+        .iter()
+        .map(|conflict| (conflict.existing.clone(), boxes(&conflict.proposals)))
+        .collect();
+    let position = |y: f32| {
+        let found = page
+            .regions
+            .iter()
+            .find(|region| region.geometry.bbox.y == y);
+        found.unwrap().id.clone()
+    };
+    let expected = [
+        (vec![position(200.0)], vec![LEFT, RIGHT]),
+        (vec![position(400.0)], vec![]),
+        (panels.clone(), vec![whole]),
+    ];
+    assert_eq!(shown, expected);
+    assert_eq!(counts(&workspace), [3]);
+
+    let resolve = |resolution| PageEdit::ResolvePanelConflict {
+        panel: panels[1].clone(),
+        resolution,
+    };
+    let kept = edit(&mut workspace, &page, resolve(Resolution::Keep))
+        .unwrap()
+        .page;
+    assert_eq!((kept.panels.len(), kept.conflicts.len()), (2, 2));
+    let undo = kept.history.undo.unwrap();
+    assert_eq!(undo.label, "dejar tus viñetas");
+    let page = travel(&mut workspace, Travel::Undo, &undo, &page.id)
+        .unwrap()
+        .page;
+    let page = edit(&mut workspace, &page, resolve(Resolution::Accept))
+        .unwrap()
+        .page;
+    assert_eq!(
+        page.history.undo.as_ref().unwrap().label,
+        "aplicar la detección a las viñetas"
+    );
+    assert_eq!(
+        boxes(page.panels.iter().map(|panel| &panel.geometry)),
+        [whole]
+    );
+    let remove = PageEdit::ResolveRegionConflict {
+        region: position(400.0),
+        resolution: Resolution::Accept,
+    };
+    let page = edit(&mut workspace, &page, remove).unwrap().page;
+    assert_eq!((page.regions.len(), page.conflicts.len()), (2, 1));
 }
 
 #[test]

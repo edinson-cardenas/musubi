@@ -598,6 +598,89 @@ async function turns() {
   for (let turn = 0; turn < 60; turn++) await Promise.resolve();
 }
 
+/** La región 1 de la página 1, que el detector divide en dos. */
+async function dispute(): Promise<string> {
+  session.edit(create(20));
+  await session.settle();
+  const { id } = state().page!.regions[0]!;
+  const page = backend.saved.get("pagina-1")!;
+  const proposals = [20, 25].map((x) => ({ bbox: box(x).bbox, contour: null }));
+  backend.saved.set("pagina-1", { ...page, conflicts: [{ existing: [id], proposals }] });
+  await session.show("pagina-2");
+  await session.show("pagina-1");
+  expect(state().project!.pages[0]!.conflicts).toBe(1);
+  return id;
+}
+
+describe("conflictos", () => {
+  it("usar lo detectado quita lo que había y pone lo nuevo cuando Rust lo crea", async () => {
+    const region = await dispute();
+    session.select(region);
+    const release = hold();
+    session.edit({ type: "resolveRegionConflict", region, resolution: "accept" });
+    expect(state().page).toMatchObject({ regions: [], conflicts: [] });
+    expect(state().selected).toBeNull();
+    release();
+    await session.settle();
+    expect(state().page!.regions.map(({ id }) => id)).toEqual(["id-2", "id-3"]);
+    expect(state().project!.pages[0]!).toMatchObject({ regions: 2, conflicts: 0 });
+    session.undo();
+    await session.settle();
+    expect(state().page!.regions.map(({ id }) => id)).toEqual([region]);
+    expect(state().page!.conflicts).toHaveLength(1);
+  });
+
+  it("dejar lo que había lo conserva elegido", async () => {
+    const region = await dispute();
+    session.select(region);
+    session.edit({ type: "resolveRegionConflict", region, resolution: "keep" });
+    expect(state().page!.conflicts).toEqual([]);
+    await session.settle();
+    expect(state().page!.regions.map(({ id }) => id)).toEqual([region]);
+    expect(state().selected).toBe(region);
+  });
+
+  it.each(["en espera", "fallido"])("borrar no retira un «Dejar lo mío» %s", async (when) => {
+    const region = await dispute();
+    const other = "otra";
+    const page = backend.saved.get("pagina-1")!;
+    const regions = [...page.regions, { ...page.regions[0]!, id: other }];
+    const [conflict] = page.conflicts;
+    const conflicts = [{ ...conflict!, existing: [region, other] }];
+    backend.saved.set("pagina-1", { ...page, regions, conflicts });
+    await session.show("pagina-2");
+    await session.show("pagina-1");
+    const keep: PageEdit = { type: "resolveRegionConflict", region, resolution: "keep" };
+    const release = hold();
+    if (when === "fallido") backend.errors.push(error("busy"));
+    else session.edit(kind(other, "ignore"));
+    session.edit(keep);
+    if (when === "fallido") {
+      release();
+      expect(await session.settle()).toBe(false);
+    }
+    session.edit({ type: "archiveRegion", region });
+    expect(state().page!.conflicts).toEqual([]);
+    release();
+    session.retry();
+    await session.settle();
+    expect(backend.accepted.slice(-2)).toEqual([keep, { type: "archiveRegion", region }]);
+    expect(state().page!.regions.map(({ id }) => id)).toEqual([other]);
+    expect(state().page!.conflicts).toEqual([]);
+  });
+
+  it("si no se guarda, sigue por decidir", async () => {
+    const region = await dispute();
+    backend.errors.push(error("busy"));
+    session.edit({ type: "resolveRegionConflict", region, resolution: "accept" });
+    expect(await session.settle()).toBe(false);
+    session.discard();
+    await session.settle();
+    expect(state().page!.regions).toHaveLength(1);
+    expect(state().page!.conflicts).toHaveLength(1);
+  });
+});
+
 /** Números pseudoaleatorios repetibles. */
 function random(seed: number): (limit: number) => number {
   let value = seed;
@@ -610,6 +693,7 @@ function random(seed: number): (limit: number) => number {
 /** Qué guarda una edición, para reconocerla en Rust. Cada valor se usa una vez. */
 function token(edit: PageEdit): string | null {
   if (edit.type === "setSourceText") return `texto ${edit.text}`;
+  if (edit.type === "resolveRegionConflict") return `${edit.resolution} ${edit.region}`;
   if ("shape" in edit && edit.shape.type === "box") return `${edit.type} ${edit.shape.bbox.x}`;
   return null;
 }
@@ -618,6 +702,17 @@ it("con cualquier secuencia se guarda en su página todo lo que no se quitó ni 
   for (let seed = 1; seed <= 400; seed++) {
     const next = random(seed);
     backend = new FakeBackend();
+    for (const [name, page] of backend.saved) {
+      const ids = ["a", "b", "c"].map((id) => `${name}-${id}`);
+      const geometry = { bbox: box(1).bbox, contour: null };
+      const kept = { kind: "dialogueBubble", geometry, sourceText: { state: "unset" } } as const;
+      const regions = ids.map((id) => ({ id, ...kept }));
+      const conflicts = [
+        { existing: ids.slice(0, 2), proposals: [geometry, geometry] },
+        { existing: ids.slice(2), proposals: [] },
+      ];
+      backend.saved.set(name, { ...page, regions, conflicts });
+    }
     session = new Session(backend);
     await session.open();
     /** Página en la que se hizo cada edición. */
@@ -631,7 +726,11 @@ it("con cualquier secuencia se guarda en su página todo lo que no se quitó ni 
     };
     const edit = (value: PageEdit) => {
       const admitted = !state().locked;
-      const page = state().page!.id;
+      const { id: page, conflicts } = state().page!;
+      const disputed =
+        "region" in value
+          ? (conflicts.find(({ existing }) => existing.includes(value.region))?.existing ?? [])
+          : [];
       session.edit(value);
       if (!admitted) return;
       const creates = value.type === "createRegion";
@@ -644,6 +743,12 @@ it("con cualquier secuencia se guarda en su página todo lo que no se quitó ni 
       const key = token(value);
       if (!key) return;
       made.set(key, page);
+      if (value.type === "resolveRegionConflict") {
+        if (value.resolution === "accept") disputed.forEach((id) => forget(id));
+        // Lo decidido se guarda aunque después se borre el elemento.
+        expected.set(key, { type: value.type, element: key });
+        return;
+      }
       forget(element, value.type);
       expected.set(key, { type: value.type, element });
     };
@@ -661,7 +766,7 @@ it("con cualquier secuencia se guarda en su página todo lo que no se quitó ni 
       const regions = page!.regions.map(({ id }) => id);
       const region = regions[next(Math.max(regions.length, 1))];
       const x = 1000 + action;
-      const choice = next(17);
+      const choice = next(19);
       if (choice === 0) backend.errors.push(error(next(2) ? "busy" : "rejected"));
       else if (choice === 1) backend.readErrors.push(error("busy"));
       else if (choice === 2) {
@@ -679,6 +784,12 @@ it("con cualquier secuencia se guarda en su página todo lo que no se quitó ni 
       else if (choice === 10) edit(kind(region, next(2) ? "ignore" : "sfxFloating"));
       else if (choice === 11) edit(text(region, `t${action}`));
       else if (choice < 14) edit({ type: "setRegionShape", region, shape: box(x) });
+      else if (choice > 16) {
+        const [conflict] = page!.conflicts;
+        const resolution = next(2) ? "keep" : "accept";
+        const [first] = conflict?.existing ?? [];
+        if (first) edit({ type: "resolveRegionConflict", region: first, resolution });
+      }
       else if (!state().locked) {
         // Algo en vuelo que quizá falle, y detrás algo que se crea y se quita.
         if (next(2)) backend.errors.push(error("busy"));
@@ -705,8 +816,8 @@ it("con cualquier secuencia se guarda en su página todo lo que no se quitó ni 
     }
     await turns();
     expect(state(), `semilla ${seed}`).toMatchObject({ saving: "saved", locked: false });
-    const { id, regions, panels } = state().page!;
-    expect({ regions, panels }, `semilla ${seed}`).toEqual(backend.content(id));
+    const { id, regions, panels, conflicts } = state().page!;
+    expect({ regions, panels, conflicts }, `semilla ${seed}`).toEqual(backend.content(id));
     const saved = backend.accepted.map(token);
     for (const key of expected.keys()) expect(saved, `semilla ${seed}`).toContain(key);
     for (const { page, edit } of backend.requests) {
