@@ -1,6 +1,6 @@
 # Protocolo de anotación y formato del corpus (S2.4)
 
-Cómo anotar un capítulo de referencia y qué archivos lo forman. `musubi export-annotations` produce la versión `1` del formato y `musubi bench` (S3.6) la leerá.
+Cómo anotar un capítulo de referencia y qué archivos lo forman. `musubi export-annotations` produce la versión `1` del formato y [`musubi bench`](#medir) la lee.
 
 > El corpus vive **fuera del repositorio**, en la carpeta que indica `MUSUBI_GOLDEN_DIR`. Cada capítulo se nombra solo con un **alias**. Ningún título, texto, imagen ni ruta de un capítulo privado llega al repositorio, a los pull requests ni a los informes.
 
@@ -62,12 +62,14 @@ La exportación es una copia: lo que cambies después en Desktop no llega al cor
 | **Texto ilegible** | Su tipo normal y «No tiene texto». |
 | **Orden dudoso** | En manga, de derecha a izquierda y de arriba abajo dentro de cada viñeta. Si dos órdenes valen igual, elige uno y repite el criterio en todo el capítulo. |
 
-**Transcripción.** Escribe los caracteres y la puntuación tal como aparecen, incluidos `…`, `！？` y `ー`.
+**Transcripción.** Escribe los caracteres y la puntuación tal como aparecen.
 
 - No escribas el furigana.
 - No imites las columnas ni las líneas con espacios o saltos. En inglés, separa las palabras con un solo espacio. Si una palabra se parte con un guion al final de la línea, conserva el guion y pon un espacio detrás: `SOME- THING`. Es lo que escribe el lector, porque la imagen no distingue una palabra partida de `WELL-KNOWN`.
 - La medición compara el texto en Unicode NFC. En japonés no cuenta los espacios ni los saltos. En inglés, cada grupo de espacios, tabulaciones y saltos de línea equivale a un solo espacio, no se cuentan los del principio ni los del final, y un espacio de más o de menos entre palabras es un error. También lo es confundir mayúsculas y minúsculas: escribe las que se ven.
-- En inglés no importa la forma de algunos signos: `…` equivale a `...`, las comillas y los apóstrofos curvos (`“ ” ‘ ’`) a los rectos y cada raya (`–`, `—`, `―`) a un guion. Un signo que falta, sobra o es otro sí es un error. En japonés se decide en S3.6.
+- No importa la forma de algunos signos: `…` equivale a `...`, las comillas y los apóstrofos curvos (`“ ” ‘ ’`) a los rectos y cada raya (`–`, `—`, `―`) a un guion. Los signos, las cifras y las letras de ancho completo equivalen a los normales (`！？` y `!?`), y los signos dobles, a sus partes (`⁉` y `!?`, `‼` y `!!`). Los dibujados, como `❗`, `❓` o `❝`, cuentan como `!`, `?` y `"`. Un signo que falta, sobra o es otro sí es un error.
+- `〜` equivale a `～`. En japonés, `ー` no es una raya.
+- Los símbolos como `♥`, `♪` o `★` no se comparan: puedes escribirlos o no. `○` sí cuenta, porque sustituye letras en un texto censurado.
 - «No tiene texto» significa que lo has mirado y no hay nada que transcribir. Un campo vacío significa que falta hacerlo.
 
 ### Qué cuenta en cada medición (S3.6)
@@ -76,7 +78,7 @@ La exportación es una copia: lo que cambies después en Desktop no llega al cor
 |-----------|--------|
 | Página con `complete: false` | No entra en ninguna métrica |
 | Región `Ignore` | No es una referencia: no cuenta en cobertura, orden ni clasificación. Si el detector la marca, es un falso positivo |
-| Texto «No tiene texto» | Cuenta en detección, clasificación y orden, pero no en OCR |
+| Texto «No tiene texto», o que es solo símbolos | Cuenta en detección, clasificación y orden, pero no en OCR |
 | Viñeta de una región y tratamiento de fondo | No los usa ninguna métrica. El anotador no los pide |
 | Tipo de fondo | No se anota. La medición lo calcula con la regla del relleno plano (§6.4): es liso si más del 92 % del anillo que rodea el texto es uniforme. No distingue una trama de un degradado |
 
@@ -248,3 +250,38 @@ En el [registro del sprint](validacion/sprint-2.md) se anotan, sin títulos, rut
 1. Alias, partición, páginas, regiones y límites de cada muestra, y que está en `MUSUBI_GOLDEN_DIR`.
 2. Quién puede revisar el piloto editorial (S6.7).
 3. Qué se autoriza a usar en local y, por separado, qué texto y qué imágenes se pueden enviar a un proveedor (S5.6).
+
+## Medir
+
+`musubi bench` compara lo que calcula Musubi con las páginas que el manifiesto declara terminadas:
+
+```powershell
+cargo run --release --locked -p musubi-cli -- bench --dataset <corpus> --project <proyecto> --report <informe.json>
+```
+
+- `--dataset` es la carpeta que contiene `calibration/<alias>` y `evaluation/<alias>`, o la de un solo capítulo. Se comprueba que cada capítulo esté en su partición, que no se repitan los alias y que ninguna página con texto aparezca dos veces. Admite 100 capítulos, con 256 MiB de anotaciones en total, y no sigue enlaces.
+- `--project` indica los proyectos de los que se exportaron las páginas. Se repite una vez por proyecto. Solo se leen sus páginas, aunque abrir uno creado con una versión anterior de Musubi puede actualizar su formato, como hace `inspect`.
+- `--report` no puede quedar dentro del corpus ni de un proyecto, salvo en `exports`, y solo sustituye otro informe de `bench`.
+- Cada capítulo se copia y se procesa en la carpeta temporal del usuario, que no puede estar en OneDrive. La copia se borra al terminar, también si se cancela con Ctrl+C. Si se pulsa dos veces, o el proceso se corta, queda una carpeta cuyo nombre empieza por `musubi-bench-`: contiene las páginas y hay que borrarla a mano. La siguiente medición avisa si queda alguna.
+
+**Dos medidas.** Cada capítulo se procesa con el detector y otra vez con las cajas anotadas. Las métricas que terminan en `_with_reference_boxes` son de la segunda, donde una narración entra como texto fuera de un globo.
+
+| Métrica | Cajas |
+|---------|-------|
+| Detección y clasificación | Del detector |
+| Forma del globo y orden de lectura | Del detector, con lo que falta como error. Se informa también con las anotadas |
+| Máscara de texto (D7) | Anotadas, dentro de cada caja y antes de dilatar |
+| Lectura | Anotadas, para medir solo el lector. Se informa también con las del detector, y ahí un texto sin detectar es todo errores |
+
+Las viñetas no se miden.
+
+**El informe.** `groups` lleva un resultado por partición e idioma, que nunca se suman, y `chapters`, los recuentos de cada página. Incluye las versiones de los algoritmos, las huellas de los modelos y de la muestra y los segundos de cada capítulo, que en el primero de cada idioma incluyen cargar los modelos. Lleva el alias de cada capítulo y sus números de página, pero ni textos ni rutas ni nombres de archivo.
+
+- `outcomes`: cada métrica con su numerador, su denominador y su objetivo. `met` es `null` si no tiene objetivo o no había nada que medir.
+- `by_confidence`: qué se detectaría, o qué lecturas se darían por buenas, con otro umbral de confianza. Sirve para ajustarlos con la calibración. En la detección no baja de 0,30, el umbral con el que ya trabaja el detector.
+- `wrongly_cleanable`: texto protegido y detecciones falsas que se clasifican como limpiables, y los píxeles que se borrarían en los que no dudan: los de su máscara de texto dentro de la de su globo, si las dos son aptas.
+- `text_mask` separa los fondos lisos (`flat`) de los demás. `on_target` cuenta los textos que cumplen por sí solos los dos objetivos.
+- `balloons.masks`: cuántas máscaras de globo son aptas para limpiar y cuántos píxeles de esas quedan fuera de su globo. La forma se mide con todas, también las provisionales.
+- `failed_units`: unidades de cada etapa que fallaron o no se pudieron ejecutar; con las cajas anotadas, en `failed_units_with_reference_boxes`. Lo que les falta cuenta como error de Musubi, y la orden termina con 1.
+
+Ajusta los umbrales solo con `calibration` y mide después con `evaluation`. Un resultado con páginas dibujadas no sustituye al de capítulos reales.

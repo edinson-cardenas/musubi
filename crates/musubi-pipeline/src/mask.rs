@@ -6,6 +6,7 @@
 //!   programa y se guardan en gris de 8 bits, del tamaño de la página. Pueden
 //!   venir de otra persona.
 
+use std::fmt;
 use std::io::Cursor;
 
 use musubi_domain::stages::AdapterFailure;
@@ -120,26 +121,50 @@ pub enum MaskError {
 
 /// Comprueba una máscara de texto: `255` es texto y `0`, lo demás.
 pub fn validate_mask_png(bytes: &[u8], expected: PixelSize) -> Result<MaskStats, MaskError> {
-    let pixels = decode(bytes, expected)?;
-    let mut foreground_pixels = 0;
-    for (row, y) in pixels.chunks_exact(expected.width() as usize).zip(0..) {
-        for (&value, x) in row.iter().zip(0..) {
-            match value {
-                0 => {}
-                255 => foreground_pixels += 1,
-                _ => return Err(MaskError::InvalidPixel { x, y, value }),
-            }
-        }
-    }
+    let mask = TextMask::read(bytes, expected)?;
     Ok(MaskStats {
         width: expected.width(),
         height: expected.height(),
-        foreground_pixels,
+        foreground_pixels: mask.pixels.iter().filter(|value| **value != 0).count() as u64,
     })
 }
 
+/// Máscara de texto ya comprobada, como en [`validate_mask_png`].
+#[derive(Clone, PartialEq, Eq)]
+pub struct TextMask {
+    size: PixelSize,
+    pixels: Vec<u8>,
+}
+
+impl TextMask {
+    pub fn read(bytes: &[u8], expected: PixelSize) -> Result<Self, MaskError> {
+        let pixels = decode(bytes, expected)?;
+        for (row, y) in pixels.chunks_exact(expected.width() as usize).zip(0..) {
+            for (&value, x) in row.iter().zip(0..) {
+                if !matches!(value, 0 | 255) {
+                    return Err(MaskError::InvalidPixel { x, y, value });
+                }
+            }
+        }
+        Ok(Self {
+            size: expected,
+            pixels,
+        })
+    }
+
+    /// Hay texto en ese píxel. Fuera de la página, no.
+    pub fn is_set(&self, x: u32, y: u32) -> bool {
+        index(self.size, x, y).is_some_and(|index| self.pixels[index] != 0)
+    }
+}
+
+fn index(size: PixelSize, x: u32, y: u32) -> Option<usize> {
+    let is_inside = x < size.width() && y < size.height();
+    is_inside.then(|| y as usize * size.width() as usize + x as usize)
+}
+
 /// Máscara de globos: cada uno relleno con un gris distinto, y `0` fuera.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct BalloonMask {
     size: PixelSize,
     pixels: Vec<u8>,
@@ -172,6 +197,20 @@ impl BalloonMask {
             .unwrap_or_default()
     }
 
+    /// Gris de un píxel. Fuera de la página, `0`.
+    pub fn value(&self, x: u32, y: u32) -> u8 {
+        index(self.size, x, y).map_or(0, |index| self.pixels[index])
+    }
+
+    /// Píxeles de cada gris.
+    pub fn areas(&self) -> [u64; 256] {
+        let mut areas = [0; 256];
+        for &value in &self.pixels {
+            areas[usize::from(value)] += 1;
+        }
+        areas
+    }
+
     /// Valor en un punto. Fuera de la página, el del borde más cercano.
     fn value_at(&self, x: f32, y: f32) -> u8 {
         // La conversión a entero satura.
@@ -187,6 +226,23 @@ impl BalloonMask {
             present[usize::from(value)] = true;
         }
         (1..=u8::MAX).filter(move |value| present[usize::from(*value)])
+    }
+}
+
+// Los píxeles dibujan el texto de una página, que es privado (§8).
+impl fmt::Debug for TextMask {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TextMask")
+            .field("size", &self.size)
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for BalloonMask {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BalloonMask")
+            .field("size", &self.size)
+            .finish_non_exhaustive()
     }
 }
 

@@ -137,6 +137,7 @@ fn run(arguments: &[OsString], labels: &dyn Fn(&PageContent) -> Vec<DraftLabel>)
             // Sin las carpetas de OneDrive del equipo: el aviso no es de esta
             // prueba.
             locations: Locations::new(Vec::new(), |path| fs::canonicalize(path)),
+            temporary: std::env::temp_dir(),
             out: &mut Vec::new(),
             err: &mut err,
         },

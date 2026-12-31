@@ -1,6 +1,6 @@
 use std::ffi::OsStr;
 use std::fs;
-use std::io::{ErrorKind, Write};
+use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use clap::ArgMatches;
@@ -197,29 +197,45 @@ fn check_output(out: &Path) -> Result<(), CorpusError> {
             name: "--out".to_owned(),
         });
     }
-    // Una carpeta puede ser una unión a otra que sí está en un repositorio.
-    let real = absolute
-        .ancestors()
-        .find_map(|ancestor| fs::canonicalize(ancestor).ok());
-    let folders = || {
-        absolute
-            .ancestors()
-            .chain(real.iter().flat_map(|real| real.ancestors()))
-    };
-    let is_project = |folder: &Path| {
-        folder
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case(OsStr::new("musubi")))
-            || folder.join(PROJECT_DATABASE).is_file()
-    };
-    if folders().any(is_project) {
+    let folders = enclosing_folders(&absolute);
+    if folders.iter().any(|folder| is_project(folder)) {
         return Err(CorpusError::OutputInsideProject);
     }
     // En un árbol de trabajo adicional, `.git` es un archivo.
-    if folders().any(|folder| fs::symlink_metadata(folder.join(".git")).is_ok()) {
+    if folders
+        .iter()
+        .any(|folder| fs::symlink_metadata(folder.join(".git")).is_ok())
+    {
         return Err(CorpusError::OutputInRepository);
     }
     Ok(())
+}
+
+/// Proyectos que contienen una ruta, exista o no.
+pub(crate) fn enclosing_projects(path: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut folders = enclosing_folders(&std::path::absolute(path)?);
+    folders.retain(|folder| is_project(folder));
+    Ok(folders)
+}
+
+/// La ruta y todas las que la contienen, también por su ubicación real: una carpeta puede
+/// ser una unión a otra que sí está en un repositorio.
+fn enclosing_folders(absolute: &Path) -> Vec<PathBuf> {
+    let real = absolute
+        .ancestors()
+        .find_map(|ancestor| fs::canonicalize(ancestor).ok());
+    absolute
+        .ancestors()
+        .chain(real.iter().flat_map(|real| real.ancestors()))
+        .map(Path::to_owned)
+        .collect()
+}
+
+fn is_project(folder: &Path) -> bool {
+    folder
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case(OsStr::new("musubi")))
+        || folder.join(PROJECT_DATABASE).is_file()
 }
 
 fn annotate(content: &PageContent) -> PageAnnotation {

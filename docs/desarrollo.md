@@ -4,7 +4,7 @@ El workspace compila el binario `musubi` desde `crates/musubi-cli`. Rust 1.100.0
 
 | Ruta | Uso |
 |------|-----|
-| `crates/musubi-cli` | Entrada de la CLI. Comandos `init-models`, `run`, `inspect` y `export-annotations` |
+| `crates/musubi-cli` | Entrada de la CLI. Comandos `init-models`, `run`, `inspect`, `export-annotations` y `bench` |
 | `crates/musubi-domain` y `crates/musubi-pipeline` | Dominio puro y orquestación compartida |
 | `crates/musubi-store`, `musubi-ingest`, `musubi-vision`, `musubi-agents` y `musubi-typeset` | Persistencia y adaptadores de procesamiento |
 | `apps/musubi-desktop` | Editor de escritorio |
@@ -108,6 +108,7 @@ cargo run --locked -p musubi-cli -- export-annotations cap01.musubi --out <dir> 
 - Para reintentar una página de un PDF, repite la orden con otra copia del archivo. Las páginas ya importadas se comparan con las guardadas y ninguna puede haber cambiado. Un PDF con contraseña de apertura se rechaza.
 - No se puede cancelar a mitad de una página de PDF: Ctrl+C espera a que termine y un segundo Ctrl+C cierra el proceso. Un PDF malicioso puede tardar muchísimo en una sola página, o agotar la memoria y cerrar Musubi sin indicar qué página es, y volverá a ocurrir al repetir la orden. Lo ya importado se conserva.
 - `export-annotations` guarda las anotaciones como capítulo de referencia. `--out` no puede estar en un repositorio de Git ni en un proyecto. El formato está en [docs/anotacion.md](anotacion.md).
+- `bench` mide las etapas locales con uno o varios capítulos de referencia. Se explica en [docs/anotacion.md](anotacion.md#medir).
 - La cantidad de páginas se fija al empezar a importar. Para prescindir de una o importar otra cantidad, crea otro proyecto.
 - `--from` y `--until` limitan las etapas que se pueden ejecutar, incluida `ingest`. No repiten lo que está vigente.
 - `detect` usa ONNX Runtime y el modelo `comic-detector` de `models/downloads`, desde la carpeta de trabajo, y solo los carga si queda alguna página por detectar. Si faltan, `run` importa y exporta igual, explica cómo instalarlos y termina con 0, o con 1 si `--from` o `--until` piden un intervalo que incluye la etapa. Un archivo dañado o que no carga termina con 1.

@@ -184,7 +184,7 @@ fn is_idle(slot: &Arc<Slot>) -> bool {
 
 /// Decodifica un PNG cuya cabecera ya se comprobó, así que cabe en el límite de
 /// una página.
-fn decode_png(png: &[u8], size: PixelSize) -> Result<OwnedImage, WorkImageFailure> {
+pub(crate) fn decode_png(png: &[u8], size: PixelSize) -> Result<OwnedImage, WorkImageFailure> {
     let damaged = |_| WorkImageFailure::Damaged;
     let mut decoder = Decoder::new(Cursor::new(png));
     decoder.set_transformations(Transformations::IDENTITY);

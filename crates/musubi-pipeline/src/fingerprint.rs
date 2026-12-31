@@ -70,7 +70,6 @@
 use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
 
-use musubi_domain::order::READING_ORDER_VERSION;
 use musubi_domain::{
     ChapterContent, CulturalNote, Fingerprint, MaskRef, NoteAnchor, NoteDestination,
     NoteDisposition, OptionalField, PageContent, PageId, Panel, Rect, RegionId, RegionKind,
@@ -987,7 +986,7 @@ impl<'a> Planner<'a> {
         // La versión de la etapa es la del segmentador. Las reglas que asocian y numeran
         // tienen la suya.
         h.text("reading-order");
-        h.text(READING_ORDER_VERSION);
+        h.text(self.config.reading_order_version());
         hash_page_image(h, page);
         for region_id in page.page.region_sequence() {
             h.text("region-sequence");

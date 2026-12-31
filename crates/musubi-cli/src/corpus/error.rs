@@ -125,6 +125,10 @@ pub enum CorpusError {
     OutputInsideProject,
     #[error("--out está dentro de un repositorio de Git")]
     OutputInRepository,
+    #[error("las máscaras de la página {page} cambiaron mientras se usaban")]
+    MasksChanged { page: u32 },
+    #[error("la lectura se canceló")]
+    Cancelled,
     #[error(transparent)]
     Project(#[from] StoreError),
 }

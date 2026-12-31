@@ -165,10 +165,11 @@ pub(crate) fn save(
         }),
         unavailable_stages: unavailable.iter().copied().map(stage_name).collect(),
     };
-    write(path, &report).map_err(|error| CommandError::SaveReport { kind: error.kind() })
+    write_json(path, &report).map_err(|error| CommandError::SaveReport { kind: error.kind() })
 }
 
-fn write(path: &Path, report: &Report) -> std::io::Result<()> {
+/// Guarda un informe entero o no lo guarda.
+pub(crate) fn write_json(path: &Path, report: &impl Serialize) -> std::io::Result<()> {
     let folder = path
         .parent()
         .filter(|folder| !folder.as_os_str().is_empty())
@@ -180,7 +181,7 @@ fn write(path: &Path, report: &Report) -> std::io::Result<()> {
 }
 
 /// Escribe el informe completo junto a su destino.
-fn write_temporary(folder: &Path, report: &Report) -> std::io::Result<NamedTempFile> {
+fn write_temporary(folder: &Path, report: &impl Serialize) -> std::io::Result<NamedTempFile> {
     let mut temporary = tempfile::Builder::new()
         .prefix(TEMPORARY_PREFIX)
         .tempfile_in(folder)?;
