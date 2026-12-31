@@ -75,6 +75,23 @@ it("mientras detecta se ve por dónde va y solo se puede cancelar", async () => 
   expect(detector.snapshot().outcome).toBeNull();
 });
 
+it("al empezar otra detección no se anuncia el resultado anterior", async () => {
+  await detector.detect();
+  expect(detector.snapshot().outcome).not.toBeNull();
+  const seen: { busy: boolean; outcome: unknown }[] = [];
+  detector.subscribe(() => {
+    const { busy, outcome } = detector.snapshot();
+    seen.push({ busy, outcome });
+  });
+  let finish = (_: DetectView) => {};
+  vi.spyOn(backend, "detect").mockReturnValue(new Promise((resolve) => (finish = resolve)));
+  const detecting = detector.detect();
+  finish(result());
+  await detecting;
+  expect(seen.filter(({ busy, outcome }) => busy && outcome !== null)).toEqual([]);
+  expect(seen.some(({ busy, outcome }) => !busy && outcome !== null)).toBe(true);
+});
+
 it("si no se puede empezar se explica, sin dejar el resultado anterior", async () => {
   await detector.detect();
   expect(detector.snapshot().outcome).not.toBeNull();

@@ -75,7 +75,8 @@ export abstract class Work<Step, Outcome, State extends WorkState<Step, Outcome>
   protected async run(work: () => Promise<void>): Promise<void> {
     if (this.#state.busy) return;
     this.#cancelled = false;
-    this.#change({ busy: true, error: null });
+    // El resultado anterior deja de valer en cuanto empieza otro trabajo.
+    this.#change({ busy: true, error: null, outcome: null });
     this.#running = this.#settle(work);
     await this.#running;
   }

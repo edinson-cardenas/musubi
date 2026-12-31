@@ -88,6 +88,19 @@ it("si no se llegó a crear, el formulario sigue abierto", async () => {
   expect(session.snapshot().project).toBeNull();
 });
 
+it("no anuncia el resultado mientras sigue ocupado", async () => {
+  await prepare();
+  vi.spyOn(backend, "createProject").mockResolvedValue(result());
+  const seen: { busy: boolean; outcome: unknown }[] = [];
+  importer.subscribe(() => {
+    const { busy, outcome } = importer.snapshot();
+    seen.push({ busy, outcome });
+  });
+  await importer.create(REQUEST);
+  expect(seen.filter(({ busy, outcome }) => busy && outcome !== null)).toEqual([]);
+  expect(seen.some(({ busy, outcome }) => !busy && outcome !== null)).toBe(true);
+});
+
 it("durante la importación se ve el avance y solo se puede cancelar", async () => {
   await prepare();
   let finish = (_: ImportView) => {};

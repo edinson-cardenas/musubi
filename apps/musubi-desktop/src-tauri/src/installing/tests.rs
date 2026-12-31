@@ -29,7 +29,7 @@ fn names(view: &ModelsView) -> Vec<&str> {
 }
 
 fn missing(folder: &ModelFolder) -> Result<ModelsView, CommandError> {
-    view(folder.missing_models())
+    Ok(view(folder.missing_models().map_err(explain)?))
 }
 
 fn good(_: Download<'_>) -> Result<Body, InstallError> {
@@ -89,12 +89,12 @@ fn a_damaged_model_is_told_before_accepting_and_cancelling_does_not_hide_it() {
     install_from(&folder, good, &cancel, |_| {}).unwrap();
     fs::write(directory.0.join("downloads/second"), b"bad").unwrap();
     assert_eq!(names(&missing(&folder).unwrap()), Vec::<&str>::new());
-    let planned = view(folder.models_to_install(&cancel)).unwrap();
+    let planned = view(folder.models_to_install(&cancel).unwrap());
     assert_eq!((names(&planned), planned.megabytes), (vec!["second"], 1));
     cancel.cancel();
     let done = install_from(&folder, good, &cancel, |_| {}).unwrap();
     assert!(done.is_none());
-    let planned = unless_cancelled(view(folder.models_to_install(&cancel)), &cancel);
+    let planned = unless_cancelled(folder.models_to_install(&cancel), &cancel);
     assert!(planned.unwrap().is_none());
 }
 

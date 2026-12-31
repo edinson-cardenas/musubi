@@ -26,12 +26,14 @@ type Body = Box<dyn Read>;
 
 /// Qué falta por instalar. Es rápido, pero no nota un archivo dañado.
 pub fn read() -> Result<ModelsView, CommandError> {
-    view(folder()?.missing_models())
+    let missing = folder()?.missing_models().map_err(explain)?;
+    Ok(view(missing))
 }
 
 /// Lo que se descargará si el usuario acepta, también lo dañado. `None` si se canceló.
 pub fn plan(cancel: &CancellationToken) -> Result<Option<ModelsView>, CommandError> {
-    unless_cancelled(view(folder()?.models_to_install(cancel)), cancel)
+    let missing = folder()?.models_to_install(cancel);
+    Ok(unless_cancelled(missing, cancel)?.map(view))
 }
 
 /// Instala lo que falte o esté dañado. `None` si se canceló.
@@ -74,39 +76,40 @@ fn install_from(
             on_progress(step);
         }
     });
-    unless_cancelled(installed.map_err(explain), cancel)
+    unless_cancelled(installed, cancel)
 }
 
+/// Un fallo de verdad se explica aunque se hubiera pedido parar; solo cancelar
+/// de verdad cuenta como cancelación.
 fn unless_cancelled<T>(
-    result: Result<T, CommandError>,
+    result: Result<T, InstallError>,
     cancel: &CancellationToken,
 ) -> Result<Option<T>, CommandError> {
     match result {
-        Err(_) if cancel.is_cancelled() => Ok(None),
-        other => other.map(Some),
+        Ok(_) if cancel.is_cancelled() => Ok(None),
+        Ok(value) => Ok(Some(value)),
+        Err(error) if error.failure() == InstallFailure::Cancelled => Ok(None),
+        Err(error) => Err(explain(error)),
     }
 }
 
 fn explain(error: InstallError) -> CommandError {
-    if error.failure() != InstallFailure::Cancelled {
-        // Su texto no lleva rutas ni direcciones.
-        tracing::warn!("no se pudieron instalar los modelos: {error:#}");
-    }
+    // Su texto no lleva rutas ni direcciones.
+    tracing::warn!("no se pudieron instalar los modelos: {error:#}");
     CommandError::install(error.failure())
 }
 
-fn view(missing: Result<Vec<MissingModel>, InstallError>) -> Result<ModelsView, CommandError> {
-    let missing = missing.map_err(explain)?;
+fn view(missing: Vec<MissingModel>) -> ModelsView {
     let bytes = missing.iter().map(|model| model.bytes).sum();
     let items = missing.into_iter().map(|model| ModelItem {
         name: model.id,
         license: model.license,
         license_url: model.license_url,
     });
-    Ok(ModelsView {
+    ModelsView {
         megabytes: megabytes(bytes),
         missing: items.collect(),
-    })
+    }
 }
 
 fn folder() -> Result<ModelFolder, CommandError> {

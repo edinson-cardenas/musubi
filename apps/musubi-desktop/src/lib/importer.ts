@@ -60,7 +60,7 @@ export class Importer extends Work<ImportStep, Outcome, ImporterState> {
       if (!created) return;
       const { project, ...outcome } = created;
       await this.#session.adopt(project);
-      this.set({ draft: null, outcome });
+      this.conclude({ draft: null, outcome });
     });
   }
 
@@ -70,7 +70,7 @@ export class Importer extends Work<ImportStep, Outcome, ImporterState> {
       if (!completed) return;
       const { project, ...outcome } = completed;
       await this.#session.update(project);
-      this.set({ outcome });
+      this.conclude({ outcome });
     });
   }
 

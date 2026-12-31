@@ -79,7 +79,10 @@ it("no hay ningún estado que anuncie el resultado mientras sigue ocupado", asyn
 it("no da la instalación por buena si la comprobación ve que falta algo o falla", async () => {
   vi.spyOn(backend, "planModels").mockResolvedValue(absent);
   vi.spyOn(backend, "installModels").mockResolvedValue(true);
-  const read = vi.spyOn(backend, "readModels").mockResolvedValue(absent);
+  const read = vi.spyOn(backend, "readModels");
+
+  // La comprobación aún ve algo pendiente.
+  read.mockResolvedValue(absent);
   await installer.prepare();
   await installer.answer(true);
   expect(installer.snapshot()).toMatchObject({
@@ -88,11 +91,30 @@ it("no da la instalación por buena si la comprobación ve que falta algo o fall
     outcome: null,
   });
 
+  // La comprobación falla: no se puede dar nada por instalado.
+  read.mockResolvedValueOnce(none);
+  await installer.check();
+  expect(installer.snapshot()).toMatchObject({ missing: false, outcome: null });
   read.mockRejectedValueOnce(error("open"));
   await installer.prepare();
   await installer.answer(true);
   expect(installer.snapshot()).toMatchObject({ busy: false, outcome: null });
   expect(installer.snapshot().error?.code).toBe("open");
+});
+
+it("al empezar otro trabajo no se anuncia el resultado anterior", async () => {
+  vi.spyOn(backend, "planModels").mockResolvedValue(absent);
+  vi.spyOn(backend, "installModels").mockResolvedValue(true);
+  await installer.prepare();
+  await installer.answer(true);
+  expect(installer.snapshot().outcome).toBe("installed");
+  const seen: { busy: boolean; outcome: string | null }[] = [];
+  installer.subscribe(() => {
+    const { busy, outcome } = installer.snapshot();
+    seen.push({ busy, outcome });
+  });
+  await installer.prepare();
+  expect(seen.filter(({ busy, outcome }) => busy && outcome !== null)).toEqual([]);
 });
 
 it("mientras instala se ve por dónde va, y al cancelar no se da por instalado", async () => {

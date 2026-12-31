@@ -88,6 +88,25 @@ fn the_console_output_follows_the_manifest_order() {
     assert!(installed < verified, "{lines:?}");
 }
 
+/// La verificación también cuenta en el orden del manifiesto.
+#[test]
+fn the_verification_output_follows_the_manifest_order() {
+    let workspace = tempfile::tempdir().unwrap();
+    let path = workspace.path().join("manifest.toml");
+    fs::write(&path, entry("second", false) + &entry("first", false)).unwrap();
+    let manifest = manifest::load(&path).unwrap();
+    let downloads = workspace.path().join("downloads");
+    fs::create_dir(&downloads).unwrap();
+    fs::write(downloads.join("first"), b"abc").unwrap();
+
+    let mut output = Vec::new();
+    assert!(!verify(&manifest, &downloads, &mut output));
+    let text = String::from_utf8(output).unwrap();
+    let missing = text.find("second: ausente (requerido)").unwrap();
+    let verified = text.find("first: verificado").unwrap();
+    assert!(missing < verified, "{text}");
+}
+
 #[test]
 fn mocked_install_checks_hash_replaces_old_resource_and_reuses_verified_file() {
     let workspace = tempfile::tempdir().unwrap();
@@ -421,6 +440,14 @@ fn models_that_could_not_be_used_here_are_not_offered() {
     // Tampoco se ofrecen para descargar ni se descargan.
     assert_eq!(write(entry("model", false) + &library_entry(other)), 0);
     let folder = folder(workspace.path());
+    // Un temporal abandonado se limpia también cuando no hay nada que instalar.
+    let downloads = workspace.path().join("downloads");
+    fs::create_dir(&downloads).unwrap();
+    let leftover = downloads.join(".musubi-model-old");
+    fs::File::create(&leftover)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(2 * 60 * 60))
+        .unwrap();
     let mut output = Vec::new();
     let complete = folder
         .verify_models(&CancellationToken::new(), |event| {
@@ -440,4 +467,5 @@ fn models_that_could_not_be_used_here_are_not_offered() {
             |_| {},
         )
         .unwrap();
+    assert!(!leftover.exists());
 }
