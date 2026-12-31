@@ -10,7 +10,7 @@
 **Traduce y rotula manga al español sin perder el arte original**
 
 <img alt="Estado de la CI" src="https://img.shields.io/github/actions/workflow/status/edinson-cardenas/musubi/ci.yml?branch=main&label=CI&style=for-the-badge">
-<img alt="Avance: 19 de 47 tareas" src="https://img.shields.io/badge/avance-19%20de%2047-ff8a3c?style=for-the-badge">
+<img alt="Avance: 19 de 48 tareas" src="https://img.shields.io/badge/avance-19%20de%2048-ff8a3c?style=for-the-badge">
 <img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-10668c?style=for-the-badge">
 <img alt="Licencia MIT o Apache 2.0" src="https://img.shields.io/badge/licencia-MIT%20%7C%20Apache--2.0-5a1a5c?style=for-the-badge">
 

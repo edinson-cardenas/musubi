@@ -260,3 +260,28 @@ Acierto es un IoU de 0,9 o más; en las viñetas sin marco, de 0,6.
 - Si el editor fija un tipo, se ejecuta y después lo libera, la duda no se conoce hasta la siguiente ejecución. Mientras tanto la región no se limpia.
 - S4.2, S5.3 y S6.4: los requisitos sobre `can_clean`, la duda de `classify` y las etapas vigentes están en el plan.
 - S3.6: el coste por región crece con la página, porque se vuelve a planificar tras cada confirmación, y cada región lee de nuevo sus dos máscaras y las detecciones. Solo se nota con miles de regiones.
+
+## Velocidad: medida y apertura de proyectos
+
+**Medida** (2026-12-30, Intel Core i5-13420H, `release`, una copia de `cap-01` y solo tiempos). Procesar sus 21 páginas hasta la clasificación tarda 25 s; entre repeticiones, de 20 a 32 s. Repetir la orden sin cambios tarda 0,6 s.
+
+| Etapa | Tiempo |
+|---|---|
+| Detección, casi todo el modelo | 16 s |
+| Globos | 4,8 s |
+| Viñetas y orden | 2,3 s |
+| Clasificación, local y efectiva | 2,1 s |
+
+- Volver a planificar tras cada confirmación, pendiente en S3.3 y S3.4, cuesta menos de 0,2 s en total. No se cambia: solo puede notarse con miles de regiones por página, y eso no se ha medido.
+- Dar 6 u 8 hilos al modelo en vez de 4 no acelera. Con cuatro tareas a la vez en lugar de dos se gana un 6 %, dentro de la variación entre repeticiones y con más páginas en memoria. Se mantienen los valores por defecto.
+- Para acelerar un capítulo queda la detección, es decir, los aceleradores, que siguen siendo opcionales. Los demás tiempos no se han intentado reducir.
+
+**Cambio.** Al abrir un proyecto o una serie se compara su esquema con el que crean las migraciones. Ese esquema de referencia se construía en cada apertura y ahora se calcula una vez por proceso para cada tipo y versión. Cada base se sigue leyendo y comparando entera en cada apertura, y `quick_check` no cambia.
+
+- En una prueba con 128 aperturas, abrir un proyecto pequeño baja de 29 a 21 ms. En la aplicación la diferencia apenas se nota; la ganancia está en las pruebas.
+- La ejecución de todas las pruebas, sin contar la compilación, baja de 214 a 125 s.
+- El coste de `quick_check` y de leer el esquema en un proyecto grande, pendiente en S1.2, sigue sin medirse.
+- Código final: 1412 pruebas correctas, 0 fallos y 15 omitidas. Formato, Clippy, documentación y Cargo Deny correctos.
+- Errores introducidos a propósito que las pruebas detectan: guardar el resultado de la comparación, guardar solo los aciertos, olvidar el tipo o la versión y tomar como referencia la primera base abierta.
+
+**Revisiones.** `spec-conformance`, `rust-quality` y `test-qa` aprueban en la primera ronda. A propuesta de `test-qa` se añadió la prueba de una base manipulada que se abre antes que cualquier otra de su versión, y a propuesta de `rust-quality`, la de las versiones sin referencia.
