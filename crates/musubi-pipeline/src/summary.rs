@@ -30,6 +30,9 @@ pub struct Overview {
     /// Regiones y viñetas activas.
     pub regions: usize,
     pub panels: usize,
+    /// Regiones que ya se pueden limpiar: su tipo lo permite sin dudas, sus máscaras
+    /// son aptas y todo está vigente (§5, §6.4).
+    pub cleanable: usize,
     /// Notas activas. Cada una cuenta en la página de su anclaje.
     pub notes: usize,
     /// Unidades de cada etapa por su estado frente a las entradas actuales,
@@ -179,11 +182,10 @@ impl Orchestrator {
         Ok(summarize(
             &snapshot,
             &imports(content, &slots, &states),
-            planner.settings(),
+            &planner,
             &plan,
             &reviews,
             &assets,
-            &states,
         ))
     }
 }
@@ -332,13 +334,13 @@ impl Counters {
 fn summarize(
     snapshot: &ChapterSnapshot,
     imports: &[PageImport],
-    settings: Settings,
+    planner: &Planner<'_>,
     plan: &[UnitPlan],
     reviews: &[ReviewState],
     assets: &AssetReport,
-    states: &UnitStates,
 ) -> ProjectSummary {
     let content = &snapshot.content;
+    let settings = planner.settings();
     let source_images: BTreeMap<PageId, String> = content
         .pages
         .iter()
@@ -379,14 +381,20 @@ fn summarize(
             .conflicts
             .get(&page.page.id())
             .map_or(0, count_conflicts);
+        let cleanable = page
+            .regions
+            .iter()
+            .filter(|region| planner.can_clean(region.id()))
+            .count();
         counters.add(&[page.page.id()], |overview| {
             overview.regions += page.regions.len();
             overview.panels += page.panels.len();
+            overview.cleanable += cleanable;
             overview.conflicts += conflicts;
             let regions = page
                 .regions
                 .iter()
-                .flat_map(|region| region_issues(region, states));
+                .flat_map(|region| region_issues(planner, region));
             let panels = stale_panels(page).map(|_| Issue::StaleHumanField);
             for issue in regions.chain(panels) {
                 *overview.issues.entry(issue).or_default() += 1;
@@ -427,7 +435,7 @@ fn summarize(
         });
         let issues = match (site.note, site.region) {
             (Some(note), _) => note_issues(content, settings, note),
-            (None, Some(region)) => region_issues(region, states).into_iter().collect(),
+            (None, Some(region)) => region_issues(planner, region).into_iter().collect(),
             (None, None) => Vec::new(),
         };
         let item = queue_item(review, &site, issues);

@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+# Cada trabajo compila desde cero: la compilación incremental solo añade tiempo.
+env:
+  CARGO_INCREMENTAL: '0'
+
 # La protección de `main` exige `rust`, que solo se aprueba si lo hacen los
 # demás trabajos.
 jobs:
@@ -32,15 +36,39 @@ jobs:
         run: cargo check --locked --workspace --exclude musubi-desktop
       - name: Ejecutar Clippy
         run: cargo clippy --locked --workspace --exclude musubi-desktop --all-targets --all-features -- -D warnings
+      - name: Comprobar inferencia CPU con ONNX Runtime
+        run: ./scripts/test-s0-inference.ps1
+
+  # Las pruebas de `musubi-pipeline` tardan tanto como las de los demás crates
+  # juntas. `resto` excluye en vez de enumerar para incluir los crates nuevos.
+  pruebas:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - grupo: pipeline
+            crates: -p musubi-pipeline
+          - grupo: resto
+            crates: --workspace --exclude musubi-desktop --exclude musubi-pipeline
+    name: pruebas (${{ matrix.grupo }})
+    runs-on: windows-2025
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Obtener el código
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Instalar los recursos del manifiesto
         run: cargo run --locked --quiet -p musubi-cli -- init-models
       - name: Ejecutar pruebas
         env:
           MUSUBI_S0_DRAFT_ARTIFACT_DIR: ${{ runner.temp }}/musubi-s0-draft
-        run: cargo test --locked --workspace --exclude musubi-desktop
-      - name: Comprobar inferencia CPU con ONNX Runtime
-        run: ./scripts/test-s0-inference.ps1
+        run: cargo test --locked ${{ matrix.crates }}
       - name: Conservar el borrador sintético y su evidencia
+        if: matrix.grupo == 'resto'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: s0-draft
@@ -113,7 +141,7 @@ jobs:
 
   rust:
     if: always()
-    needs: [crates, dependencias, escritorio]
+    needs: [crates, pruebas, dependencias, escritorio]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

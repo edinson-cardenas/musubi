@@ -1,10 +1,10 @@
 //! Incidencias de una región: las guardadas y las que se calculan al leer.
 //!
-//! `MissingTextMask` y `MissingBubbleMask` no se guardan. Dependen solo del tipo,
-//! de la máscara y de su unidad, y así están siempre al día tras confirmar una
-//! unidad, editar, deshacer, reconciliar o cambiar el tipo automático, sin
-//! escribir nada ni afectar a ninguna aprobación. Las de una nota y una viñeta
-//! también se calculan al resumir el proyecto.
+//! `MissingTextMask`, `MissingBubbleMask` y `LowKindConfidence` no se guardan.
+//! Dependen solo del tipo, de las máscaras y de sus unidades, y así están siempre al
+//! día tras confirmar una unidad, editar, deshacer, reconciliar o cambiar el tipo
+//! automático, sin escribir nada ni afectar a ninguna aprobación. Las de una nota y
+//! una viñeta también se calculan al resumir el proyecto.
 
 use std::collections::BTreeSet;
 
@@ -12,25 +12,32 @@ use musubi_domain::{
     Issue, MaskRef, OptionalField, StageKind, TextRegion, Tracked, UnitScope, UnitStatus,
 };
 
-use crate::unit::{UnitKey, UnitStates};
+use crate::fingerprint::Planner;
+use crate::unit::UnitKey;
 
-pub(crate) fn region_issues(region: &TextRegion, states: &UnitStates) -> BTreeSet<Issue> {
+pub(crate) fn region_issues(planner: &Planner<'_>, region: &TextRegion) -> BTreeSet<Issue> {
+    let missing = |mask, stage| {
+        let unit = UnitKey::new(stage, UnitScope::Region(region.id()));
+        let status = planner.stored(&unit).map(|unit| unit.state.status);
+        is_missing(region, mask, status)
+    };
     let mut issues = region.issues().clone();
-    for (issue, mask, stage) in [
+    for (issue, present) in [
         (
             Issue::MissingTextMask,
-            region.text_mask(),
-            StageKind::Detect,
+            missing(region.text_mask(), StageKind::Detect),
         ),
         (
             Issue::MissingBubbleMask,
-            region.bubble_mask(),
-            StageKind::BubbleSeg,
+            missing(region.bubble_mask(), StageKind::BubbleSeg),
+        ),
+        // La decisión del editor resuelve la duda; aprobar la región, no (§4.4).
+        (
+            Issue::LowKindConfidence,
+            planner.has_cleaning_doubt(region) == Some(true),
         ),
     ] {
-        let unit = UnitKey::new(stage, UnitScope::Region(region.id()));
-        let status = states.get(&unit).map(|unit| unit.state.status);
-        if is_missing(region, mask, status) {
+        if present {
             issues.insert(issue);
         } else {
             issues.remove(&issue);

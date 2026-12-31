@@ -27,6 +27,7 @@ pub(super) fn check(
 ) -> Result<PixelSize, PageFailure> {
     let limits = Limits {
         image: limits.image.saturating_mul(EMBEDDED_IMAGES),
+        side: limits.side.saturating_mul(EMBEDDED_IMAGES as u32),
         coefficients: limits.coefficients.saturating_mul(EMBEDDED_IMAGES),
         ..*limits
     };

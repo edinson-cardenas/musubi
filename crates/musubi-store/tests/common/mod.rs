@@ -573,6 +573,57 @@ pub fn rows(root: &Path, without: &[&str]) -> BTreeMap<String, Vec<String>> {
     tables.into_iter().map(dump).collect()
 }
 
+/// Devuelve `work_units` a su forma de la versión 6, sin el resultado
+/// `cleaning_doubt`, y conserva sus filas y sus disparadores. El SQL es el de
+/// las migraciones 1 y 2, literal: el almacén compara el texto.
+fn remove_cleaning_doubt(connection: &rusqlite::Connection) {
+    let triggers = ["insert", "update", "delete"].map(|kind| -> String {
+        connection
+            .query_row(
+                "SELECT sql FROM sqlite_schema WHERE name = ?1",
+                [format!("ingest_units_{kind}")],
+                |row| row.get(0),
+            )
+            .unwrap()
+    });
+    connection
+        .execute_batch(&format!(
+            "PRAGMA foreign_keys = OFF;
+             CREATE TEMP TABLE saved AS SELECT * FROM work_units;
+             DROP TABLE work_units;
+             {WORK_UNITS_V6}
+             INSERT INTO work_units
+             SELECT stage, scope, status, input_key, revision,
+                    result_kind, result_max_chars, result_digest FROM saved;
+             DROP TABLE saved;
+             {};
+             PRAGMA foreign_keys = ON;",
+            triggers.join(";\n")
+        ))
+        .unwrap();
+}
+
+const WORK_UNITS_V6: &str = "CREATE TABLE work_units (
+    stage TEXT NOT NULL CHECK (stage IN (
+        'ingest', 'detect', 'bubble_seg', 'panels_order', 'classify', 'ocr', 'bible',
+        'effective_classification', 'clean', 'budget', 'translate', 'resolve_notes',
+        'sfx_anchor', 'typeset', 'export')),
+    scope TEXT NOT NULL,
+    status TEXT NOT NULL
+        CHECK (status IN ('pending', 'current', 'stale', 'failed', 'skipped', 'uncertain')),
+    input_key BLOB CHECK (input_key IS NULL OR length(input_key) = 32),
+    revision INTEGER NOT NULL REFERENCES revisions(revision),
+    PRIMARY KEY (stage, scope)
+) STRICT, WITHOUT ROWID;
+ALTER TABLE work_units ADD COLUMN result_kind TEXT NOT NULL DEFAULT 'none'
+    CHECK (result_kind IN ('none', 'max_chars', 'digest'));
+ALTER TABLE work_units ADD COLUMN result_max_chars INTEGER
+    CHECK (result_max_chars IS NULL
+           OR (result_kind = 'max_chars' AND result_max_chars BETWEEN 1 AND 4294967295));
+ALTER TABLE work_units ADD COLUMN result_digest BLOB
+    CHECK ((result_kind = 'digest') = (result_digest IS NOT NULL)
+           AND (result_digest IS NULL OR length(result_digest) = 32));";
+
 /// Quita el rol `detections` de `work_unit_outputs`, como era hasta la versión
 /// 5, y conserva sus filas y sus disparadores.
 fn remove_detections_role(connection: &rusqlite::Connection) {
@@ -605,12 +656,15 @@ fn remove_detections_role(connection: &rusqlite::Connection) {
         .unwrap();
 }
 
-/// Devuelve la base a una versión del esquema, de la 1 a la 5. Al abrirla, el
+/// Devuelve la base a una versión del esquema, de la 1 a la 6. Al abrirla, el
 /// almacén exige que sus tablas coincidan exactamente con las de esa versión,
 /// así que la prueba parte de una base auténtica.
 pub fn downgrade(root: &Path, version: i64) {
     let connection = rusqlite::Connection::open(root.join(PROJECT_DATABASE)).unwrap();
-    remove_detections_role(&connection);
+    remove_cleaning_doubt(&connection);
+    if version <= 5 {
+        remove_detections_role(&connection);
+    }
     if version >= 4 {
         if version == 4 {
             connection

@@ -218,13 +218,23 @@ fn execute(input: &StageInput<'_>) -> ChainOutcome {
             parts.extend(setting(input, StageKind::Bible, "respuesta").map(str::to_owned));
             result(UnitResult::Digest(digest(&parts)))
         }
-        (UnitScope::Region(_), StageKind::EffectiveClassification) => {
+        (UnitScope::Region(id), StageKind::EffectiveClassification) => {
             // Confirma el tipo guardado, salvo que el ajuste simule una
             // sugerencia de la biblia.
+            let doubt = || {
+                let classified = input
+                    .dependencies
+                    .iter()
+                    .find(|dependency| dependency.key.stage == StageKind::Classify);
+                !region_of(input, *id).1.kind().is_protected()
+                    && classified.is_none_or(|classified| {
+                        classified.result != UnitResult::CleaningDoubt(false)
+                    })
+            };
             result(
                 match setting(input, StageKind::EffectiveClassification, "sugerencia") {
                     Some(kind) => UnitResult::Digest(digest(&[kind.to_owned()])),
-                    None => UnitResult::None,
+                    None => UnitResult::CleaningDoubt(doubt()),
                 },
             )
         }
@@ -387,14 +397,19 @@ fn panels_order(input: &StageInput<'_>, page: PageId) -> ChainOutcome {
     })
 }
 
+/// Los ajustes `tipo` y `duda` cambian lo que se propone para el globo de la página 1.
 fn classify(input: &StageInput<'_>, id: RegionId) -> ChainOutcome {
     let (page, region) = region_of(input, id);
-    let kind = match (is_upper(region), page.page.number().get()) {
+    let position = (is_upper(region), page.page.number().get());
+    let has = |name| position == (true, 1) && setting(input, StageKind::Classify, name).is_some();
+    let doubt = has("duda");
+    let kind = match position {
+        (true, 1) if has("tipo") => RegionKind::NarrationBox,
         (true, _) => RegionKind::DialogueBubble,
         (false, 1) => RegionKind::SfxFloating,
         (false, _) => RegionKind::BackgroundText,
     };
-    writes(move |writer, _| {
+    let mut outcome = writes(move |writer, _| {
         writer.update_region(id, |region| {
             let _ = region.kind_mut().propose(proposal(kind));
             if kind == RegionKind::BackgroundText {
@@ -404,7 +419,9 @@ fn classify(input: &StageInput<'_>, id: RegionId) -> ChainOutcome {
             }
             Ok(())
         })
-    })
+    });
+    outcome.result = UnitResult::CleaningDoubt(doubt);
+    outcome
 }
 
 fn ocr(input: &StageInput<'_>, id: RegionId) -> ChainOutcome {
@@ -425,7 +442,7 @@ fn ocr(input: &StageInput<'_>, id: RegionId) -> ChainOutcome {
     })
 }
 
-/// Con este ajuste el arte limpio no depende de la página.
+/// Con este ajuste el arte limpio no depende de la página ni de sus tipos.
 pub const FIXED_ART: &str = "arte-fijo";
 
 /// Bytes que se añaden al arte limpio, para medir con recursos grandes.
@@ -464,7 +481,9 @@ fn clean(input: &StageInput<'_>, id: PageId) -> ChainOutcome {
             content.push_str(&format!("{:?}", region.geometry().value()));
         }
     }
-    content.push_str(&dependency(input, StageKind::EffectiveClassification));
+    if setting(input, StageKind::Clean, FIXED_ART).is_none() {
+        content.push_str(&dependency(input, StageKind::EffectiveClassification));
+    }
     if let Some(bytes) = setting(input, StageKind::Clean, ART_BYTES) {
         content.push_str(&" ".repeat(bytes.parse().unwrap()));
     }

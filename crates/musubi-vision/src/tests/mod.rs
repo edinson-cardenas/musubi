@@ -2,6 +2,7 @@
 //! biblioteca, los hilos y los modelos abiertos, que son únicos por proceso.
 
 mod bubble;
+mod classify;
 mod constants;
 mod detections;
 mod detector;
@@ -11,6 +12,7 @@ mod known;
 mod lazy;
 mod models;
 mod outline;
+mod panels;
 mod resize;
 mod tensors;
 mod text_mask;

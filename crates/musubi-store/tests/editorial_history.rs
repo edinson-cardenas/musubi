@@ -174,6 +174,21 @@ fn ordered_fixture() -> Fixture {
     fixture
 }
 
+/// Como [`ordered_fixture`], con la región de la segunda página despejada de su
+/// viñeta por el editor: las viñetas que se detecten no la cambian.
+fn detached_fixture() -> Fixture {
+    let mut fixture = ordered_fixture();
+    let region = fixture.content.pages[1].regions[0].id();
+    outside(&mut fixture.project, |writer| {
+        writer.update_region(region, |region| {
+            region.panel_id_mut().clear_by_human(None);
+            Ok(())
+        })
+    });
+    fixture.content = fixture.project.load().unwrap().0;
+    fixture
+}
+
 fn region(project: &Project, id: RegionId) -> Option<TextRegion> {
     let (content, _) = project.load().unwrap();
     content
@@ -1563,6 +1578,76 @@ fn panel_conflicts_are_resolved_in_both_ways() {
     assert_eq!(state(project), accepted);
 }
 
+/// La viñeta que fija el editor cambia el orden de la página: deshacerla y
+/// rehacerla vuelve a derivarlo.
+#[test]
+fn the_panel_chosen_for_a_region_reorders_the_page_and_is_undone() {
+    let mut fixture = detached_fixture();
+    let page = fixture.page_id(1);
+    let first = fixture.content.pages[1].regions[0].id();
+    let Fixture { project, ids, .. } = &mut fixture;
+    let boxes = [
+        rect(0.0, 0.0, 1000.0, 600.0),
+        rect(0.0, 700.0, 1000.0, 600.0),
+    ];
+    let bottom = draw_panels(project, ids, page, &boxes)[1];
+    let second = TextRegion::new(
+        RegionId::generate(ids),
+        page,
+        Tracked::human(
+            RegionGeometry::from_bbox(rect(100.0, 750.0, 100.0, 100.0)),
+            None,
+        ),
+        Tracked::human(RegionKind::DialogueBubble, None),
+        0,
+    )
+    .unwrap();
+    edit(project, |writer| {
+        writer.put_region(&second)?;
+        writer.renumber(page)
+    });
+    let order = |project: &Project| {
+        let mut regions = project.page(page).unwrap().0.regions;
+        regions.sort_by_key(TextRegion::reading_order);
+        regions.iter().map(TextRegion::id).collect::<Vec<_>>()
+    };
+    let before = state(project);
+    assert_eq!(order(project), [first, second.id()]);
+    // `second` pasa a leerse suelta y `first`, con la viñeta de abajo.
+    edit(project, |writer| {
+        writer.update_region(first, |region| {
+            region.panel_id_mut().set_by_human(bottom, None);
+            Ok(())
+        })?;
+        writer.update_region(second.id(), |region| {
+            region.geometry_mut().set_by_human(
+                RegionGeometry::from_bbox(rect(100.0, 620.0, 100.0, 40.0)),
+                None,
+            );
+            region.panel_id_mut().clear_by_human(None);
+            Ok(())
+        })?;
+        writer.renumber(page)
+    });
+    let after = state(project);
+    assert_eq!(order(project), [second.id(), first]);
+    undo(project).unwrap();
+    assert_eq!(state(project), before);
+    redo(project).unwrap();
+    assert_eq!(state(project), after);
+    // Solo la viñeta, sin cambiar ninguna geometría.
+    edit(project, |writer| {
+        writer.update_region(first, |region| {
+            region.panel_id_mut().clear_by_human(None);
+            Ok(())
+        })?;
+        writer.renumber(page)
+    });
+    assert_eq!(order(project), [first, second.id()]);
+    undo(project).unwrap();
+    assert_eq!(state(project), after);
+}
+
 // ---------------------------------------------------------------------------
 // Viñetas descartadas
 
@@ -1862,7 +1947,7 @@ fn draw_panels(
 
 #[test]
 fn drawn_panels_survive_the_repeated_detection_of_the_dismissed_one() {
-    let mut fixture = ordered_fixture();
+    let mut fixture = detached_fixture();
     let page = fixture.page_id(1);
     let Fixture {
         project, ids, root, ..
@@ -1932,7 +2017,7 @@ fn a_new_neighbour_does_not_bring_back_a_dismissed_panel() {
 
 #[test]
 fn accepting_detections_keeps_the_dismissals_that_do_not_intervene() {
-    let mut fixture = ordered_fixture();
+    let mut fixture = detached_fixture();
     let page = fixture.page_id(1);
     let Fixture { project, ids, .. } = &mut fixture;
     let whole = [panel_detection(0.0, 0.0, 1000.0, 1400.0)];
@@ -1963,9 +2048,87 @@ fn accepting_detections_keeps_the_dismissals_that_do_not_intervene() {
     assert!(detect_panels(project, ids, page, &whole).created.is_empty());
 }
 
+/// Sin decisión del editor sobre su viñeta, las regiones se ordenan con las
+/// viñetas aceptadas y la siguiente detección se las asocia. Deshacer y rehacer
+/// restauran viñeta y ordinales.
+#[test]
+fn accepting_panels_moves_the_regions_that_follow_the_geometry() {
+    let mut fixture = ordered_fixture();
+    let page = fixture.page_id(1);
+    let left = fixture.content.pages[1].regions[0].id();
+    let Fixture { project, ids, .. } = &mut fixture;
+    // Más abajo que `left` (50, 50), pero en la mitad derecha.
+    let second = TextRegion::new(
+        RegionId::generate(ids),
+        page,
+        Tracked::human(
+            RegionGeometry::from_bbox(rect(700.0, 400.0, 100.0, 100.0)),
+            None,
+        ),
+        Tracked::human(RegionKind::DialogueBubble, None),
+        0,
+    )
+    .unwrap();
+    let right = second.id();
+    edit(project, |writer| {
+        writer.put_region(&second)?;
+        writer.renumber(page)
+    });
+    let whole = draw_panels(project, ids, page, &[rect(0.0, 0.0, 1000.0, 700.0)])[0];
+    // Viñeta, nunca del editor, y ordinal de cada región.
+    let placed = |project: &Project| {
+        [left, right].map(|id| {
+            let region = region(project, id).unwrap();
+            assert!(region.panel_id().is_pure_proposal());
+            (region.panel_id().value().copied(), region.reading_order())
+        })
+    };
+    let together = [(Some(whole), 0), (Some(whole), 1)];
+    detect_panels(
+        project,
+        ids,
+        page,
+        &[panel_detection(0.0, 0.0, 1000.0, 700.0)],
+    );
+    assert_eq!(placed(project), together);
+
+    let halves = [
+        panel_detection(0.0, 0.0, 490.0, 700.0),
+        panel_detection(510.0, 0.0, 490.0, 700.0),
+    ];
+    let conflicts = detect_panels(project, ids, page, &halves).conflicts;
+    assert_eq!(conflicts.len(), 1);
+    assert_eq!(placed(project), together);
+    let conflicted = state(project);
+
+    edit(project, |writer| {
+        writer.resolve_panel_conflict(whole, ConflictResolution::AcceptDetections, ids)
+    });
+    let accepted = state(project);
+    // La viñeta archivada se retira y el orden ya es el de las nuevas.
+    let loose = [(None, 1), (None, 0)];
+    assert_eq!(placed(project), loose);
+    undo(project).unwrap();
+    assert_eq!(placed(project), together);
+    assert_eq!(state(project), conflicted);
+    redo(project).unwrap();
+    assert_eq!(placed(project), loose);
+    assert_eq!(state(project), accepted);
+
+    detect_panels(project, ids, page, &halves);
+    let panel_at = |x: f32| {
+        let panels = &accepted.0.pages[1].panels;
+        let found = panels
+            .iter()
+            .find(|panel| panel.geometry().value().bbox().x() == x);
+        Some(found.unwrap().id())
+    };
+    assert_eq!(placed(project), [(panel_at(0.0), 1), (panel_at(510.0), 0)]);
+}
+
 #[test]
 fn accepting_a_detection_withdraws_the_dismissal_that_would_absorb_it() {
-    let mut fixture = ordered_fixture();
+    let mut fixture = detached_fixture();
     let page = fixture.page_id(1);
     let (wrong, drawn, detections) = dismissed_conflict(&mut fixture);
     let Fixture { project, ids, .. } = &mut fixture;
@@ -2476,7 +2639,7 @@ fn the_next_edits_and_a_bounded_history_match_the_whole_stack() {
 
 #[test]
 fn a_version_2_project_keeps_results_conflicts_and_archived_elements() {
-    let mut fixture = ordered_fixture();
+    let mut fixture = detached_fixture();
     let page = fixture.page_id(0);
     let other = fixture.page_id(1);
     let unit = translated(&mut fixture);

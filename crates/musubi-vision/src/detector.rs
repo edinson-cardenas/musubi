@@ -10,14 +10,14 @@
 //! rechaza: la ingesta ya compone la transparencia sobre blanco (§6.3).
 //!
 //! **Tamaños.** Se detecta en páginas de hasta [`MAX_PAGE_SIDE`] y la máscara se
-//! busca en cajas de hasta ese lado y [`MAX_TEXT_MASK_AREA`]. Son límites de este adaptador,
-//! que acotan la memoria y el tiempo, no de la ingesta.
+//! busca en cajas de hasta ese lado y [`MAX_TEXT_MASK_AREA`]. Acotan la memoria y el tiempo.
+//! La ingesta ya rechaza una página de más lado, pero no una anterior a ese límite.
 
 use std::path::PathBuf;
 
 use musubi_domain::IOU_THRESHOLD;
 use musubi_domain::geometry::PixelSize;
-use musubi_domain::image::{ImageView, PixelFormat};
+use musubi_domain::image::{ImageView, MaskBitmap, PixelFormat};
 use musubi_domain::stages::AdapterFailure;
 use musubi_domain::stages::vision::{
     DetectInput, DetectOutput, Detector, InvalidVisionInput, MaskProposal, TextMaskInput,
@@ -36,9 +36,9 @@ use crate::text_mask;
 
 pub use crate::text_mask::{MAX_TEXT_MASK_AREA, TEXT_MASK_VERSION};
 
-/// Versión del preproceso y la decodificación. Sube si cambian las cajas con el
-/// mismo modelo y los mismos ajustes.
-pub const DETECTION_VERSION: &str = "1";
+/// Versión del preproceso y la decodificación. Sube si cambian las detecciones con
+/// el mismo modelo y los mismos ajustes.
+pub const DETECTION_VERSION: &str = "2";
 
 /// Confianza mínima por defecto. Es provisional hasta calibrarla en S3.6.
 pub const DEFAULT_MIN_CONFIDENCE: f32 = 0.3;
@@ -47,11 +47,9 @@ pub const DEFAULT_MIN_CONFIDENCE: f32 = 0.3;
 /// emparejamiento de la reconciliación (§4.4).
 pub const DUPLICATE_IOU: f64 = IOU_THRESHOLD;
 
-/// Lado máximo de una página que se detecta y de una caja en la que se busca la
-/// máscara, en píxeles. Por encima, la detección devuelve
-/// [`InvalidVisionInput::ImageTooLarge`] y no hay máscara. Los lados caben exactos en `f32`, el
-/// tipo de las cajas.
-pub const MAX_PAGE_SIDE: u32 = 65_536;
+/// También es el lado máximo de una caja en la que se busca la máscara. Por encima, la
+/// detección devuelve [`InvalidVisionInput::ImageTooLarge`] y no hay máscara.
+pub use musubi_domain::geometry::MAX_PAGE_SIDE;
 
 /// Ajustes de la detección.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -180,6 +178,18 @@ pub(crate) fn check_format(image: &ImageView<'_>) -> Result<(), VisionError> {
         PixelFormat::Rgba8 => Err(VisionError::InvalidInput(
             InvalidVisionInput::UnsupportedPixelFormat,
         )),
+    }
+}
+
+/// La máscara cabe en la página y tiene el tamaño de su cobertura.
+pub(crate) fn check_mask(mask: &MaskBitmap, page: PixelSize) -> Result<(), VisionError> {
+    let extent = mask.extent();
+    if extent.fits_within(page) && extent.pixel_size(page) == mask.size() {
+        Ok(())
+    } else {
+        Err(VisionError::InvalidInput(
+            InvalidVisionInput::MaskSizeMismatch,
+        ))
     }
 }
 

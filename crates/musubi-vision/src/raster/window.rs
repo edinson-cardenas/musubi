@@ -51,3 +51,14 @@ pub(crate) fn window_sums(
         }
     }
 }
+
+/// La máscara, con los huecos y entrantes de hasta `2·radius` píxeles.
+pub(crate) fn closed(mask: &[bool], size: (usize, usize), radius: usize) -> Vec<bool> {
+    let mut near = vec![false; mask.len()];
+    let set = |index: usize| mask[index].then_some(1);
+    window_sums(size, radius, set, |i, _, count| near[i] = count > 0);
+    let mut closed = vec![false; mask.len()];
+    let missing = |index: usize| (!near[index]).then_some(1);
+    window_sums(size, radius, missing, |i, _, count| closed[i] = count == 0);
+    closed
+}

@@ -225,6 +225,30 @@ fn texts_are_duplicates_from_half_iou_whatever_their_class() {
     assert_eq!(decoded(&[(1, HALF[0], 0.6), (2, apart, 0.7)]).len(), 2);
 }
 
+/// Solo duda el que se queda con un duplicado de la otra clase, gane quien gane.
+#[test]
+fn a_text_seen_with_both_classes_is_doubtful() {
+    let doubts = |candidates: &[Candidate]| -> Vec<bool> {
+        let found = decoded(candidates);
+        found.iter().map(|found| found.is_class_doubtful).collect()
+    };
+    for (first, second, doubt) in [(1, 1, false), (2, 2, false), (1, 2, true), (2, 1, true)] {
+        let same = [(first, HALF[0], 0.6), (second, HALF[1], 0.7)];
+        assert_eq!(doubts(&same), [doubt], "{first} {second}");
+    }
+    // Un globo no contradice a su texto, ni otro texto que no es el mismo.
+    assert_eq!(doubts(&[(0, HALF[0], 0.9), (1, HALF[0], 0.8)]), [false; 2]);
+    let far = [200.0, 100.0, 260.0, 140.0];
+    let page = [(1, HALF[0], 0.9), (2, far, 0.8), (2, HALF[0], 0.7)];
+    assert_eq!(doubts(&page), [true, false]);
+    // Por debajo del umbral no cuenta.
+    assert_eq!(doubts(&[(1, HALF[0], 0.9), (2, HALF[0], 0.29)]), [false]);
+    // Una caja entre dos hace dudar a las dos.
+    let third = [40.0, 0.0, 100.0, 40.0];
+    let chain = [(1, HALF[0], 0.9), (1, third, 0.8), (2, HALF[1], 0.7)];
+    assert_eq!(doubts(&chain), [true, true]);
+}
+
 #[test]
 fn bubbles_are_only_duplicates_of_bubbles() {
     let found = decoded(&[(0, HALF[0], 0.6), (0, HALF[1], 0.7)]);
@@ -280,7 +304,7 @@ fn the_result_does_not_depend_on_the_order_of_the_model() {
 fn the_identity_has_all_that_decides_the_boxes() {
     let identity = |min_confidence: &str| {
         [
-            ("detection_version", "1".to_owned()),
+            ("detection_version", "2".to_owned()),
             ("detection_model", "comic-detector".to_owned()),
             ("detection_model_sha256", COMIC_DETECTOR.sha256.to_owned()),
             ("min_confidence", min_confidence.to_owned()),

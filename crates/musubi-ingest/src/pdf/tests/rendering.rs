@@ -154,6 +154,30 @@ fn a_native_image_over_the_limit_is_rendered() {
     );
 }
 
+/// La página más alta que admite un PDF tendría 66 000 píxeles: con 65 536 caben 327 DPI.
+#[test]
+fn a_page_longer_than_the_side_limit_is_reduced() {
+    let page = Page::new(10.0, 14_400.0, "0 0 9 9 re f");
+    let source = open_reader(std::io::Cursor::new(Pdf::of([page]).bytes()), 330, LIMITS).unwrap();
+    let page = source.load(&source.pages()[0]).unwrap();
+    let info = page.pdf.unwrap();
+    assert_eq!(info.reduced_dpi.map(|dpi| dpi.get()), Some(327));
+    assert_eq!(pixels(&page).1, 65_400);
+
+    // Una sola imagen a 350 DPI, y otra que ya no se lee.
+    let strip = |height: usize| {
+        let image = image(8, height, "DeviceGray", 8, noise(8 * height));
+        let source = open(Pdf::of([Page::covered(10.0, 14_400.0, image)]));
+        source.load(0)
+    };
+    let page = strip(70_000).unwrap();
+    let info = page.pdf.unwrap();
+    assert_eq!(info.extraction, RENDERED);
+    assert_eq!(info.reduced_dpi.map(|dpi| dpi.get()), Some(327));
+    assert_eq!(pixels(&page).1, 65_400);
+    assert_eq!(strip(131_073).err(), Some(PageFailure::TooLarge));
+}
+
 /// Con los límites reales. La primera es la mayor página cuadrada que cabe.
 #[test]
 fn absurd_pages_are_rejected_without_affecting_the_others() {

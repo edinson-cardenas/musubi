@@ -1,8 +1,10 @@
 //! Operaciones sobre píxeles que comparten las etapas clásicas de visión, con
 //! enteros para dar lo mismo en todas las plataformas.
 
+pub(crate) mod area;
 pub(crate) mod components;
 pub(crate) mod flood;
+pub(crate) mod hull;
 pub(crate) mod window;
 
 use musubi_domain::geometry::{PixelPoint, PixelRect, PixelSize, Rect};

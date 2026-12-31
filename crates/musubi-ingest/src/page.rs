@@ -7,6 +7,7 @@ use std::path::Path;
 
 use image::metadata::Orientation;
 use image::{DynamicImage, GrayImage, ImageFormat, RgbImage};
+use musubi_domain::geometry::MAX_PAGE_SIDE;
 use musubi_domain::stages::AdapterFailure;
 use musubi_domain::stages::ingest::{
     IngestedPage, NormalizedImage, PageFailure, ProfileOutcome, UnsupportedVariant,
@@ -35,6 +36,8 @@ pub(crate) struct Limits {
     /// Bytes de la imagen decodificada a 8 bits por canal, incluida la
     /// transparencia.
     pub(crate) image: usize,
+    /// Píxeles de cada lado.
+    pub(crate) side: u32,
     /// Bytes del perfil ICC. Uno mayor se considera dañado.
     pub(crate) profile: usize,
     /// Bytes del bloque EXIF.
@@ -51,6 +54,7 @@ pub(crate) struct Limits {
 pub(crate) const LIMITS: Limits = Limits {
     file: MAX_FILE_BYTES as usize,
     image: 128 * MIB,
+    side: MAX_PAGE_SIDE,
     profile: 4 * MIB,
     exif: MIB,
     // Admite cualquier JPEG progresivo dentro del límite de imagen. Uno
@@ -67,11 +71,11 @@ pub(crate) const LIMITS: Limits = Limits {
 impl Limits {
     /// Comprueba el tamaño de una imagen de `samples` muestras por píxel.
     pub(crate) fn check_image(&self, size: PixelSize, samples: usize) -> Result<(), PageFailure> {
-        let fits = usize::try_from(size.pixel_count())
+        let bytes = usize::try_from(size.pixel_count())
             .ok()
-            .and_then(|pixels| pixels.checked_mul(samples))
-            .is_some_and(|bytes| bytes <= self.image);
-        if fits {
+            .and_then(|pixels| pixels.checked_mul(samples));
+        let has_valid_sides = size.width().max(size.height()) <= self.side;
+        if has_valid_sides && bytes.is_some_and(|bytes| bytes <= self.image) {
             Ok(())
         } else {
             Err(PageFailure::TooLarge)

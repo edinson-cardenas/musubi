@@ -2,11 +2,10 @@
 
 use musubi_domain::image::ImageView;
 
-use super::shape::closed;
 use super::{Area, Window, pixel_rect};
 use crate::raster::components::Pieces;
 use crate::raster::flood::{flood, neighbors};
-use crate::raster::window::window_sums;
+use crate::raster::window::{closed, window_sums};
 use crate::raster::{background_level, luma, plane};
 
 /// Diferencia con el fondo, en algún canal, desde la que un píxel es pared. Es la

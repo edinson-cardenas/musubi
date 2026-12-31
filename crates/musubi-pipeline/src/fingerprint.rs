@@ -23,6 +23,7 @@
 //! # Dependencias entre resultados
 //!
 //! ```text
+//! classify ─► clasificación efectiva
 //! bible ─► clasificación efectiva ─► clean ─► typeset (página) ─► export
 //!   │            ├─► budget ─► translate ─► resolver notas ─► typeset
 //!   └────────────┴─────────────► translate
@@ -37,12 +38,15 @@
 //! * `bubble_seg` depende de la detección de su página solo por las cajas de los
 //!   globos, que resume el resultado de esa unidad: otra confianza no lo repite.
 //!   Se omite como la máscara de texto.
-//! * La clasificación efectiva no escribe `region.kind`: su resultado es un
-//!   `UnitResult::Digest` hasta que S5.3 defina su formato, o ninguno si
-//!   confirma el tipo guardado en la región sin dudas sobre la limpieza. Así
-//!   `bible`, que lee `region.kind`, nunca recibe una sugerencia de la propia
-//!   biblia (§5). Mientras no está vigente, sus consumidores leen el tipo
-//!   guardado en la región.
+//! * `classify` depende de la detección entera de su página: lee la clase del
+//!   texto, si es dudosa y el globo que contiene la región. Otras confianzas la
+//!   repiten. Con un tipo del editor se omite.
+//! * La clasificación efectiva no escribe `region.kind`: su resultado es
+//!   `UnitResult::CleaningDoubt`, que confirma el tipo guardado en la región y dice
+//!   si hay duda sobre su limpieza. Así `bible`, que lee `region.kind`, nunca
+//!   recibe una sugerencia de la propia biblia (§5). Mientras no está vigente, sus
+//!   consumidores leen el tipo guardado en la región. Un `UnitResult::Digest`, para
+//!   un tipo que no esté en la región, queda reservado a S5.3.
 //! * La clasificación efectiva distingue la biblia vigente, la obsoleta y la
 //!   ausente: una sugerencia obsoleta que señalaba arte protegido conserva los
 //!   píxeles (§5). Para las demás etapas, una dependencia no vigente está
@@ -64,6 +68,7 @@
 use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
 
+use musubi_domain::order::READING_ORDER_VERSION;
 use musubi_domain::{
     ChapterContent, CulturalNote, Fingerprint, MaskRef, NoteAnchor, NoteDestination,
     NoteDisposition, OptionalField, PageContent, PageId, Panel, Rect, RegionId, RegionKind,
@@ -79,7 +84,7 @@ use crate::canonical::{
     hash_unit_result, hash_value, note_band_tag, note_destination_tag, note_disposition_tag,
 };
 use crate::config::PipelineConfig;
-use crate::editorial::inputs::{Settings, unit_content};
+use crate::editorial::inputs::{RegionSite, Settings, has_stale_cleaning_decision, unit_content};
 use crate::unit::{PlanState, PlannedUnit, UnitKey, UnitPlan, UnitStates};
 
 /// Etapas planificables, en el orden de §5.
@@ -147,16 +152,36 @@ fn is_text_mask(key: &UnitKey) -> bool {
     key.stage == StageKind::Detect && matches!(key.scope, UnitScope::Region(_))
 }
 
+/// El editor descartó la región. Si después libera el tipo, `classify` le propondrá
+/// otro, y para eso necesita sus máscaras.
+fn is_dismissed(region: &TextRegion) -> bool {
+    *region.kind().value() == RegionKind::Ignore && region.kind().is_protected()
+}
+
 /// La máscara de texto de una región no se calcula: el editor la fijó o la
-/// descartó, o la región es `Ignore`. Lo usan la huella y el ejecutor, para que
+/// descartó, o descartó la región. Lo usan la huella y el ejecutor, para que
 /// decidan lo mismo.
 pub(crate) fn skips_text_mask(region: &TextRegion) -> bool {
-    *region.kind().value() == RegionKind::Ignore || region.text_mask().is_human_decision()
+    is_dismissed(region) || region.text_mask().is_human_decision()
 }
 
 /// Como [`skips_text_mask`], para la máscara de globo.
 pub(crate) fn skips_bubble_mask(region: &TextRegion) -> bool {
-    *region.kind().value() == RegionKind::Ignore || region.bubble_mask().is_human_decision()
+    is_dismissed(region) || region.bubble_mask().is_human_decision()
+}
+
+/// El tipo lo decidió el editor: no se propone ninguno.
+pub(crate) fn skips_classify(region: &TextRegion) -> bool {
+    region.kind().is_protected()
+}
+
+/// La etapa lee las detecciones de la página para esta región.
+fn reads_detections(stage: StageKind, region: &TextRegion) -> bool {
+    match stage {
+        StageKind::BubbleSeg => !skips_bubble_mask(region),
+        StageKind::Classify => !skips_classify(region),
+        _ => false,
+    }
 }
 
 /// Cajas de las regiones de la página, en un orden fijo.
@@ -181,6 +206,8 @@ pub(crate) struct Planner<'a> {
     script: OnceCell<Fingerprint>,
     linguistic: OnceCell<Fingerprint>,
     notes: OnceCell<Vec<PlacedNote<'a>>>,
+    /// Ajustes sin el contexto de la traducción: las decisiones sobre la limpieza no lo leen.
+    cleaning_settings: OnceCell<Settings>,
     /// Resumen de las cajas de cada página.
     text_boxes: RefCell<BTreeMap<PageId, Fingerprint>>,
     keys: RefCell<BTreeMap<UnitKey, Option<Fingerprint>>>,
@@ -216,6 +243,7 @@ impl<'a> Planner<'a> {
             script: OnceCell::new(),
             linguistic: OnceCell::new(),
             notes: OnceCell::new(),
+            cleaning_settings: OnceCell::new(),
             text_boxes: RefCell::new(BTreeMap::new()),
             keys: RefCell::new(BTreeMap::new()),
         }
@@ -402,13 +430,19 @@ impl<'a> Planner<'a> {
         };
         let page = |id: &PageId| self.page_index.get(id).copied();
         match (key.stage, &key.scope) {
-            (StageKind::BubbleSeg, UnitScope::Region(id)) => self
+            (StageKind::BubbleSeg | StageKind::Classify, UnitScope::Region(id)) => self
                 .region(*id)
-                .filter(|(_, region)| !skips_bubble_mask(region))
+                .filter(|(_, region)| reads_detections(key.stage, region))
                 .map(|(page, _)| page_detection_key(page))
                 .into_iter()
                 .collect(),
-            (StageKind::EffectiveClassification, _) => vec![self.bible_key()],
+            (StageKind::EffectiveClassification, UnitScope::Region(id)) => {
+                let classified = self
+                    .region(*id)
+                    .filter(|(_, region)| !region.kind().is_protected())
+                    .map(|_| classify_key(*id));
+                classified.into_iter().chain([self.bible_key()]).collect()
+            }
             (StageKind::Budget, UnitScope::Region(id)) => vec![effective_key(*id)],
             (StageKind::Clean | StageKind::SfxAnchor, UnitScope::Page(id)) => {
                 page(id).map(regions).unwrap_or_default()
@@ -464,12 +498,11 @@ impl<'a> Planner<'a> {
             })
             .collect();
         let geometry = |page: &PageContent, region: &TextRegion| {
-            // La caja del editor no espera a la detección. Su globo solo si la
-            // página ya tuvo una: sin ella, se segmenta sin su ayuda.
-            let reads_bubbles = key.stage == StageKind::BubbleSeg
-                && !skips_bubble_mask(region)
-                && self.states.with_result(&page_detection_key(page)).is_some();
-            (!region.geometry().is_protected() || reads_bubbles)
+            // La caja del editor no espera a la detección. Su globo y su tipo solo
+            // si la página ya tuvo una: sin ella, se calculan sin su ayuda.
+            let reads_detections =
+                reads_detections(key.stage, region) && self.was_detected(page.page.id());
+            (!region.geometry().is_protected() || reads_detections)
                 .then(|| (StageKind::Detect, UnitScope::Page(page.page.id())))
         };
         let mut producer = |stage: StageKind, scope: UnitScope, strict: bool| {
@@ -489,7 +522,11 @@ impl<'a> Planner<'a> {
         };
         match (key.stage, &key.scope) {
             (StageKind::PanelsOrder, UnitScope::Page(id)) => {
-                producer(StageKind::Detect, UnitScope::Page(*id), false);
+                // Como el globo de una región del editor: sin ninguna detección se
+                // ordena lo que haya, y se repite cuando aparezcan otras regiones.
+                if self.was_detected(*id) {
+                    producer(StageKind::Detect, UnitScope::Page(*id), false);
+                }
             }
             (
                 StageKind::Detect | StageKind::BubbleSeg | StageKind::Classify | StageKind::Ocr,
@@ -499,6 +536,7 @@ impl<'a> Planner<'a> {
                     let masks = match key.stage {
                         StageKind::BubbleSeg if skips_bubble_mask(region) => [None, None],
                         StageKind::BubbleSeg => [text_mask(region), None],
+                        StageKind::Classify if skips_classify(region) => [None, None],
                         StageKind::Classify => [text_mask(region), bubble_mask(region)],
                         _ => [None, None],
                     };
@@ -533,11 +571,6 @@ impl<'a> Planner<'a> {
                             producer(StageKind::Classify, UnitScope::Region(region.id()), false);
                         }
                     }
-                }
-            }
-            (StageKind::EffectiveClassification, UnitScope::Region(id)) => {
-                if region(id).is_some_and(|(_, region)| !region.kind().is_protected()) {
-                    producer(StageKind::Classify, UnitScope::Region(*id), false);
                 }
             }
             (StageKind::Clean, UnitScope::Page(id)) => {
@@ -608,7 +641,7 @@ impl<'a> Planner<'a> {
         if let Some(unit) = self.current(key) {
             return Some((unit, true));
         }
-        if consumer != StageKind::EffectiveClassification {
+        if consumer != StageKind::EffectiveClassification || key.stage != StageKind::Bible {
             return None;
         }
         self.states.with_result(key).map(|unit| (unit, false))
@@ -626,21 +659,20 @@ impl<'a> Planner<'a> {
         }
     }
 
-    /// Tipo utilizable de una región: el resultado vigente de la clasificación
-    /// efectiva, que sin un valor propio confirma el tipo guardado en la
-    /// región, o ese mismo tipo si no hay resultado (§5 «modo local»).
+    /// Tipo utilizable de una región: el que dejó la clasificación efectiva vigente
+    /// o, si no hay ninguno propio, el guardado en la región (§5 «modo local»). La
+    /// duda sobre la limpieza no entra: solo la lee `clean`.
     fn hash_effective_kind(&self, h: &mut FingerprintHasher, region: &TextRegion) {
-        h.text("effective-classification");
-        match self.current(&effective_key(region.id())) {
+        let own = self
+            .current(&effective_key(region.id()))
+            .filter(|unit| has_own_kind(unit));
+        match own {
             Some(unit) => {
-                h.text("current");
+                h.text("own-kind");
                 hash_unit_result(h, unit);
-                if unit.result == UnitResult::None {
-                    h.text(region.kind().value().wire_name());
-                }
             }
             None => {
-                h.text("absent");
+                h.text("region-kind");
                 h.text(region.kind().value().wire_name());
             }
         }
@@ -675,8 +707,79 @@ impl<'a> Planner<'a> {
         let opaque = !region.kind().is_protected()
             && self
                 .current(&effective_key(region.id()))
-                .is_some_and(|unit| unit.result != UnitResult::None);
+                .is_some_and(has_own_kind);
         label || opaque
+    }
+
+    /// La página tuvo alguna vez una detección, vigente o no.
+    fn was_detected(&self, page: PageId) -> bool {
+        let key = UnitKey::new(StageKind::Detect, UnitScope::Page(page));
+        self.states.with_result(&key).is_some()
+    }
+
+    // -- Limpieza ----------------------------------------------------------
+
+    /// Hay duda entre limpiar la región y proteger su arte (§5). La decisión del
+    /// editor la resuelve. Si no la hay, vale la clasificación efectiva vigente y, sin
+    /// ella, lo último que dijo `classify`. `None` si nadie lo ha mirado.
+    pub(crate) fn has_cleaning_doubt(&self, region: &TextRegion) -> Option<bool> {
+        if region.kind().is_protected() {
+            return Some(false);
+        }
+        let doubt = |unit: &StoredUnit| match unit.result {
+            UnitResult::CleaningDoubt(doubt) => Some(doubt),
+            _ => None,
+        };
+        self.current(&effective_key(region.id()))
+            .and_then(doubt)
+            .or_else(|| self.stored(&classify_key(region.id())).and_then(doubt))
+    }
+
+    /// La región se puede limpiar (§5, §6.4): su tipo efectivo lo permite y no es
+    /// dudoso, y sus dos máscaras son aptas. Todo tiene que estar vigente, también lo
+    /// que decidió el editor. Es la única comprobación: `clean` debe usar esta.
+    pub(crate) fn can_clean(&self, id: RegionId) -> bool {
+        let Some((page, region)) = self.region(id) else {
+            return false;
+        };
+        let is_current = |stage| {
+            self.current(&UnitKey::new(stage, UnitScope::Region(id)))
+                .is_some()
+        };
+        // Lo automático debe salir de la detección vigente. Si es del editor, su caja
+        // no depende de ninguna.
+        let has_current_box =
+            region.geometry().is_protected() || self.current(&page_detection_key(page)).is_some();
+        // El tipo efectivo es el de la región. Uno propio, que nadie sabe leer hasta
+        // S5.3, puede proteger el arte.
+        let confirms_kind = self
+            .current(&effective_key(id))
+            .is_some_and(|unit| !has_own_kind(unit));
+        region.kind().value().is_cleanable()
+            && confirms_kind
+            && self.has_cleaning_doubt(region) == Some(false)
+            && !self.has_stale_cleaning_decision(page, region)
+            && has_current_box
+            && [
+                (region.text_mask(), StageKind::Detect),
+                (region.bubble_mask(), StageKind::BubbleSeg),
+            ]
+            .into_iter()
+            .all(|(mask, stage)| {
+                allows_cleaning(mask) && (mask.is_human_decision() || is_current(stage))
+            })
+    }
+
+    fn has_stale_cleaning_decision(&self, page: &PageContent, region: &TextRegion) -> bool {
+        let settings = *self
+            .cleaning_settings
+            .get_or_init(|| Settings::new(&self.content.chapter, self.series, None));
+        let site = RegionSite {
+            page: &page.page,
+            panels: &[],
+            region,
+        };
+        has_stale_cleaning_decision(settings, site)
     }
 
     // -- Huellas compartidas -----------------------------------------------
@@ -872,6 +975,10 @@ impl<'a> Planner<'a> {
     /// De las viñetas y del orden, que esta etapa escribe, solo entran las
     /// decisiones del editor.
     fn hash_panels_order(&self, h: &mut FingerprintHasher, page: &PageContent) {
+        // La versión de la etapa es la del segmentador. Las reglas que asocian y numeran
+        // tienen la suya.
+        h.text("reading-order");
+        h.text(READING_ORDER_VERSION);
         hash_page_image(h, page);
         for region_id in page.page.region_sequence() {
             h.text("region-sequence");
@@ -902,11 +1009,21 @@ impl<'a> Planner<'a> {
         }
     }
 
+    /// El tipo, que esta etapa escribe, solo entra si se omite por ser del editor.
     fn hash_classify(&self, h: &mut FingerprintHasher, page: &PageContent, region: &TextRegion) {
+        if skips_classify(region) {
+            h.text("skipped");
+            return;
+        }
         hash_page_image(h, page);
-        hash_geometry(h, region.geometry().value());
+        // El cálculo no lee el contorno.
+        hash_rect(h, region.geometry().value().bbox());
         hash_value(h, region.text_mask(), hash_mask_ref);
-        hash_value(h, region.bubble_mask(), hash_mask_ref);
+        // Una máscara de globo provisional vale menos, salvo que el editor la confirme.
+        hash_mask(h, region.bubble_mask());
+        // La clase del texto, si es dudosa y los globos.
+        h.text("page-detection");
+        self.hash_dependency(h, &page_detection_key(page));
     }
 
     fn hash_ocr(&self, h: &mut FingerprintHasher, page: &PageContent, region: &TextRegion) {
@@ -947,6 +1064,10 @@ impl<'a> Planner<'a> {
         for mask in [region.text_mask(), region.bubble_mask()] {
             hash_bool(h, allows_cleaning(mask));
         }
+        if !region.kind().is_protected() {
+            h.text("classify");
+            self.hash_dependency(h, &classify_key(region.id()));
+        }
         h.text("bible");
         match self.dependency_result(StageKind::EffectiveClassification, &self.bible_key()) {
             Some((unit, current)) => {
@@ -977,6 +1098,9 @@ impl<'a> Planner<'a> {
             hash_mask(h, region.text_mask());
             hash_mask(h, region.bubble_mask());
             self.hash_effective_kind(h, region);
+            // Y si hay duda sobre limpiarla.
+            h.text("effective-classification");
+            self.hash_dependency(h, &effective_key(region.id()));
         }
     }
 
@@ -1253,6 +1377,15 @@ fn allows_cleaning(mask: &OptionalField<MaskRef>) -> bool {
 
 fn page_detection_key(page: &PageContent) -> UnitKey {
     UnitKey::new(StageKind::Detect, UnitScope::Page(page.page.id()))
+}
+
+fn classify_key(region: RegionId) -> UnitKey {
+    UnitKey::new(StageKind::Classify, UnitScope::Region(region))
+}
+
+/// La clasificación efectiva dejó un tipo que no es el de la región.
+fn has_own_kind(unit: &StoredUnit) -> bool {
+    matches!(unit.result, UnitResult::Digest(_))
 }
 
 fn effective_key(region: RegionId) -> UnitKey {

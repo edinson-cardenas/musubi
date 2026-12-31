@@ -308,6 +308,19 @@ fn oversized_dimensions_are_rejected_before_decoding() {
     }
 }
 
+/// Una tira que las etapas de visión no podrían procesar se rechaza al importarla.
+#[test]
+fn a_strip_can_be_as_long_as_the_side_limit() {
+    let limit = 65_536;
+    for (side, expected) in [(limit, None), (limit + 1, Some(PageFailure::TooLarge))] {
+        let rows = |width: usize, height: usize| vec![255; width * height];
+        let wide = Png::new(side, 1, GRAY, 8, rows(side as usize, 1)).bytes();
+        let tall = Png::new(1, side, GRAY, 8, rows(1, side as usize)).bytes();
+        assert_eq!(load(&wide).err(), expected, "{side} de ancho");
+        assert_eq!(load(&tall).err(), expected, "{side} de alto");
+    }
+}
+
 /// Los 16 bits se miden como 8, que es como queda la imagen.
 #[test]
 fn the_image_limit_is_inclusive_and_counts_eight_bits() {

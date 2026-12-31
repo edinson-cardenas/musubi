@@ -17,18 +17,40 @@
 //! `[C, A, B]`, la región nueva `N` sigue a `A`, que es el elemento fijado
 //! anterior en el orden automático: `[C, A, N, B]`.
 //!
-//! **Orden automático provisional.** Hasta que S3.4 calcule el orden de
-//! lectura con viñetas, [`provisional_order`] ordena por la parte superior de
-//! la caja, de arriba abajo; a igual altura, de derecha a izquierda por el
-//! borde derecho, como se lee el manga; y por último por ID. S3.4 sustituye
-//! ese orden automático y sigue usando [`merge_order`].
+//! **Orden automático.** Lo calcula [`page_order`] con [`reading_order`]:
+//!
+//! 1. Las viñetas se ordenan entre sí y se les aplica su secuencia manual.
+//! 2. Cada región va con su viñeta, y dentro de ella con el mismo criterio.
+//! 3. Una región sin viñeta entra en el orden de la página como un elemento
+//!    más, detrás de la viñeta que la precede, sin cambiar el de las viñetas.
+//! 4. Se aplica la secuencia manual de regiones.
+//!
+//! La viñeta de una región es la que fijó el editor, también si la liberó y
+//! ninguna propuesta la ha reemplazado; si la despejó, ninguna; en otro caso,
+//! la que dé [`associate_panel`] con la geometría de ese momento. No se usa el
+//! `panel_id` automático guardado, que puede estar obsoleto. Así el orden solo
+//! depende de geometrías y valores humanos, y es el mismo al detectar, editar,
+//! deshacer o anotar sin ejecutar etapas.
+
+mod association;
+mod cuts;
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::geometry::Rect;
-use crate::page::{PageContent, Panel};
+use crate::id::{PanelId, RegionId};
+use crate::page::{Page, PageContent, Panel};
 use crate::region::TextRegion;
+use crate::tracked::{FieldState, OptionalField};
+
+pub use association::associate_panel;
+pub use cuts::reading_order;
+
+/// Versión de las reglas de orden y asociación. Se sube al cambiar una regla o
+/// un umbral de [`page_order`], [`reading_order`] o [`associate_panel`], para
+/// que se recalcule lo guardado: forma parte de la huella de `panels_order`.
+pub const READING_ORDER_VERSION: &str = "1";
 
 /// Une la secuencia manual con el orden automático.
 ///
@@ -71,20 +93,6 @@ pub fn merge_order<Id: Copy + Ord>(manual: &[Id], automatic: &[Id]) -> Vec<Id> {
     merged
 }
 
-/// Orden automático provisional de S1.3: de arriba abajo por la parte
-/// superior de la caja, de derecha a izquierda por el borde derecho y, a
-/// igualdad, por ID.
-pub fn provisional_order<Id: Copy + Ord>(items: impl IntoIterator<Item = (Id, Rect)>) -> Vec<Id> {
-    let mut items: Vec<(Id, Rect)> = items.into_iter().collect();
-    items.sort_by(|(a_id, a), (b_id, b)| {
-        a.y()
-            .total_cmp(&b.y())
-            .then_with(|| b.right().total_cmp(&a.right()))
-            .then_with(|| a_id.cmp(b_id))
-    });
-    items.into_iter().map(|(id, _)| id).collect()
-}
-
 /// Ordinal de cada elemento según su posición en `order`. Un índice que no
 /// cabe en `u32` se satura; una página nunca tiene tantos elementos.
 pub fn ordinals<Id: Copy + Ord>(order: &[Id]) -> BTreeMap<Id, u32> {
@@ -95,15 +103,111 @@ pub fn ordinals<Id: Copy + Ord>(order: &[Id]) -> BTreeMap<Id, u32> {
         .collect()
 }
 
-/// Deriva el ordinal de cada elemento a partir de la secuencia manual y del
-/// orden automático provisional. Es la derivación común de regiones y
-/// viñetas al reconciliar, restaurar o renumerar una página.
-pub fn derive_ordinals<Id: Copy + Ord>(
-    manual: &[Id],
-    items: impl IntoIterator<Item = (Id, Rect)>,
-) -> BTreeMap<Id, u32> {
-    let automatic = provisional_order(items);
-    ordinals(&merge_order(manual, &automatic))
+/// Orden final de una página, con las secuencias manuales aplicadas.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageOrder {
+    pub panels: Vec<PanelId>,
+    pub regions: Vec<RegionId>,
+}
+
+impl PageOrder {
+    /// Fija el ordinal de cada elemento del orden.
+    pub fn number<'a>(
+        &self,
+        panels: impl IntoIterator<Item = &'a mut Panel>,
+        regions: impl IntoIterator<Item = &'a mut TextRegion>,
+    ) {
+        let ordinal = ordinals(&self.panels);
+        for panel in panels {
+            if let Some(ordinal) = ordinal.get(&panel.id()) {
+                panel.set_reading_order(*ordinal);
+            }
+        }
+        let ordinal = ordinals(&self.regions);
+        for region in regions {
+            if let Some(ordinal) = ordinal.get(&region.id()) {
+                region.set_reading_order(*ordinal);
+            }
+        }
+    }
+}
+
+/// Elemento de una página que se lee como una unidad.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Element {
+    Panel(PanelId),
+    /// Región sin viñeta.
+    Region(RegionId),
+}
+
+/// Orden de lectura de una página (véase el módulo). Es la única derivación
+/// del orden: la usan las reconciliaciones y [`renumber`].
+///
+/// El coste es el de [`reading_order`] más el de asociar cada región, que
+/// recorre todas las viñetas.
+pub fn page_order<'a>(
+    page: &Page,
+    panels: impl IntoIterator<Item = &'a Panel>,
+    regions: impl IntoIterator<Item = &'a TextRegion>,
+) -> PageOrder {
+    let panels = panel_boxes(panels);
+    let panel_order = merge_order(
+        page.panel_sequence(),
+        &reading_order(panels.iter().copied()),
+    );
+
+    let mut inside: BTreeMap<PanelId, Vec<(RegionId, Rect)>> =
+        panels.iter().map(|(id, _)| (*id, Vec::new())).collect();
+    let mut elements: Vec<(Element, Rect)> = panels
+        .iter()
+        .map(|(id, bbox)| (Element::Panel(*id), *bbox))
+        .collect();
+    for region in regions {
+        let bbox = region.geometry().value().bbox();
+        let panel = panel_for_order(region.panel_id(), bbox, &panels);
+        match panel.and_then(|panel| inside.get_mut(&panel)) {
+            Some(members) => members.push((region.id(), bbox)),
+            None => elements.push((Element::Region(region.id()), bbox)),
+        }
+    }
+
+    // El orden de las viñetas ya es definitivo: las regiones sueltas se
+    // insertan entre ellas como en una secuencia manual.
+    let fixed: Vec<Element> = panel_order.iter().copied().map(Element::Panel).collect();
+    let mut automatic = Vec::new();
+    for element in merge_order(&fixed, &reading_order(elements)) {
+        match element {
+            Element::Panel(id) => {
+                automatic.extend(reading_order(inside.remove(&id).unwrap_or_default()));
+            }
+            Element::Region(id) => automatic.push(id),
+        }
+    }
+    PageOrder {
+        panels: panel_order,
+        regions: merge_order(page.region_sequence(), &automatic),
+    }
+}
+
+/// ID y caja de cada viñeta.
+pub(crate) fn panel_boxes<'a>(panels: impl IntoIterator<Item = &'a Panel>) -> Vec<(PanelId, Rect)> {
+    panels
+        .into_iter()
+        .map(|panel| (panel.id(), panel.geometry().value().bbox()))
+        .collect()
+}
+
+/// Viñeta con la que se ordena una región (véase el módulo).
+fn panel_for_order(
+    field: &OptionalField<PanelId>,
+    region: Rect,
+    panels: &[(PanelId, Rect)],
+) -> Option<PanelId> {
+    match field.state() {
+        FieldState::ClearedByHuman { .. } => None,
+        FieldState::Set(tracked) if tracked.has_human_provenance() => Some(*tracked.value()),
+        FieldState::Set(_) | FieldState::Unset => associate_panel(region, panels),
+    }
 }
 
 /// Comprueba que `order` conserva el orden relativo de `manual` para los
@@ -119,34 +223,12 @@ pub fn preserves_sequence<Id: Copy + Ord>(manual: &[Id], order: &[Id]) -> bool {
         .all(|pair| pair[0].cmp(&pair[1]) == Ordering::Less)
 }
 
-/// Vuelve a derivar los ordinales de las regiones y viñetas de una página a
-/// partir de sus secuencias manuales y de [`provisional_order`], por ejemplo
-/// al restaurar un elemento archivado.
+/// Vuelve a derivar los ordinales de las regiones y viñetas de una página con
+/// [`page_order`], por ejemplo al editar una geometría o al restaurar un
+/// elemento archivado.
 pub fn renumber(content: &mut PageContent) {
-    let regions = derive_ordinals(
-        content.page.region_sequence(),
-        content
-            .regions
-            .iter()
-            .map(|region| (region.id(), region.geometry().value().bbox())),
-    );
-    for region in &mut content.regions {
-        if let Some(ordinal) = regions.get(&TextRegion::id(region)) {
-            region.set_reading_order(*ordinal);
-        }
-    }
-    let panels = derive_ordinals(
-        content.page.panel_sequence(),
-        content
-            .panels
-            .iter()
-            .map(|panel| (panel.id(), panel.geometry().value().bbox())),
-    );
-    for panel in &mut content.panels {
-        if let Some(ordinal) = panels.get(&Panel::id(panel)) {
-            panel.set_reading_order(*ordinal);
-        }
-    }
+    let order = page_order(&content.page, &content.panels, &content.regions);
+    order.number(&mut content.panels, &mut content.regions);
 }
 
 #[cfg(test)]
@@ -173,17 +255,5 @@ mod tests {
             merge_order(&['Q', 'B', 'B', 'A'], &['A', 'B', 'A', 'C']),
             ['B', 'C', 'A']
         );
-    }
-
-    #[test]
-    fn the_provisional_order_reads_top_down_and_right_to_left() {
-        let rect = |x, y| Rect::new(x, y, 10.0, 10.0).unwrap();
-        let order = provisional_order([
-            (1, rect(0.0, 100.0)),
-            (2, rect(50.0, 100.0)),
-            (3, rect(0.0, 0.0)),
-            (4, rect(0.0, 0.0)),
-        ]);
-        assert_eq!(order, [3, 4, 2, 1]);
     }
 }

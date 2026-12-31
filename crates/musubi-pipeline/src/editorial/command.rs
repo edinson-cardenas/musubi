@@ -543,7 +543,8 @@ fn edit_region(
         }
         Ok(())
     })?;
-    if field == EditorialField::Geometry {
+    // La viñeta que fija o despeja el editor decide dónde se lee la región.
+    if matches!(field, EditorialField::Geometry | EditorialField::Panel) {
         writer.renumber(page.page.id())?;
     }
     Ok(())

@@ -35,8 +35,10 @@ use musubi_domain::stages::vision::{
     BubbleSegmentInput, BubbleSegmenter, InvalidVisionInput, MaskProposal, VisionError,
 };
 
-use crate::detector::{MAX_PAGE_SIDE, check_format};
+use crate::detector::{MAX_PAGE_SIDE, check_format, check_mask};
+use crate::raster::area::{self, Area};
 use crate::raster::crop;
+use crate::raster::hull::hull_area;
 use necks::{Part, own_part};
 use region::Region;
 
@@ -90,12 +92,7 @@ impl BubbleSegmenter for ClassicBubbleSegmenter {
             None => None,
         };
         if let Some(mask) = input.text_mask {
-            let fits = mask.extent().fits_within(page);
-            if !fits || mask.extent().pixel_size(page) != mask.size() {
-                return Err(VisionError::InvalidInput(
-                    InvalidVisionInput::MaskSizeMismatch,
-                ));
-            }
+            check_mask(mask, page)?;
         }
         let window = Window::new(region, container, page);
         let size = window.rect.size();
@@ -108,39 +105,6 @@ impl BubbleSegmenter for ClassicBubbleSegmenter {
             return Ok(None);
         };
         Ok(proposal(&window, page, &mask, quality))
-    }
-}
-
-/// Rectángulo en píxeles de la ventana, con el final excluido.
-#[derive(Clone, Copy)]
-struct Area {
-    left: usize,
-    top: usize,
-    right: usize,
-    bottom: usize,
-}
-
-impl Area {
-    fn width(self) -> usize {
-        self.right - self.left
-    }
-
-    fn height(self) -> usize {
-        self.bottom - self.top
-    }
-
-    fn area(self) -> usize {
-        self.width() * self.height()
-    }
-
-    /// Índices de los píxeles de cada fila.
-    fn rows(self, width: usize) -> impl Iterator<Item = std::ops::Range<usize>> {
-        (self.top..self.bottom).map(move |y| y * width + self.left..y * width + self.right)
-    }
-
-    fn count(self, mask: &[bool], width: usize) -> usize {
-        let rows = self.rows(width).map(|row| &mask[row]);
-        rows.flatten().filter(|&&set| set).count()
     }
 }
 
@@ -278,17 +242,17 @@ fn find(
     // Antes de recortarla: lo de fuera de la caja también delata un contorno roto.
     let is_broken = !is_doubtful && shape::is_broken(&mask, &region, has_gap, window);
     // Y sin el acabado, que quita lo que queda entre los puntos de trama y el borde.
-    let bounds = shape::bounds(&mask, size)?;
+    let bounds = area::bounds(&mask, size)?;
     let (mask, drawing) = shape::finish(mask, window)?;
     let area = mask.iter().filter(|&&set| set).count();
-    let region_bounds = shape::bounds(&region.mask, size)?;
+    let region_bounds = area::bounds(&region.mask, size)?;
     let text_box = 100 * window.text.count(&mask, size.0) / window.text.area();
     if text_box < MIN_TEXT_BOX {
         return None;
     }
     if !has_container {
         let is_container = area <= MAX_TEXT_RATIO * window.text.area()
-            && 100 * area >= MIN_CONVEXITY * shape::hull_area(&mask, size)
+            && 100 * area >= MIN_CONVEXITY * hull_area(&mask, size)
             && 100 * drawing <= MAX_DRAWING * area;
         if !is_container {
             return None;
@@ -360,7 +324,7 @@ fn proposal(
     quality: MaskQuality,
 ) -> Option<MaskProposal> {
     let width = window.size().0;
-    let bounds = shape::bounds(mask, window.size())?;
+    let bounds = area::bounds(mask, window.size())?;
     let bits = bounds.rows(width).flat_map(|row| &mask[row]).copied();
     let origin = window.rect.origin();
     let extent = MaskExtent::Crop(pixel_rect(

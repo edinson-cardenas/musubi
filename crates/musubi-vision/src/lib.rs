@@ -9,6 +9,8 @@
 //! - [`manga_ocr`]: codificador, atención cruzada y paso del descodificador.
 //! - [`detector`]: adaptador del dominio, con carga diferida y máscara de texto.
 //! - [`ClassicBubbleSegmenter`]: interior de los globos, sin modelo.
+//! - [`ClassicPanelDetector`]: viñetas, sin modelo.
+//! - [`HeuristicClassifier`]: tipo de cada región, sin modelo.
 //! - [`identity`]: modelo mínimo para ensayar la instalación.
 //!
 //! **Bloqueo.** Cargar la biblioteca, abrir un modelo, ejecutarlo y consultar su
@@ -25,11 +27,13 @@ pub mod identity;
 pub mod manga_ocr;
 
 mod bubble;
+mod classify;
 mod detections;
 mod known;
 mod lazy;
 mod model;
 mod onnx;
+mod panels;
 mod provider;
 mod raster;
 mod resize;
@@ -42,10 +46,12 @@ mod text_mask;
 mod tests;
 
 pub use bubble::{BUBBLE_SEG_VERSION, ClassicBubbleSegmenter};
+pub use classify::{CLASSIFY_VERSION, HeuristicClassifier};
 pub use detector::ComicTextDetector;
 pub use known::{CheckError, Mismatch};
 pub use lazy::{InferenceConfig, LoadError, default_threads};
 pub use model::{Model, ModelError, ModelSpec};
+pub use panels::{ClassicPanelDetector, PANELS_VERSION};
 pub use provider::{AssignedNodes, AttemptError, Provider, ProviderReport, UnknownProvider};
 pub use runtime::{ONNXRUNTIME_SHA256, Runtime, RuntimeError};
 pub use tensor::{

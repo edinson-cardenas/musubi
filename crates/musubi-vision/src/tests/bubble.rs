@@ -28,9 +28,9 @@ const SIZE: (usize, usize) = (400, 300);
 const STROKE: f32 = 3.0;
 
 /// Distancia al borde de una forma, negativa por dentro.
-type Shape = Box<dyn Fn(f32, f32) -> f32>;
+pub(super) type Shape = Box<dyn Fn(f32, f32) -> f32>;
 
-fn oval((cx, cy): (f32, f32), (rx, ry): (f32, f32)) -> Shape {
+pub(super) fn oval((cx, cy): (f32, f32), (rx, ry): (f32, f32)) -> Shape {
     Box::new(move |x, y| {
         let (x, y) = (x - cx, y - cy);
         let radius = (x / rx).hypot(y / ry);
@@ -41,7 +41,12 @@ fn oval((cx, cy): (f32, f32), (rx, ry): (f32, f32)) -> Shape {
 
 /// Rectángulo de medio lado `(rx, ry)` girado `turn` radianes y con las esquinas
 /// redondeadas con radio `round`.
-fn rectangle((cx, cy): (f32, f32), (rx, ry): (f32, f32), turn: f32, round: f32) -> Shape {
+pub(super) fn rectangle(
+    (cx, cy): (f32, f32),
+    (rx, ry): (f32, f32),
+    turn: f32,
+    round: f32,
+) -> Shape {
     let (sin, cos) = turn.sin_cos();
     Box::new(move |x, y| {
         let (x, y) = (x - cx, y - cy);
@@ -57,7 +62,7 @@ fn band(a: (f32, f32), b: (f32, f32), width: f32) -> Shape {
 }
 
 /// Rabillo: un triángulo desde un segmento de anchura `width` hasta su punta.
-fn tail(base: (f32, f32), tip: (f32, f32), width: f32) -> Shape {
+pub(super) fn tail(base: (f32, f32), tip: (f32, f32), width: f32) -> Shape {
     let (dx, dy) = (tip.0 - base.0, tip.1 - base.1);
     let length = dx.hypot(dy);
     Box::new(move |x, y| {
@@ -147,7 +152,7 @@ impl Scene {
     }
 }
 
-fn rect([x, y, width, height]: [f32; 4]) -> Rect {
+pub(super) fn rect([x, y, width, height]: [f32; 4]) -> Rect {
     Rect::new(x, y, width, height).unwrap()
 }
 

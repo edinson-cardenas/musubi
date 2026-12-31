@@ -667,6 +667,44 @@ fn panels_are_ordered_by_hand() {
     assert_eq!(desk.content(), start);
 }
 
+/// Cambiar el orden no retira ninguna aprobación, y cambiar una región de viñeta solo
+/// la suya, aunque renumere las demás.
+#[test]
+fn another_order_only_withdraws_the_region_that_changed_panel() {
+    let mut desk = Desk::with_config(|config| {
+        config.set_stage_setting(StageKind::PanelsOrder, "viñetas", "2");
+    });
+    let page = desk.chain.pages[P1];
+    let (bubble, label) = (desk.chain.bubble(P1), desk.chain.label(P1));
+    let regions = [bubble, label].map(ReviewTarget::Region);
+    for target in regions {
+        desk.approve(target);
+    }
+    let order = |desk: &Desk| [bubble, label].map(|id| desk.region(id).reading_order());
+    assert_eq!(order(&desk), [0, 1]);
+    let outcome = desk.edit(EditorialCommand::EditPage {
+        page,
+        edit: PageEdit::RegionSequence(vec![label, bubble]),
+    });
+    assert_eq!(order(&desk), [1, 0]);
+    assert_eq!(outcome.withdrawn, []);
+    desk.undo();
+
+    // Al leerse antes la viñeta de abajo, su texto va primero. Pasa a la de arriba y
+    // se lee después del globo.
+    let lower = *desk.region(label).panel_id().value().unwrap();
+    let upper = *desk.region(bubble).panel_id().value().unwrap();
+    assert_ne!(lower, upper);
+    let panels = desk.edit(EditorialCommand::EditPage {
+        page,
+        edit: PageEdit::PanelSequence(vec![lower, upper]),
+    });
+    assert_eq!((order(&desk), panels.withdrawn), ([1, 0], Vec::new()));
+    let outcome = desk.edit_region(label, RegionEdit::Panel(OptionalFieldEdit::Set(upper)));
+    assert_eq!(order(&desk), [0, 1]);
+    assert_eq!(outcome.withdrawn, [ReviewTarget::Region(label)]);
+}
+
 #[test]
 fn a_reactivated_field_accepts_the_proposal_of_its_unit() {
     let mut desk = Desk::new();

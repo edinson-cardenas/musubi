@@ -176,6 +176,7 @@ fn detection(class: DetectionClass, confidence: f32, bbox: [f32; 4]) -> Detectio
         bbox: boxed(bbox),
         class,
         confidence: Confidence::new(confidence).unwrap(),
+        is_class_doubtful: false,
     }
 }
 

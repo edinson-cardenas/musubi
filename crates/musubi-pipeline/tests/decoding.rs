@@ -7,16 +7,19 @@
 mod support;
 
 use musubi_domain::stages::vision::{
-    BubbleSegmentInput, BubbleSegmenter, DetectInput, DetectOutput, Detection, DetectionClass,
-    Detector, MaskProposal, TextMaskInput, VisionError,
+    BubbleSegmentInput, BubbleSegmenter, ClassifyInput, DetectInput, DetectOutput, Detection,
+    DetectionClass, Detector, KindProposal, MaskProposal, RegionClassifier, TextMaskInput,
+    VisionError,
 };
 use musubi_domain::{MaskBitmap, PixelPoint, PixelRect};
-use musubi_pipeline::{BubbleSegStage, DetectStage};
+use musubi_pipeline::{BubbleSegStage, ClassifyStage, DetectStage, EffectiveClassificationStage};
 use support::*;
 
 static DECODED: AtomicUsize = AtomicUsize::new(0);
 /// Veces que se resumieron las cajas de una página.
 static BOXES_HASHED: AtomicUsize = AtomicUsize::new(0);
+/// Veces que se decodificaron las detecciones de una página.
+static DETECTIONS_READ: AtomicUsize = AtomicUsize::new(0);
 /// La tiene quien usa los contadores.
 static TURN: Mutex<()> = Mutex::new(());
 
@@ -26,6 +29,7 @@ fn counter(span: &str) -> Option<&'static AtomicUsize> {
     match span {
         "pipeline.page_image" => Some(&DECODED),
         "pipeline.text_boxes" => Some(&BOXES_HASHED),
+        "pipeline.detections" => Some(&DETECTIONS_READ),
         _ => None,
     }
 }
@@ -68,6 +72,7 @@ impl Detector for Grid {
                 ),
                 class: DetectionClass::TextBubble,
                 confidence: Confidence::new(0.9).unwrap(),
+                is_class_doubtful: false,
             })
             .collect();
         Ok(DetectOutput { detections })
@@ -93,6 +98,17 @@ impl BubbleSegmenter for Grid {
     fn segment(&self, input: &BubbleSegmentInput<'_>) -> Result<Option<MaskProposal>, VisionError> {
         assert_eq!(input.other_text_boxes.len(), self.0 as usize - 1);
         Ok(None)
+    }
+}
+
+impl RegionClassifier for Grid {
+    fn classify(&self, input: &ClassifyInput<'_>) -> Result<KindProposal, VisionError> {
+        assert!(input.detected.is_some());
+        Ok(KindProposal {
+            kind: RegionKind::DialogueBubble,
+            confidence: Confidence::new(0.5).unwrap(),
+            has_cleaning_doubt: false,
+        })
     }
 }
 
@@ -153,17 +169,19 @@ fn a_page_is_decoded_once_to_detect_it_and_its_masks() {
     }
 }
 
-/// Tras confirmar cada globo se vuelve a planificar su página. El plan no puede
-/// recorrer todas las cajas por cada región, o una página con miles no terminaría.
-#[test]
-fn the_boxes_of_a_page_are_hashed_once_per_plan() {
+/// Todas las etapas de región en una página con muchas. Devuelve las veces que se
+/// resumieron sus cajas y lo que tardó cada etapa.
+fn process_page(regions: u32) -> (usize, [Duration; 4]) {
     let _turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let _ = tracing::subscriber::set_global_default(CountWork);
-    const REGIONS: u32 = 60;
     let folder = tempfile::tempdir().unwrap();
     let input = folder.path().join("entrada");
     std::fs::create_dir(&input).unwrap();
-    std::fs::write(input.join("1.png"), png(200, 1200, 200)).unwrap();
+    std::fs::write(
+        input.join("1.png"),
+        png(200, 50 * regions.div_ceil(3) + 5, 200),
+    )
+    .unwrap();
     let request = ImportRequest {
         project: folder.path().join("cap01.musubi"),
         input,
@@ -175,21 +193,58 @@ fn the_boxes_of_a_page_are_hashed_once_per_plan() {
     let mut project = import_project(&request, &CancellationToken::new())
         .unwrap()
         .project;
-    let vision = Arc::new(Grid(REGIONS));
+    let vision = Arc::new(Grid(regions));
     let mut orchestrator =
         Orchestrator::new(PipelineConfig::new(ConcurrencyLimits::new(1, 1).unwrap()));
     orchestrator
         .register(DetectStage::new(vision.clone()))
-        .register(BubbleSegStage::new(vision));
+        .register(BubbleSegStage::new(vision.clone()))
+        .register(ClassifyStage::new(vision))
+        .register(EffectiveClassificationStage);
     BOXES_HASHED.store(0, Ordering::SeqCst);
-    let report = orchestrator
-        .run_blocking(&mut project, &RunOptions::default(), None)
-        .unwrap();
-    let regions = REGIONS as usize;
-    assert_eq!(report.executed, 1 + 2 * regions);
-    let hashed = BOXES_HASHED.load(Ordering::SeqCst);
-    // Un plan por confirmación, y los de empezar y terminar.
-    assert!((1..regions + 10).contains(&hashed), "{hashed}");
+    DECODED.store(0, Ordering::SeqCst);
+    DETECTIONS_READ.store(0, Ordering::SeqCst);
+    let mut executed = 0;
+    let elapsed = [
+        StageKind::Detect,
+        StageKind::BubbleSeg,
+        StageKind::Classify,
+        StageKind::EffectiveClassification,
+    ]
+    .map(|stage| {
+        let start = Instant::now();
+        let options = RunOptions::default().between(None, Some(stage));
+        let report = orchestrator.run_blocking(&mut project, &options, None);
+        executed += report.unwrap().executed;
+        start.elapsed()
+    });
+    assert_eq!(executed, 1 + 4 * regions as usize);
+    // Una vez por cada etapa que lee la imagen.
+    assert_eq!(DECODED.load(Ordering::SeqCst), 3);
+    // Una vez en `bubble_seg` y otra en `classify`, que son ejecuciones distintas.
+    assert_eq!(DETECTIONS_READ.load(Ordering::SeqCst), 2);
+    (BOXES_HASHED.load(Ordering::SeqCst), elapsed)
+}
+
+/// Tras confirmar cada globo o cada tipo se vuelve a planificar su página. El plan no
+/// puede recorrer todas las cajas por cada región, o una página con miles no
+/// terminaría.
+#[test]
+fn the_boxes_of_a_page_are_hashed_once_per_plan() {
+    const REGIONS: usize = 60;
+    let (hashed, _) = process_page(REGIONS as u32);
+    // Un plan por confirmación, y los de empezar y terminar cada etapa.
+    assert!((1..2 * REGIONS + 20).contains(&hashed), "{hashed}");
+}
+
+/// Lo que cuesta una página con muchas regiones, sin contar los adaptadores.
+#[test]
+#[ignore = "medición manual"]
+fn measure_a_page_with_many_regions() {
+    for regions in [60, 120, 240] {
+        let (_, elapsed) = process_page(regions);
+        println!("{regions} regiones: {elapsed:.2?} por etapa");
+    }
 }
 
 #[test]

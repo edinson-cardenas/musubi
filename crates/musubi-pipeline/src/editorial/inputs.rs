@@ -409,6 +409,18 @@ pub(crate) fn stale_region_fields(settings: Settings, site: RegionSite<'_>) -> V
     )
 }
 
+/// El editor decidió el tipo o una máscara de la región y después cambió lo que leen. Hasta
+/// que lo revise no se limpia (§6.4).
+pub(crate) fn has_stale_cleaning_decision(settings: Settings, site: RegionSite<'_>) -> bool {
+    stale_region_fields(settings, site).iter().any(|stale| {
+        let is_read = matches!(
+            stale.field,
+            EditorialField::Kind | EditorialField::TextMask | EditorialField::BubbleMask
+        );
+        stale.human && is_read
+    })
+}
+
 pub(crate) fn stale_panel_fields(page: &Page, panel: &Panel) -> Vec<StaleField> {
     stale_of(
         ElementRef::Panel(panel.id()),

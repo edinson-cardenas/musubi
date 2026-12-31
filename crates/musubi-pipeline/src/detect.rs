@@ -24,7 +24,8 @@ use musubi_store::{ChapterWriter, PublishedAsset, StoreError, SystemIdGenerator}
 
 use crate::detections::PageDetections;
 use crate::fingerprint::skips_text_mask;
-use crate::region_mask::{MaskField, RegionMask, region_of, stage_error};
+use crate::region_input::{region_of, stage_error};
+use crate::region_mask::{MaskField, RegionMask};
 use crate::stages::{ProducedAsset, StageDriver, StageError, StageInput, StageOutcome};
 
 /// Ejecutor de `detect` con cualquier detector.

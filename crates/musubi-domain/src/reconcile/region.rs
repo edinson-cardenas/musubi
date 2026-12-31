@@ -7,7 +7,7 @@ use crate::geometry::RegionGeometry;
 use crate::id::{IdGenerator, NoteId, PageId, RegionId};
 use crate::issue::Issue;
 use crate::note::CulturalNote;
-use crate::order::derive_ordinals;
+use crate::order::page_order;
 use crate::page::{Page, PageContent};
 use crate::region::{RegionKind, TextRegion};
 use crate::review::ReviewStatus;
@@ -20,6 +20,9 @@ use super::{
 };
 
 /// Región detectada: geometría y tipo propuestos por el detector.
+///
+/// El tipo solo sirve para crear la región. Una emparejada conserva el suyo,
+/// porque después lo decide la etapa `classify` (§5).
 #[derive(Debug, Clone, PartialEq)]
 pub struct RegionDetection {
     pub geometry: Proposal<RegionGeometry>,
@@ -238,10 +241,10 @@ impl ReconciliationPlan<RegionId, RegionDetection> {
     /// revisión de las páginas del plan). `notes` son las notas activas que
     /// originan o anclan alguna región de la página.
     ///
-    /// * Las regiones emparejadas reciben la geometría y el tipo detectados
-    ///   como propuestas, que nunca reemplazan una decisión humana.
-    /// * Los ordinales se derivan de nuevo con [`derive_ordinals`] a partir
-    ///   de la secuencia manual, que no cambia, y del orden provisional.
+    /// * Las regiones emparejadas reciben la geometría detectada como
+    ///   propuesta, que nunca reemplaza una decisión humana. Conservan su tipo.
+    /// * Los ordinales se derivan de nuevo con [`page_order`]. Las secuencias
+    ///   manuales no cambian.
     ///
     /// Falla con [`ReconcileError::StalePlan`] si las regiones activas no son
     /// las del plan, si una región que se archivaría tiene intervención
@@ -277,7 +280,6 @@ impl ReconciliationPlan<RegionId, RegionDetection> {
                         return Err(ReconcileError::InvalidDetection);
                     }
                     let _ = next.geometry_mut().propose(detection.geometry.clone());
-                    let _ = next.kind_mut().propose(detection.kind.clone());
                     next.issues_mut().remove(&Issue::RegionConflict);
                 }
                 ExistingOutcome::Kept => {
@@ -309,18 +311,12 @@ impl ReconciliationPlan<RegionId, RegionDetection> {
             created.push(detection.to_region(id, content.page.id())?);
         }
 
-        let order = derive_ordinals(
-            content.page.region_sequence(),
-            result
-                .iter()
-                .chain(&created)
-                .map(|region| (region.id(), region.geometry().value().bbox())),
-        );
-        for region in result.iter_mut().chain(created.iter_mut()) {
-            if let Some(ordinal) = order.get(&region.id()) {
-                region.set_reading_order(*ordinal);
-            }
-        }
+        page_order(
+            &content.page,
+            &content.panels,
+            result.iter().chain(&created),
+        )
+        .number([], result.iter_mut().chain(&mut created));
 
         let originals: BTreeMap<RegionId, &TextRegion> = content
             .regions

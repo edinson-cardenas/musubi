@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use musubi_domain::{
     ChapterContent, CulturalNote, EditorialField, ElementRef, Issue, NoteId, PageId, Panel,
-    PanelId, RegionId, ReviewStatus, StageKind, TextRegion, UnitScope, UnitStatus,
+    RegionId, ReviewStatus, StageKind, TextRegion, UnitScope, UnitStatus,
 };
 use musubi_store::{
     ChapterWriter, EntityChange, EntitySnapshot, ProjectRevision, StoreError, StoredUnit,
@@ -168,26 +168,22 @@ impl<'a> NetChanges<'a> {
             .collect()
     }
 
-    /// Páginas en las que alguna región perdió su viñeta porque se archivó.
-    fn orphaned_pages(&self) -> BTreeSet<PageId> {
-        let archived = |panel: PanelId| {
-            self.0
-                .get(&ElementRef::Panel(panel))
-                .is_some_and(|(before, after)| before.active && !after.active)
-        };
+    /// Páginas en las que una viñeta automática se archivó o vuelve a estar activa,
+    /// también si la propuso un conflicto. Una del editor ya entra en la huella de
+    /// `panels_order`.
+    fn pages_with_other_panels(&self) -> BTreeSet<PageId> {
         self.0
             .values()
-            .filter(|(_, after)| after.active)
-            .filter_map(
-                |(before, after)| match (before.snapshot?, after.snapshot?) {
-                    (EntitySnapshot::Region(before), EntitySnapshot::Region(after)) => {
-                        let panel = *before.panel_id().value()?;
-                        (after.panel_id().value() != Some(&panel) && archived(panel))
-                            .then(|| after.page_id())
+            .filter(|(before, after)| before.active != after.active)
+            .filter_map(|(before, after)| {
+                let active = if after.active { after } else { before };
+                match active.snapshot? {
+                    EntitySnapshot::Panel(panel) if !panel.geometry().is_protected() => {
+                        Some(panel.page_id())
                     }
                     _ => None,
-                },
-            )
+                }
+            })
             .collect()
     }
 
@@ -475,8 +471,9 @@ fn mark_stale(
 ///
 /// También se repite la detección de una página cuyo conflicto pendiente se
 /// descartó sin resolver: es lo único que recupera sus propuestas. Y se repite
-/// el orden de una página cuyas regiones perdieron su viñeta al archivarla,
-/// para asociarlas a la que las contiene ahora.
+/// el orden de una página que pierde o recupera una viñeta automática: cualquier
+/// región, aunque no fuera suya, puede pasar a otra. Al deshacer solo hace falta si
+/// se ordenó después de la edición original.
 pub(crate) fn reopen_producers(
     writer: &mut ChapterWriter<'_>,
     net: &NetChanges<'_>,
@@ -484,11 +481,10 @@ pub(crate) fn reopen_producers(
 ) -> Result<(), StoreError> {
     let fields = net.reopened_fields();
     let lost = writer.lost_detections();
-    let orphaned = net.orphaned_pages();
+    let reordered = net.pages_with_other_panels();
     let repeated: BTreeSet<UnitKey> = [
         (StageKind::Detect, &lost.regions),
         (StageKind::PanelsOrder, &lost.panels),
-        (StageKind::PanelsOrder, &orphaned),
     ]
     .into_iter()
     .flat_map(|(stage, pages)| {
@@ -497,11 +493,14 @@ pub(crate) fn reopen_producers(
             .map(move |page| UnitKey::new(stage, UnitScope::Page(*page)))
     })
     .collect();
-    if fields.is_empty() && repeated.is_empty() {
+    if fields.is_empty() && repeated.is_empty() && reordered.is_empty() {
         return Ok(());
     }
     let units = writer.units()?;
-    let mut producers: BTreeSet<UnitKey> = BTreeSet::new();
+    let mut producers: BTreeSet<UnitKey> = reordered
+        .into_iter()
+        .map(|page| UnitKey::new(StageKind::PanelsOrder, UnitScope::Page(page)))
+        .collect();
     for (element, mark) in fields {
         let key = producer(writer, &units, element, mark.field)?;
         producers.extend(key.filter(|key| !(key.stage.is_remote() && mark.proposed)));

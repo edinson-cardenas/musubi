@@ -178,7 +178,8 @@ pub(crate) const fn page_failure(failure: PageFailure) -> (&'static str, &'stati
         PageFailure::Damaged(_) => ("damaged", "Vuelve a exportarla o recupérala de una copia."),
         PageFailure::TooLarge => (
             "too_large",
-            "Vuelve a guardarla como PNG sin metadatos y, si no basta, con menos resolución.",
+            "Si es una tira muy larga, divídela en varias imágenes. Si no, vuelve a guardarla como \
+             PNG sin metadatos o con menos resolución.",
         ),
         PageFailure::Unsupported(UnsupportedVariant::Animated) => {
             ("animated", "Guárdala como una imagen fija.")

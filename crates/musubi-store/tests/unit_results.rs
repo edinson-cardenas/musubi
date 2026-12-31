@@ -4,6 +4,7 @@
 mod common;
 
 use std::num::NonZeroU32;
+use std::path::Path;
 use std::sync::Barrier;
 
 use common::{Fixture, asset_ref, command, fixture, hash};
@@ -11,7 +12,7 @@ use musubi_domain::{
     AssetRole, EditorialText, StageKind, StateError, UnitResult, UnitScope, UnitState, UnitStatus,
 };
 use musubi_store::{
-    DatabaseKind, ErrorOrigin, PROJECT_DATABASE, Precondition, Project, StoreError,
+    ConstraintKind, DatabaseKind, ErrorOrigin, PROJECT_DATABASE, Precondition, Project, StoreError,
 };
 use rusqlite::Connection;
 
@@ -51,6 +52,8 @@ fn every_unit_result_survives_reopening() {
         UnitResult::MaxChars(NonZeroU32::new(42)),
         UnitResult::MaxChars(Some(NonZeroU32::MAX)),
         UnitResult::Digest(hash(81)),
+        UnitResult::CleaningDoubt(false),
+        UnitResult::CleaningDoubt(true),
     ] {
         let mut fixture = fixture();
         let state = budget(&fixture, UnitStatus::Current);
@@ -71,6 +74,8 @@ fn changing_only_the_result_is_a_change_and_replaces_the_previous_one() {
         UnitResult::Digest(hash(82)),
         UnitResult::MaxChars(NonZeroU32::new(12)),
         UnitResult::MaxChars(None),
+        UnitResult::CleaningDoubt(false),
+        UnitResult::CleaningDoubt(true),
         UnitResult::None,
     ];
     for result in results {
@@ -104,6 +109,10 @@ fn the_database_rejects_a_result_with_mixed_values() {
         "result_kind = 'digest'",
         "result_kind = 'digest', result_digest = x'00'",
         "result_kind = 'max_chars', result_digest = zeroblob(32)",
+        "result_cleaning_doubt = 0",
+        "result_kind = 'cleaning_doubt'",
+        "result_kind = 'cleaning_doubt', result_cleaning_doubt = 2",
+        "result_kind = 'cleaning_doubt', result_cleaning_doubt = 1, result_max_chars = 3",
     ] {
         let sql = format!("UPDATE work_units SET {assignment}");
         assert!(connection.execute(&sql, []).is_err(), "{assignment}");
@@ -174,7 +183,7 @@ fn a_project_of_the_previous_schema_keeps_its_data() {
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
     // Literal a propósito: una migración nueva obliga a revisar esta prueba.
-    assert_eq!(version, 6);
+    assert_eq!(version, 7);
     assert_eq!(version, DatabaseKind::Project.schema_version());
 
     // La base migrada admite resultados nuevos.
@@ -194,6 +203,182 @@ fn a_project_of_the_previous_schema_keeps_its_data() {
             .iter()
             .any(|unit| unit.state == budget_unit && unit.result == result)
     );
+}
+
+/// La versión 7 crea de nuevo las unidades y sus salidas: no se pierde ninguna
+/// fila, ni las claves foráneas, ni la protección de la importación.
+#[test]
+fn a_version_6_project_keeps_every_unit_and_admits_a_cleaning_doubt() {
+    let mut fixture = fixture();
+    let page = fixture.page_id(0);
+    let detections = fixture.project.assets().publish(page, b"[]").unwrap();
+    let output = asset_ref(&detections, AssetRole::Detections);
+    let detect = UnitState {
+        stage: StageKind::Detect,
+        scope: UnitScope::Page(page),
+        status: UnitStatus::Current,
+        input_key: Some(hash(88)),
+    };
+    let classify = UnitState {
+        stage: StageKind::Classify,
+        ..budget(&fixture, UnitStatus::Current)
+    };
+    let budget = budget(&fixture, UnitStatus::Stale);
+    fixture
+        .project
+        .commit(
+            Precondition::CheckedByCaller,
+            &command("pipeline.detect"),
+            |writer| {
+                writer.confirm_asset(&detections)?;
+                writer.put_unit_state(&detect, &[output], UnitResult::Digest(hash(89)))?;
+                writer.put_unit_state(&budget, &[], UnitResult::MaxChars(NonZeroU32::new(30)))
+            },
+        )
+        .unwrap();
+    let units = fixture.project.unit_states().unwrap();
+    let history = fixture.project.history().unwrap();
+    common::downgrade(&fixture.root, 6);
+    let rows = common::rows(&fixture.root, &[]);
+    assert_eq!(rows["work_units"].len(), 4);
+    assert_eq!(rows["work_unit_outputs"].len(), 3);
+
+    let (_directory, root, mut project, report, content) = fixture.reopen();
+    assert!(report.is_clean(), "{report:?}");
+    assert_eq!(common::schema_version(&root), 7);
+    assert_eq!(common::rows(&root, &["result_cleaning_doubt"]), rows);
+    assert_eq!(project.load().unwrap().0, content);
+    assert_eq!(project.unit_states().unwrap(), units);
+    assert_eq!(project.history().unwrap(), history);
+
+    let doubt = UnitResult::CleaningDoubt(true);
+    project
+        .commit(
+            Precondition::CheckedByCaller,
+            &command("pipeline.classify"),
+            |writer| writer.put_unit_state(&classify, &[], doubt),
+        )
+        .unwrap();
+    drop(project);
+    let (project, _) = Project::open(&root).unwrap();
+    let stored = project.unit_states().unwrap();
+    assert!(
+        stored
+            .iter()
+            .any(|unit| unit.state == classify && unit.result == doubt)
+    );
+    drop(project);
+
+    let raw = Connection::open(root.join(PROJECT_DATABASE)).unwrap();
+    raw.execute_batch("PRAGMA foreign_keys = ON").unwrap();
+    for sql in [
+        "DELETE FROM work_units WHERE stage = 'ingest'",
+        "UPDATE work_units SET status = 'stale' WHERE stage = 'ingest'",
+        "INSERT INTO work_units(stage, scope, status, revision)
+         VALUES ('ingest', 'page:x', 'current', 1)",
+        "UPDATE work_units SET revision = 999 WHERE stage = 'detect'",
+        "UPDATE work_unit_outputs SET scope = 'page:x' WHERE stage = 'detect'",
+    ] {
+        assert!(raw.execute_batch(sql).is_err(), "{sql}");
+    }
+    // Borrar una unidad sigue borrando sus salidas.
+    raw.execute_batch("DELETE FROM work_units WHERE stage = 'detect'")
+        .unwrap();
+    drop(raw);
+    assert_eq!(common::rows(&root, &[])["work_unit_outputs"].len(), 2);
+}
+
+/// Definición completa de cada tabla, índice y disparador.
+fn schema(root: &Path) -> Vec<String> {
+    let raw = Connection::open(root.join(PROJECT_DATABASE)).unwrap();
+    raw.prepare(
+        "SELECT concat_ws(' ', type, name, tbl_name, sql)
+         FROM sqlite_schema ORDER BY type, name",
+    )
+    .unwrap()
+    .query_map([], |row| row.get(0))
+    .unwrap()
+    .collect::<Result<_, _>>()
+    .unwrap()
+}
+
+/// La migración 7 falla al copiar una salida sin recurso, cuando ya ha borrado
+/// las dos tablas: la base queda como estaba (§6.2).
+#[test]
+fn a_failed_migration_from_version_6_changes_nothing() {
+    let mut fixture = fixture();
+    let state = budget(&fixture, UnitStatus::Stale);
+    put(
+        &mut fixture,
+        &state,
+        UnitResult::MaxChars(NonZeroU32::new(30)),
+    );
+    let Fixture {
+        project,
+        root,
+        directory,
+        ..
+    } = fixture;
+    drop(project);
+    common::downgrade(&root, 6);
+    let raw = Connection::open(root.join(PROJECT_DATABASE)).unwrap();
+    raw.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         INSERT INTO work_unit_outputs(stage, scope, position, page_id, fingerprint, role)
+         SELECT unit.stage, unit.scope, 0, output.page_id, zeroblob(32), output.role
+         FROM work_units AS unit, work_unit_outputs AS output
+         WHERE unit.stage = 'budget' LIMIT 1;",
+    )
+    .unwrap();
+    drop(raw);
+    let (rows, schema_before) = (common::rows(&root, &[]), schema(&root));
+    assert_eq!(rows["work_units"].len(), 3);
+
+    assert_eq!(Project::open(&root).unwrap_err(), StoreError::Migration);
+    assert_eq!(common::schema_version(&root), 6);
+    assert_eq!(common::rows(&root, &[]), rows);
+    assert_eq!(schema(&root), schema_before);
+
+    // Sin esa salida, la misma base se migra.
+    let raw = Connection::open(root.join(PROJECT_DATABASE)).unwrap();
+    raw.execute_batch("DELETE FROM work_unit_outputs WHERE stage = 'budget'")
+        .unwrap();
+    drop(raw);
+    Project::open(&root).unwrap();
+    assert_eq!(common::schema_version(&root), 7);
+    drop(directory);
+}
+
+/// La tabla que crea la migración 7 rechaza los mismos valores que la anterior.
+#[test]
+fn a_migrated_project_still_rejects_invalid_units() {
+    let fixture = fixture();
+    common::downgrade(&fixture.root, 6);
+    let (_directory, root, project, _report, _content) = fixture.reopen();
+    drop(project);
+    assert_eq!(common::schema_version(&root), 7);
+    let raw = Connection::open(root.join(PROJECT_DATABASE)).unwrap();
+    let insert = |scope: &str, stage: &str, status: &str, key: &str| {
+        raw.execute_batch(&format!(
+            "INSERT INTO work_units(stage, scope, status, input_key, revision)
+             VALUES ('{stage}', '{scope}', '{status}', {key}, 1)"
+        ))
+        .map_err(StoreError::from)
+    };
+    insert("chapter:a", "budget", "current", "zeroblob(32)").unwrap();
+    insert("chapter:b", "budget", "pending", "NULL").unwrap();
+    let rejected = Err(StoreError::Constraint {
+        constraint: ConstraintKind::Check,
+    });
+    for (stage, status, key) in [
+        ("other", "current", "zeroblob(32)"),
+        ("budget", "other", "zeroblob(32)"),
+        ("budget", "current", "zeroblob(31)"),
+        ("budget", "current", "zeroblob(33)"),
+    ] {
+        let result = insert("chapter:c", stage, status, key);
+        assert_eq!(result, rejected, "{stage} {status} {key}");
+    }
 }
 
 /// Varias primeras aperturas simultáneas de una base v1: todas la abren y

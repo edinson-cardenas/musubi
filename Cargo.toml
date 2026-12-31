@@ -57,6 +57,17 @@ ulid = { version = "3", default-features = false }
 zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
 ureq = { version = "3", default-features = false, features = ["native-tls"] }
 
+# Con la información de depuración completa, `target/debug` llegó a 71 GB. Los
+# números de línea bastan para leer un pánico. Las pruebas gastan sobre todo
+# procesador, y el primer nivel de optimización conserva las comprobaciones de
+# depuración.
+[profile.dev]
+debug = "line-tables-only"
+opt-level = 1
+
+[profile.dev.package."*"]
+debug = false
+
 # Los modelos ocupan cientos de MiB y su huella se comprueba también al
 # desarrollar y en las pruebas.
 [profile.dev.package.sha2]

@@ -1,15 +1,15 @@
 //! Máscara de una región que propone una etapa: la de texto (`detect`) o la de
 //! globo (`bubble_seg`). Las dos se guardan igual (§4.2, §6.4).
 
-use musubi_domain::stages::vision::{InvalidVisionInput, MaskProposal, VisionError};
+use musubi_domain::stages::vision::MaskProposal;
 use musubi_domain::{
     AssetRef, AssetRole, AutomaticProvenance, Confidence, MaskExtent, MaskQuality, MaskRef,
-    PageContent, PixelSize, Proposal, RegionId, TextRegion,
+    PixelSize, Proposal, RegionId, TextRegion,
 };
 use musubi_store::{ChapterWriter, PublishedAsset, StoreError};
 
 use crate::mask::encode_mask;
-use crate::stages::{ProducedAsset, StageError, StageInput, StageOutcome};
+use crate::stages::{ProducedAsset, StageError, StageOutcome};
 
 /// Campo de la región en el que se guarda la máscara.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,72 +156,5 @@ impl StageOutcome for RegionMask {
             };
             Ok(())
         })
-    }
-}
-
-/// Región de la unidad y su página.
-pub(crate) fn region_of<'a>(
-    input: &StageInput<'a>,
-    id: RegionId,
-) -> Result<(&'a PageContent, &'a TextRegion), StageError> {
-    input
-        .chapter
-        .pages
-        .iter()
-        .find_map(|page| {
-            let region = page.regions.iter().find(|region| region.id() == id)?;
-            Some((page, region))
-        })
-        .ok_or(StageError::Rejected)
-}
-
-/// Error de la etapa que corresponde al de un adaptador de visión.
-pub(crate) fn stage_error(error: VisionError) -> StageError {
-    match error {
-        VisionError::ModelUnavailable => StageError::ModelUnavailable,
-        VisionError::Inference(failure) => StageError::Adapter(failure),
-        VisionError::InvalidInput(InvalidVisionInput::ImageTooLarge) => StageError::ImageTooLarge,
-        VisionError::InvalidInput(_) | VisionError::UnsupportedLanguage(_) => {
-            // El error de la etapa no lleva el motivo.
-            tracing::debug!(%error, "el adaptador rechazó la entrada");
-            StageError::Rejected
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use musubi_domain::SourceLanguage;
-    use musubi_domain::stages::AdapterFailure;
-
-    use super::*;
-
-    #[test]
-    fn only_a_missing_model_is_not_a_failure_of_the_unit() {
-        for (error, expected) in [
-            (VisionError::ModelUnavailable, StageError::ModelUnavailable),
-            (
-                VisionError::Inference(AdapterFailure::Runtime),
-                StageError::Adapter(AdapterFailure::Runtime),
-            ),
-            (
-                VisionError::Inference(AdapterFailure::InvalidData),
-                StageError::Adapter(AdapterFailure::InvalidData),
-            ),
-            (
-                VisionError::InvalidInput(InvalidVisionInput::ImageTooLarge),
-                StageError::ImageTooLarge,
-            ),
-            (
-                VisionError::InvalidInput(InvalidVisionInput::UnsupportedPixelFormat),
-                StageError::Rejected,
-            ),
-            (
-                VisionError::UnsupportedLanguage(SourceLanguage::Japanese),
-                StageError::Rejected,
-            ),
-        ] {
-            assert_eq!(stage_error(error), expected);
-        }
     }
 }

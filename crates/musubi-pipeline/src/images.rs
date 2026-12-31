@@ -17,6 +17,11 @@
 //! * Hasta unos 285 MiB de planos por cada tarea de `bubble_seg`
 //!   (`musubi_vision::bubble`), más la máscara de texto que lee, de un byte por
 //!   píxel: hasta 128 MiB si el editor pintó una del tamaño de la página.
+//! * Unos 91 MiB por cada tarea de `panels_order` (`musubi_vision::panels`).
+//! * Unos 92 MiB por cada tarea de `classify` (`musubi_vision::classify`), más las dos
+//!   máscaras que lee: hasta 128 MiB cada una, como la de `bubble_seg`.
+//!
+//! También se conservan las detecciones de esas páginas, de unos 100 KiB como mucho.
 //!
 //! [`pages_in_flight`]: crate::ConcurrencyLimits::pages_in_flight
 
@@ -28,6 +33,7 @@ use musubi_domain::{AssetRef, OwnedImage, Page, PixelFormat, PixelSize};
 use musubi_store::{AssetReader, StoreError};
 use png::{BitDepth, ColorType, Decoder, Transformations};
 
+use crate::detections::PageDetections;
 use crate::error::PageImageFailure;
 use crate::page_image::{MAX_PNG_BYTES, check_header};
 
@@ -62,6 +68,8 @@ pub(crate) struct PageImages {
     capacity: usize,
     /// De la menos a la más reciente.
     slots: Mutex<Vec<Arc<Slot>>>,
+    /// Detecciones que leen las regiones de cada página, en el mismo orden.
+    detections: Mutex<Vec<(AssetRef, Arc<PageDetections>)>>,
 }
 
 impl PageImages {
@@ -70,6 +78,7 @@ impl PageImages {
             reader,
             capacity: capacity.get(),
             slots: Mutex::new(Vec::new()),
+            detections: Mutex::new(Vec::new()),
         }
     }
 
@@ -93,6 +102,33 @@ impl PageImages {
         if let Some(index) = slots.iter().position(|slot| slot.source == *page.source()) {
             slots[..=index].rotate_right(1);
         }
+    }
+
+    /// Detecciones de una página, que se leen una vez para todas sus regiones. `read`
+    /// las decodifica si no están entre las recientes. Un fallo no se recuerda.
+    pub(crate) fn detections<E>(
+        &self,
+        asset: AssetRef,
+        read: impl FnOnce() -> Result<PageDetections, E>,
+    ) -> Result<Arc<PageDetections>, E> {
+        // Se lee con el bloqueo, para que dos hilos no lo repitan: es un recurso pequeño.
+        let mut recent = self
+            .detections
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let known = recent.iter().position(|(known, _)| *known == asset);
+        let found = match known {
+            Some(index) => recent.remove(index).1,
+            None => {
+                let _span = tracing::debug_span!("pipeline.detections").entered();
+                Arc::new(read()?)
+            }
+        };
+        if recent.len() >= self.capacity {
+            recent.remove(0);
+        }
+        recent.push((asset, Arc::clone(&found)));
+        Ok(found)
     }
 
     /// Lee otro recurso, sin recordarlo.

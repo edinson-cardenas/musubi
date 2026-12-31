@@ -1580,9 +1580,10 @@ impl<'a> ChapterWriter<'a> {
 
     /// Reconcilia las viñetas de una página con unas detecciones, con las
     /// mismas reglas y permisos que [`Self::reconcile_regions`]. Solo cambia
-    /// la página indicada: retira el `panel_id` automático de las regiones que
-    /// apuntaban a una viñeta archivada. Las viñetas que descartó el editor
-    /// absorben las detecciones que coinciden con ellas.
+    /// la página indicada. Propone la viñeta de cada región que lo admite, o
+    /// retira la automática que ya no corresponde, y deriva los ordinales de
+    /// viñetas y regiones en la misma confirmación. Las viñetas que descartó
+    /// el editor absorben las detecciones que coinciden con ellas.
     pub fn reconcile_panels(
         &mut self,
         page_id: PageId,
@@ -1675,9 +1676,7 @@ impl<'a> ChapterWriter<'a> {
 
     /// Aplica un plan de reconciliación de viñetas calculado fuera de la
     /// transacción. Como [`Self::apply_region_plan`], es una operación
-    /// editorial; el pipeline usa [`Self::reconcile_panels`]. Retira antes el
-    /// `panel_id` automático de las regiones que apuntaban a una viñeta
-    /// archivada.
+    /// editorial; el pipeline usa [`Self::reconcile_panels`].
     pub fn apply_panel_plan(&mut self, plan: &PanelPlan) -> Result<PanelChanges, StoreError> {
         let page = plan.page_id();
         self.reject_in_edit()?;
@@ -1695,11 +1694,12 @@ impl<'a> ChapterWriter<'a> {
     ) -> Result<PanelChanges, StoreError> {
         let page = plan.page_id();
         let changes = plan.apply(content)?;
-        for region in &changes.updated_regions {
-            self.put_region(region)?;
-        }
+        // Las regiones pueden pasar a una viñeta nueva o dejar una archivada.
         for panel in changes.updated.iter().chain(&changes.created) {
             self.put_panel(panel)?;
+        }
+        for region in &changes.updated_regions {
+            self.put_region(region)?;
         }
         for panel in &changes.archived {
             self.archive_panel(*panel)?;
@@ -1783,7 +1783,8 @@ impl<'a> ChapterWriter<'a> {
 
     /// Vuelve a derivar los ordinales de las regiones y viñetas activas de la
     /// página y guarda las que cambian. Lo necesita una edición que cambia
-    /// una secuencia manual o una geometría, o que crea o archiva un elemento.
+    /// una secuencia manual, una geometría o la viñeta de una región, o que
+    /// crea o archiva un elemento.
     /// Exige la revisión de la página.
     pub fn renumber(&mut self, page: PageId) -> Result<(), StoreError> {
         let Some(mut content) = self.page_content(page)? else {

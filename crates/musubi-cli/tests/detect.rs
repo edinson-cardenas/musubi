@@ -1,5 +1,5 @@
-//! `musubi run` con el detector y el segmentador de verdad, y con los archivos del
-//! detector ausentes o dañados (S3.2, S3.3; §6.4, §6.8).
+//! `musubi run` con las etapas de visión de verdad, y con los archivos del detector
+//! ausentes o dañados (S3.2–S3.4; §6.4, §6.8).
 //!
 //! Las pruebas con el modelo ejecutan el binario en la raíz del repositorio, que
 //! es donde `init-models` lo instala, y no escriben allí.
@@ -14,8 +14,8 @@ use std::process::Command;
 
 use musubi_pipeline::{
     AssetRole, DetectionClass, EditorialCommand, FieldEdit, MAX_DETECTIONS_BYTES, MaskExtent,
-    OptionalFieldEdit, Orchestrator, PageDetections, PipelineConfig, PixelSize, Project, Rect,
-    RegionEdit, RegionGeometry, RegionKind, StageKind, TextRegion, UnitScope, open_project,
+    OptionalFieldEdit, Orchestrator, PageDetections, PageEdit, PipelineConfig, PixelSize, Project,
+    Rect, RegionEdit, RegionGeometry, RegionKind, StageKind, TextRegion, UnitScope, open_project,
     plan_project,
 };
 use serde_json::Value;
@@ -168,7 +168,7 @@ fn a_chapter_is_detected_once_and_a_moved_box_only_repeats_its_mask() {
     let first = musubi(&root, &desk.create(), Some("info"));
     assert_eq!(first.code, 0, "{}", first.err);
     assert!(first.out.contains("detect: 4 procesadas"), "{}", first.out);
-    assert!(first.out.contains("versión: panels_order"), "{}", first.out);
+    assert!(first.out.contains("versión: ocr, "), "{}", first.out);
     // El registro dice con qué proveedor se ejecuta, y nada privado.
     assert!(first.err.contains("modelo cargado"), "{}", first.err);
     assert!(first.err.contains("active=cpu"), "{}", first.err);
@@ -415,6 +415,206 @@ fn an_open_bubble_ends_up_as_an_issue_of_its_region() {
     }
 }
 
+/// Lo que muestra `inspect`.
+fn inspect(desk: &Desk) -> String {
+    let arguments = ["inspect".into(), desk.path("cap.musubi").into()];
+    let output = musubi(desk.folder.path(), &arguments, None);
+    assert_eq!((output.code, output.err.as_str()), (0, ""));
+    output.out
+}
+
+fn edit(desk: &Desk, command: &EditorialCommand) {
+    let mut project = desk.project();
+    let seen = project.revisions().unwrap();
+    Orchestrator::new(PipelineConfig::default())
+        .edit(&mut project, command, &seen)
+        .unwrap();
+}
+
+/// Las dos viñetas del dibujo, su orden, los tipos y lo que se puede limpiar. Después
+/// de detectar no hace falta ningún modelo.
+#[test]
+fn panels_are_ordered_and_bubbles_are_classified() {
+    let root = repository();
+    let desk = Desk::new();
+    let folder = desk.folder.path();
+    let run = |arguments: Vec<OsString>, expected: &[&str]| {
+        let output = musubi(folder, &arguments, None);
+        assert_eq!((output.code, output.err.as_str()), (0, ""));
+        for line in expected {
+            assert!(output.out.contains(line), "{line}: {}", output.out);
+        }
+    };
+    let detected = musubi(
+        &root,
+        &with(desk.create(), &["--until", "bubble_seg"]),
+        None,
+    );
+    assert_eq!((detected.code, detected.err.as_str()), (0, ""));
+
+    let until = with(
+        desk.resume(),
+        &["--until", "classify", "--report", "informe.json"],
+    );
+    run(
+        until,
+        &["panels_order: 1 procesada\n", "classify: 2 procesadas\n"],
+    );
+    let saved: Value =
+        serde_json::from_slice(&fs::read(desk.path("informe.json")).unwrap()).unwrap();
+    let stages: Vec<_> = saved["stages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|stage| {
+            let executed = stage["units"]["executed"].as_u64().unwrap();
+            (stage["stage"].as_str().unwrap(), executed)
+        })
+        .collect();
+    assert_eq!(
+        stages,
+        [
+            ("detect", 0),
+            ("bubble_seg", 0),
+            ("panels_order", 1),
+            ("classify", 2)
+        ]
+    );
+    // Falta la clasificación efectiva.
+    let shown = inspect(&desk);
+    assert!(
+        shown.contains("Listas para limpiar: 0 de 2 regiones"),
+        "{shown}"
+    );
+    run(
+        with(desk.resume(), &["--from", "classify"]),
+        &[
+            "classify: 2 vigentes\n",
+            "effective_classification: 2 procesadas\n",
+        ],
+    );
+    let shown = inspect(&desk);
+    for expected in [
+        "Contenido: 2 regiones, 2 viñetas, 0 notas",
+        "Incidencias: ninguna",
+        "Listas para limpiar: 2 de 2 regiones",
+    ] {
+        assert!(shown.contains(expected), "{expected}: {shown}");
+    }
+
+    let page = || desk.project().load().unwrap().0.pages.remove(0);
+    let content = page();
+    let mut panels = content.panels.clone();
+    panels.sort_by_key(|panel| panel.reading_order());
+    let frames = [[14.0, 14.0, 427.0, 381.0], [14.0, 396.0, 427.0, 747.0]];
+    assert_eq!(panels.len(), frames.len());
+    let regions = desk.regions();
+    for (index, (panel, [left, top, right, bottom])) in panels.iter().zip(frames).enumerate() {
+        let found = panel.geometry().value().bbox();
+        for (found, expected) in [
+            (found.x(), left),
+            (found.y(), top),
+            (found.right(), right),
+            (found.bottom(), bottom),
+        ] {
+            // Las viñetas tienen la precisión de unas celdas de pocos píxeles.
+            assert!((found - expected).abs() < 6.0, "{found} y {expected}");
+        }
+        let region = &regions[index];
+        assert_eq!(region.panel_id().value(), Some(&panel.id()));
+        assert_eq!(region.reading_order(), index as u32);
+        assert_eq!(*region.kind().value(), RegionKind::DialogueBubble);
+        assert!(!region.kind().is_protected());
+    }
+
+    // Lo que decide el editor sigue después de repetirlo todo.
+    edit(
+        &desk,
+        &EditorialCommand::EditPage {
+            page: content.page.id(),
+            edit: PageEdit::PanelSequence(vec![panels[1].id(), panels[0].id()]),
+        },
+    );
+    edit(
+        &desk,
+        &EditorialCommand::EditRegion {
+            region: regions[0].id(),
+            edit: RegionEdit::Kind(FieldEdit::Set(RegionKind::NarrationBox)),
+        },
+    );
+    let decided = page();
+    run(
+        desk.resume(),
+        &[
+            "panels_order: 1 procesada\n",
+            "classify: 1 vigente, 1 omitida\n",
+        ],
+    );
+    assert_eq!(page(), decided);
+    let order: Vec<_> = desk
+        .regions()
+        .iter()
+        .map(|region| region.reading_order())
+        .collect();
+    assert_eq!(order, [1, 0]);
+    let nothing_left = [
+        "panels_order: 1 vigente\n",
+        "effective_classification: 2 vigentes\n",
+    ];
+    run(desk.resume(), &nothing_left);
+}
+
+/// Una región dibujada sobre un trozo liso de la viñeta: sin texto ni globo no se sabe
+/// qué es, y la duda impide limpiarla hasta que decide el editor.
+#[test]
+fn a_doubtful_kind_waits_for_the_editor() {
+    let desk = Desk::new();
+    let detected = musubi(&repository(), &desk.create(), None);
+    assert_eq!((detected.code, detected.err.as_str()), (0, ""));
+    let page = desk.regions()[0].page_id();
+    let blank = Rect::new(180.0, 330.0, 40.0, 30.0).unwrap();
+    edit(
+        &desk,
+        &EditorialCommand::CreateRegion {
+            page,
+            geometry: RegionGeometry::from_bbox(blank),
+            kind: RegionKind::DialogueBubble,
+        },
+    );
+    let region = || {
+        let mut regions = desk.regions().into_iter();
+        regions
+            .find(|region| region.geometry().value().bbox() == blank)
+            .unwrap()
+    };
+    let decide = |kind| {
+        let region = region().id();
+        let edit_kind = RegionEdit::Kind(kind);
+        edit(
+            &desk,
+            &EditorialCommand::EditRegion {
+                region,
+                edit: edit_kind,
+            },
+        );
+    };
+    let doubtful = "tipo dudoso (1)";
+    assert!(!inspect(&desk).contains(doubtful));
+    decide(FieldEdit::Reactivate);
+    let output = musubi(desk.folder.path(), &desk.resume(), None);
+    assert_eq!((output.code, output.err.as_str()), (0, ""));
+    let shown = inspect(&desk);
+    assert!(shown.contains(doubtful), "{shown}");
+    let ready = "Listas para limpiar: 2 de 3 regiones";
+    assert!(shown.contains(ready), "{shown}");
+    assert!(!region().kind().is_protected());
+
+    decide(FieldEdit::Set(RegionKind::Ignore));
+    let shown = inspect(&desk);
+    assert!(!shown.contains(doubtful), "{shown}");
+    assert!(shown.contains(ready), "{shown}");
+}
+
 /// Sin instalar nada se importa y se exporta el borrador igual que siempre. Solo
 /// es un error si se piden etapas concretas.
 #[test]
@@ -433,8 +633,11 @@ fn without_the_model_the_chapter_is_imported_and_the_message_says_how_to_install
                      no en la del capítulo, y repite la orden desde ahí: seguirá donde se \
                      quedó.\n";
     assert!(output.out.contains(explained), "{}", output.out);
-    let unavailable = "Etapas no disponibles en esta versión: panels_order, ";
+    let unavailable = "Etapas no disponibles en esta versión: ocr, ";
     assert!(output.out.contains(unavailable), "{}", output.out);
+    // Las viñetas no necesitan el modelo; se repiten cuando haya regiones.
+    let ordered = "panels_order: 1 procesada\n";
+    assert!(output.out.contains(ordered), "{}", output.out);
     assert!(desk.path("cap-BORRADOR.pdf").is_file());
     let saved = report();
     assert_eq!(saved["result"], "completed");
@@ -469,6 +672,7 @@ fn without_the_model_the_chapter_is_imported_and_the_message_says_how_to_install
         "{}",
         output.out
     );
+    assert!(output.out.contains(ordered), "{}", output.out);
 }
 
 /// Un archivo que no es el esperado sí es un error, y no se carga.

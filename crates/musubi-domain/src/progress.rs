@@ -95,8 +95,13 @@ pub enum UnitResult {
     /// la región no lleva presupuesto (§6.5).
     MaxChars(Option<NonZeroU32>),
     /// Huella de un resultado que la etapa guarda con su propio formato, por
-    /// ejemplo la biblia o la clasificación efectiva.
+    /// ejemplo la biblia.
     Digest(Fingerprint),
+    /// Si hay duda entre un tipo que se limpia y otro que protege el arte. En
+    /// `classify` es la evidencia heurística y en la clasificación efectiva,
+    /// el resultado de combinarla (§5). `Issue::LowKindConfidence` se calcula
+    /// al leer a partir de este valor y no se guarda en la región.
+    CleaningDoubt(bool),
 }
 
 impl UnitStatus {
