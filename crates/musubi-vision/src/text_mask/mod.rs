@@ -62,10 +62,10 @@ const MIN_CONTRAST: u8 = 48;
 /// Por debajo de esta diferencia, la máscara es provisional.
 const CLEAR_CONTRAST: u8 = 80;
 /// Diferencia con el fondo cercano que admite un fondo uniforme.
-const BACKGROUND_TOLERANCE: u8 = 24;
+pub(crate) const BACKGROUND_TOLERANCE: u8 = 24;
 /// Parte uniforme del fondo que exige una máscara apta, en porcentaje. Es la del
 /// relleno plano (§6.4).
-const UNIFORM_BACKGROUND: usize = 92;
+pub(crate) const UNIFORM_BACKGROUND: usize = 92;
 /// Parte de la tinta que puede estar en el interior de un trazo y tener otro
 /// nivel, en porcentaje.
 const MAX_UNEVEN_INK: usize = 4;

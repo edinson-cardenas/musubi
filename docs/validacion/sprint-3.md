@@ -250,7 +250,7 @@ Acierto es un IoU de 0,9 o más; en las viñetas sin marco, de 0,6.
 **Revisiones.** `spec-conformance`, `rust-quality`, `test-qa` y `security-privacy`. En la primera ronda, las tres primeras pidieron conservar la duda al cambiar el tamaño de una caja, repetir el orden al archivar una viñeta automática y cubrir más casos con pruebas. En la segunda aprobaron la especificación y la seguridad. Calidad encontró que una pieza de 5 o 6 celdas podía provocar un pánico, y `test-qa` pidió probar las páginas que no son múltiplo exacto de la reducción y las imágenes largas dentro de un PDF. Al corregirlo se quitaron dos reglas de dibujos repetidos que podían borrar viñetas reales pequeñas. Con esas correcciones, las cuatro aprueban.
 
 **Pendiente.**
-- S3.6: ninguna prueba comprueba que `READING_ORDER_VERSION` entre en la huella de `panels_order`. Hay que añadirla antes de subir esa versión, o los proyectos existentes conservarían el orden anterior.
+- Resuelto en [S3.6](#s36-benchmark-local): una prueba comprueba que la versión de las reglas del orden entra en la huella de `panels_order`.
 - S3.6: medir con páginas reales las viñetas, la asociación por cercanía y la clasificación. Todos los umbrales están ajustados con muestras dibujadas y varios son píxeles fijos.
 - Casi ninguna viñeta sin marco se reconoce. También se quedan unidas las que separa una sola línea y las que tienen los medianiles tapados por globos. El editor las corrige a mano.
 - El cambio que evita viñetas falsas en dibujos repetidos solo reconoce los de piezas iguales y los de más de 24 piezas en una página normal. En las 200 páginas de prueba quedan como mucho 8 trozos en una. A cambio, una página real con más de 24 viñetas se toma por un dibujo.
@@ -320,7 +320,7 @@ Verificación del 2026-12-31 en el mismo equipo que S3.1. Implementaron `vision-
 
 **Pendiente.**
 - S3.6: medir el CER y calibrar el umbral con páginas japonesas reales, letra manuscrita y onomatopeyas dibujadas. No hay todavía un capítulo japonés anotado.
-- S3.6: el modelo escribe siempre `!?` y `...`, nunca `！？` ni `…`. Con la comparación actual, en NFC, el CER del conjunto 1 pasa de 0,35 a 4,69 % sin que haya leído nada peor. El usuario debe decidir si el ancho de los signos cuenta antes de medir.
+- S3.6: el modelo escribe siempre `!?` y `...`, nunca `！？` ni `…`. Con la comparación actual, en NFC, el CER del conjunto 1 pasa de 0,35 a 4,69 % sin que haya leído nada peor. Resuelto en [S3.6](#s36-benchmark-local): la forma de los signos no cuenta.
 - La confianza no detecta un kanji cambiado por otro parecido, que es lo que ocurre con los que no están en el vocabulario, ni una caja que incluye texto vecino. A veces falla el número exacto de sílabas repetidas.
 - Una SFX en la que no se lee nada queda sin texto y sin incidencia propia. Su bloqueo al publicar se define en S6.4.
 - S5.3 y S5.4: qué recibe la pasada A de una SFX dudosa o de una región sin texto, si una SFX sugerida por el modelo de lenguaje cuenta como tal y si aprobar una SFX traducida a mano confirma su lectura en el guion.
@@ -330,6 +330,45 @@ Verificación del 2026-12-31 en el mismo equipo que S3.1. Implementaron `vision-
 - Dar una sola vez la ruta de ONNX Runtime: resuelto en [S4.1](sprint-4.md).
 - Varias constantes públicas de `manga_ocr` no se usan fuera del crate. Reducirlas obliga a rehacer la documentación de S3.1.
 - S7.4: DirectML y CUDA. En S3.1 el descodificador tardaba el doble con DirectML.
+
+## S3.6 Benchmark local
+
+**Estado.** Abierta. La orden está lista y comprobada con páginas dibujadas (paso 1 y las métricas del 2). Los pasos 3 y 4, la medición y D7 esperan a que la muestra de S2.4 tenga páginas reales terminadas.
+
+**Decisiones del usuario** (2026-12-31).
+- En japonés, como en inglés, la forma de un signo no cuenta: `！？` equivale a `!?` y `…` a `...`. Un signo que falta o que es otro sí es un error.
+- Los símbolos como `♥`, `♪` o `★` se quitan de los dos textos, y el informe dice en cuántos había.
+- Las 21 páginas de `cap-01` bastan como capítulo inglés de calibración.
+- `musubi-cli` usa directamente `unicode-normalization`, que ya estaba en `Cargo.lock` y con su licencia admitida. No entra ningún paquete nuevo.
+
+**Diseño** (`crates/musubi-cli/src/bench/` y `crates/musubi-pipeline/src/measure.rs`).
+- `bench` procesa los capítulos con las mismas etapas que `run`, en proyectos temporales. No hay otra implementación que pueda dar un resultado distinto.
+- Dos pasadas por capítulo: con el detector y con las cajas anotadas. La segunda sustituye solo el detector. Mide cada etapa sin los errores de la detección. Para la forma de los globos usa además los globos que encontró el detector.
+- Las cajas se emparejan una a una, empezando por las que más coinciden, con un IoU de 0,5 o más.
+- Los globos se identifican por su gris: el que comparten varios textos cuenta una vez, y su máscara es la unión de las de esos textos.
+- El fondo es liso si más del 92 % del anillo de 3 a 8 px alrededor de los trazos tiene el color dominante, con una tolerancia de 24 niveles. El anillo no incluye otros textos y, si la página tiene máscara de globos, no sale del suyo. Es la regla que §6.4 fija para el relleno plano. Está en `musubi-vision` (`background.rs`) para que S4.3 use la misma.
+- Una región sin clasificar o una página sin ordenar cuentan como error, aunque el valor provisional coincida.
+- «Se borraría» es la máscara de texto dentro de la del globo, con las dos aptas y sin duda, como en §6.4.
+- El informe no dice si las páginas son dibujadas o reales: se anota en este registro.
+- El informe incluye qué pasaría con otros umbrales de confianza en la detección y en la lectura, para calibrarlos sin repetir la medición.
+- Lo que falla cuenta como error de Musubi y la orden termina con 1. Si falta un modelo no se da ninguna cifra.
+- `PipelineConfig` lleva ahora la versión de las reglas del orden, que ya entraba en la huella de `panels_order`. Las huellas no cambian.
+
+**Evidencia** (2026-12-31, mismo equipo que S3.1).
+- 1555 pruebas de Rust correctas, 0 fallos y 15 omitidas, y 94 de la interfaz. Formato, Clippy, documentación y Cargo Deny correctos. El grafo de `cargo metadata --locked` cumple §3.1.
+- `tests/bench.rs` tiene 26 pruebas de principio a fin con páginas dibujadas. 25 usan detectores y lectores falsos y comprueban recuentos conocidos. La otra ejecuta el programa con los modelos instalados.
+- Errores introducidos a propósito en una copia: las pruebas detectan los 76.
+- El recorrido automático de la aplicación real pasa entero. No incluye `bench`, que solo está en la CLI.
+
+**Revisiones.** `spec-conformance`, `rust-quality`, `test-qa` y `security-privacy`. En la primera ronda, especificación y pruebas no aprobaron: un resultado provisional podía contar como acierto, los píxeles que se borrarían no exigían las dos máscaras aptas y varias métricas no tenían prueba. Privacidad pidió no seguir enlaces, no mostrar nombres de carpeta y proteger los archivos al guardar el informe; calidad, comprobar los modelos antes de empezar y no perder las cifras si el informe no se puede guardar. En la segunda aprobaron especificación, calidad y privacidad. `test-qa` aprobó en la cuarta, tras añadir los casos que faltaban: que cada página se mida con su anotación en las dos pasadas, y los píxeles que se borrarían o que salen del globo.
+
+**Pendiente.**
+- Páginas de `cap-01` terminadas y con sus máscaras, un capítulo de evaluación y uno en japonés. Sin ellos no se pueden ajustar los umbrales ni resolver D7.
+- Medir con esas páginas el orden de la codificación de posición y las versiones de 8 bits de [S3.1](#s31-adaptador-de-inferencia-y-artefactos-de-visión), y lo que S3.2 a S3.5 y S4.1 dejan para esta tarea. La orden mide los modelos instalados: comparar otros exige sustituirlos.
+- Las viñetas no se miden: §9 no les pone objetivo.
+- Decidir antes de medir en japonés si equivalen `・・・` y `...`, `〇` y `○`, el `゛` suelto y el que va unido a su letra, y el katakana y la puntuación de ancho medio (`｡｢｣､`) y los normales. Hoy cuentan como error.
+- El espacio temporal de un capítulo no está acotado: un corpus ajeno que repita una página en blanco puede ocupar decenas de GB mientras se mide. Si el disco se llena, la orden falla y borra la copia.
+- La memoria máxima no se mide. Corresponde a S6.7, con el capítulo de 25 páginas.
 
 ## Velocidad: medida y apertura de proyectos
 

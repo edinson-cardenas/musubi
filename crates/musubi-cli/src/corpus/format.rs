@@ -1,5 +1,7 @@
 use std::collections::BTreeSet;
 
+use std::fmt;
+
 use musubi_pipeline::{
     BackgroundTreatment, Fingerprint, PageDimensions, PageId, PanelId, PhysicalSize, PixelSize,
     Point, Polygon, Rect, RegionGeometry, RegionId, RegionKind, ResolutionOrigin, SourceLanguage,
@@ -21,7 +23,7 @@ pub const MAX_ELEMENTS: usize = 2000;
 pub const MAX_POLYGON_POINTS: usize = 1024;
 const MAX_ALIAS_LEN: usize = 64;
 
-pub(super) const MANIFEST_FILE: &str = "manifest.json";
+pub(crate) const MANIFEST_FILE: &str = "manifest.json";
 pub(super) const PAGES_DIR: &str = "pages";
 pub(super) const MASKS_DIR: &str = "masks";
 pub(super) const BALLOONS_DIR: &str = "balloons";
@@ -153,7 +155,7 @@ pub enum TextState {
 /// Texto de referencia de una región. Solo lleva `value` con `Set`.
 // No es un enum etiquetado: serde guardaría en memoria cualquier `value` antes
 // de comprobar su tipo.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WireSourceText {
     pub state: TextState,
@@ -163,6 +165,15 @@ pub struct WireSourceText {
         deserialize_with = "present"
     )]
     pub value: Option<String>,
+}
+
+// Es el guion (§8).
+impl fmt::Debug for WireSourceText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WireSourceText")
+            .field("state", &self.state)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

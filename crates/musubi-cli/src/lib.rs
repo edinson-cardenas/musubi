@@ -5,6 +5,7 @@
 //! entran por [`execute`]; solo cambia la [`Session`] que aportan.
 
 mod args;
+mod bench;
 pub mod corpus;
 mod error;
 mod inspect;
@@ -22,7 +23,7 @@ use musubi_pipeline::{CancellationToken, DraftLabel, Location, Orchestrator, Pag
 
 pub use args::command;
 pub use error::Exit;
-pub use interrupt::watch as watch_interrupts;
+pub use interrupt::{notice as interrupt_notice, watch as watch_interrupts};
 pub use musubi_pipeline::Locations;
 
 use error::CommandError;
@@ -35,6 +36,8 @@ pub struct Session<'a> {
     pub labels: &'a dyn Fn(&PageContent) -> Vec<DraftLabel>,
     pub cancel: CancellationToken,
     pub locations: Locations,
+    /// Donde se crean las copias de trabajo que no se conservan. Tiene que existir.
+    pub temporary: PathBuf,
     pub out: &'a mut dyn Write,
     pub err: &'a mut dyn Write,
 }
@@ -105,6 +108,7 @@ pub fn execute(matches: &ArgMatches, session: &mut Session<'_>) -> Option<Exit> 
     let result = match matches.subcommand()? {
         ("run", options) => run::run(options, session),
         ("inspect", options) => inspect::inspect(options, session),
+        ("bench", options) => bench::bench(options, session),
         ("export-annotations", options) => corpus::export_command(options, session),
         _ => return None,
     };

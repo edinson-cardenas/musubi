@@ -179,16 +179,7 @@ impl Request {
             check_replaced("out", draft)?;
         }
         if let Some(report) = &self.report {
-            if report.is_dir() {
-                return Err(CommandError::ReportPath);
-            }
-            if report
-                .parent()
-                .is_some_and(|folder| !folder.as_os_str().is_empty() && !folder.is_dir())
-            {
-                return Err(CommandError::ReportFolder);
-            }
-            check_replaced("report", report)?;
+            check_report_file(report)?;
         }
         Ok(())
     }
@@ -203,18 +194,15 @@ impl Request {
         series: &Path,
         session: &Session<'_>,
     ) -> Result<(), CommandError> {
+        check_outside_project(option, path, &self.project, session)?;
         let locations = &session.locations;
-        let exports = self.project.join("exports");
-        let exported = is_real_folder(&exports) && locations.contains(&exports, path);
         // SQLite guarda parte de la serie en estos archivos mientras se usa.
         let mut series_files = ["", "-wal", "-shm", "-journal"].into_iter().map(|suffix| {
             let mut file = series.as_os_str().to_owned();
             file.push(suffix);
             PathBuf::from(file)
         });
-        if (!exported && locations.contains(&self.project, path))
-            || series_files.any(|file| locations.contains(&file, path))
-        {
+        if series_files.any(|file| locations.contains(&file, path)) {
             return Err(CommandError::InternalFile { option });
         }
         if let Some(import) = &self.import
@@ -542,6 +530,38 @@ fn is_real_folder(path: &Path) -> bool {
     }
 }
 
+/// Un archivo que se va a guardar no puede estar dentro de un proyecto, salvo en su
+/// carpeta `exports`.
+pub(crate) fn check_outside_project(
+    option: &'static str,
+    path: &Path,
+    project: &Path,
+    session: &Session<'_>,
+) -> Result<(), CommandError> {
+    let locations = &session.locations;
+    let exports = project.join("exports");
+    let exported = is_real_folder(&exports) && locations.contains(&exports, path);
+    if !exported && locations.contains(project, path) {
+        return Err(CommandError::InternalFile { option });
+    }
+    Ok(())
+}
+
+/// El informe es un archivo nuevo, o uno que se puede sustituir, en una carpeta que
+/// existe.
+pub(crate) fn check_report_file(report: &Path) -> Result<(), CommandError> {
+    if report.file_name().is_none() || report.is_dir() {
+        return Err(CommandError::ReportPath);
+    }
+    if report
+        .parent()
+        .is_some_and(|folder| !folder.as_os_str().is_empty() && !folder.is_dir())
+    {
+        return Err(CommandError::ReportFolder);
+    }
+    check_replaced("report", report)
+}
+
 /// Un archivo que ya existe no se sustituye si es una base de SQLite, un PDF que
 /// no es un borrador o una imagen: podría ser la serie, que al reanudar no se
 /// conoce, o el original, escrito de otra forma que [`Locations`] no reconoce.
@@ -635,6 +655,7 @@ mod tests {
             labels: &|_| Vec::new(),
             cancel: CancellationToken::new(),
             locations: Locations::new(Vec::new(), |_| Err(ErrorKind::NotFound.into())),
+            temporary: std::env::temp_dir(),
             out: &mut Vec::new(),
             err: &mut Vec::new(),
         };

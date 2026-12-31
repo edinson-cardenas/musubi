@@ -12,8 +12,10 @@ mod format;
 mod read;
 
 pub use error::CorpusError;
+pub(crate) use export::enclosing_projects;
 pub(crate) use export::export_command;
 pub use export::{ExportSummary, export_annotations};
+pub(crate) use format::MANIFEST_FILE;
 pub use format::{
     CorpusManifest, CorpusPageEntry, CorpusSplit, MAX_ELEMENTS, MAX_MANIFEST_BYTES,
     MAX_PAGE_JSON_BYTES, MAX_PAGES, MAX_POLYGON_POINTS, MaskRef, MaskState, PageAnnotation,
@@ -21,3 +23,4 @@ pub use format::{
     WireResolutionOrigin, WireSourceText, validate_alias,
 };
 pub use read::{LoadedCorpus, LoadedPage, read_corpus_chapter, verify_corpus_page_image};
+pub(crate) use read::{PageMasks, exists, read_chapter, read_page_masks, reject_link};

@@ -1512,3 +1512,21 @@ fn the_program_has_these_stages_without_any_model() {
         assert_eq!(configured.version, version);
     }
 }
+
+/// Con reglas nuevas, los proyectos existentes tienen que recalcular su orden.
+#[test]
+fn new_order_rules_repeat_only_the_panels_and_the_order() {
+    let mut desk = Desk::completed();
+    let current = desk.config.reading_order_version().to_owned();
+    assert_eq!(current, musubi_domain::order::READING_ORDER_VERSION);
+    assert_eq!(desk.run().executed, 0);
+    desk.config.set_reading_order_version("otras-reglas");
+    let report = desk.run();
+    let repeated: Vec<_> = report
+        .units
+        .iter()
+        .filter(|unit| unit.outcome == UnitOutcome::Executed)
+        .map(|unit| unit.key.stage)
+        .collect();
+    assert_eq!(repeated, [StageKind::PanelsOrder]);
+}

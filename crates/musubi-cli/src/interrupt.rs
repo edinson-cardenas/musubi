@@ -7,9 +7,26 @@ use musubi_pipeline::CancellationToken;
 
 use crate::Exit;
 
-/// Con el primer Ctrl+C cancela `cancel`: la ejecución conserva lo confirmado
-/// y termina por sí sola. Con el segundo termina el proceso sin esperar.
-pub fn watch(cancel: CancellationToken) -> io::Result<()> {
+/// Lo que se dice con el primer Ctrl+C de un comando que se puede cancelar. Con los demás,
+/// Ctrl+C termina el proceso.
+pub fn notice(command: &str) -> Option<&'static str> {
+    match command {
+        "run" => Some(
+            "Cancelando: lo ya procesado se conserva. Pulsa Ctrl+C otra vez para terminar de \
+             inmediato.",
+        ),
+        "bench" => Some(
+            "Cancelando y borrando la copia temporal de las páginas. Si pulsas Ctrl+C otra vez, el \
+             proceso termina de inmediato y la copia se queda en tu carpeta temporal, en \
+             musubi-bench-…",
+        ),
+        _ => None,
+    }
+}
+
+/// Con el primer Ctrl+C cancela `cancel` y muestra `notice`: la ejecución conserva lo
+/// confirmado y termina por sí sola. Con el segundo termina el proceso sin esperar.
+pub fn watch(cancel: CancellationToken, notice: &'static str) -> io::Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -24,7 +41,7 @@ pub fn watch(cancel: CancellationToken) -> io::Result<()> {
         .spawn(move || {
             runtime.block_on(handle(
                 async || signals.recv().await,
-                || request_cancel(&cancel, &mut io::stderr()),
+                || request_cancel(&cancel, notice, &mut io::stderr()),
                 || std::process::exit(Exit::Cancelled.code().into()),
             ));
         })?;
@@ -41,13 +58,10 @@ fn interrupts() -> io::Result<tokio::signal::unix::Signal> {
     tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
 }
 
-fn request_cancel(cancel: &CancellationToken, err: &mut dyn Write) {
+fn request_cancel(cancel: &CancellationToken, notice: &str, err: &mut dyn Write) {
     cancel.cancel();
     // Sin stderr la cancelación sigue igual, y el hilo espera la segunda señal.
-    let _ = writeln!(
-        err,
-        "Cancelando: se conserva lo confirmado. Pulsa Ctrl+C otra vez para terminar de inmediato."
-    );
+    let _ = writeln!(err, "{notice}");
 }
 
 /// Espera dos señales de `next`. Si ya no se pueden recibir, no hace nada.
@@ -96,6 +110,14 @@ mod tests {
         assert_eq!(after(2), ["cancelar", "terminar"]);
     }
 
+    /// Sin él, `bench` dejaría una copia de las páginas al pulsar Ctrl+C.
+    #[test]
+    fn what_can_be_cancelled_says_what_is_kept() {
+        assert!(notice("run").unwrap().contains("se conserva"));
+        assert!(notice("bench").unwrap().contains("musubi-bench-"));
+        assert_eq!(notice("inspect"), None);
+    }
+
     #[test]
     fn a_closed_error_output_does_not_prevent_the_cancellation() {
         struct Closed;
@@ -108,7 +130,7 @@ mod tests {
             }
         }
         let cancel = CancellationToken::new();
-        request_cancel(&cancel, &mut Closed);
+        request_cancel(&cancel, "", &mut Closed);
         assert!(cancel.is_cancelled());
     }
 }

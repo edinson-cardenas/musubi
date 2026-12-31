@@ -7,6 +7,7 @@ use musubi_pipeline::{
     ProjectMismatch, StoreError,
 };
 
+use crate::bench::BenchError;
 use crate::corpus::CorpusError;
 
 /// Código con el que termina un comando.
@@ -39,6 +40,10 @@ pub(crate) enum CommandError {
     Pipeline(#[from] PipelineError),
     #[error(transparent)]
     Corpus(CorpusError),
+    #[error(transparent)]
+    Bench(#[from] BenchError),
+    #[error("--report está dentro de la carpeta de --dataset")]
+    InsideDataset,
     #[error("{what} está en una ruta de red o de dispositivo")]
     NetworkLocation { what: &'static str },
     #[error("--{option} es una ruta de dispositivo")]
@@ -92,6 +97,7 @@ impl CommandError {
     pub(crate) fn exit(&self) -> Exit {
         match self {
             Self::Pipeline(PipelineError::Cancelled) => Exit::Cancelled,
+            Self::Bench(error) => error.exit(),
             Self::Pipeline(
                 PipelineError::InvalidOptions(_)
                 | PipelineError::Export(ExportFailure::InvalidOutput | ExportFailure::MissingFolder),
@@ -107,6 +113,7 @@ impl CommandError {
             | Self::InsideInput { .. }
             | Self::ReplacesInput { .. }
             | Self::SameFile
+            | Self::InsideDataset
             | Self::Corpus(
                 CorpusError::InvalidAlias
                 | CorpusError::OutputAlreadyExists
@@ -137,6 +144,10 @@ impl CommandError {
     pub(crate) fn hint(&self) -> Option<&'static str> {
         match self {
             Self::Pipeline(error) => pipeline_hint(error),
+            Self::Bench(error) => error.hint(),
+            Self::InsideDataset => {
+                Some("Elige otra carpeta: en la del corpus solo van sus archivos.")
+            }
             Self::NetworkLocation { .. } => Some(
                 "Usa una carpeta de un disco de este equipo, escrita con su letra: en una red la \
                  base puede dañarse.",

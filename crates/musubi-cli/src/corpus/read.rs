@@ -1,11 +1,12 @@
 use std::collections::BTreeSet;
+use std::fmt;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
 use musubi_pipeline::{
-    BalloonMask, Fingerprint, MaskError, MaskStats, PixelSize, RegionKind, sha256,
-    validate_mask_png,
+    BalloonMask, CancellationToken, Fingerprint, MaskError, MaskStats, PixelSize, RegionKind,
+    TextMask, sha256, validate_mask_png,
 };
 
 use super::format::{
@@ -18,7 +19,7 @@ use super::{CorpusError, MaskRef};
 const MAX_MASK_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Página leída y validada.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct LoadedPage {
     pub entry: CorpusPageEntry,
     pub annotation: PageAnnotation,
@@ -27,6 +28,23 @@ pub struct LoadedPage {
     /// Gris del globo de cada región, si la máscara de globos está revisada.
     /// `None` en una región sin globo.
     pub balloons: Option<Vec<Option<u8>>>,
+    /// Nombres y huellas de las máscaras leídas.
+    mask_digests: String,
+}
+
+// La anotación lleva el guion (§8).
+impl fmt::Debug for LoadedPage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LoadedPage")
+            .field("number", &self.entry.number)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Píxeles de las máscaras revisadas de una página.
+pub(crate) struct PageMasks {
+    pub(crate) text: Option<TextMask>,
+    pub(crate) balloons: Option<BalloonMask>,
 }
 
 /// Capítulo leído y validado.
@@ -36,6 +54,8 @@ pub struct LoadedCorpus {
     pub pages: Vec<LoadedPage>,
     /// Huella de la muestra: cambia si cambia cualquier anotación o máscara.
     pub sample: Fingerprint,
+    /// Lo que ocupan sus `pages/NNN.json`.
+    pub(crate) annotation_bytes: u64,
 }
 
 /// Lee y valida un capítulo del corpus.
@@ -43,12 +63,16 @@ pub struct LoadedCorpus {
 /// Nadie más debe poder modificar la carpeta mientras tanto: entre comprobar un
 /// archivo y abrirlo, otro programa podría sustituirlo por un enlace.
 pub fn read_corpus_chapter(root: &Path) -> Result<LoadedCorpus, CorpusError> {
-    let name = "la carpeta del corpus";
-    reject_link(root, name).map_err(CorpusError::read(name))??;
-    let mut folder = Folder {
-        root: fs::canonicalize(root).map_err(CorpusError::read(name))?,
-        digests: String::new(),
-    };
+    read_chapter(root, &CancellationToken::new())
+}
+
+/// Como [`read_corpus_chapter`]. Se puede cancelar entre dos páginas: las máscaras de
+/// un capítulo pueden ocupar mucho.
+pub(crate) fn read_chapter(
+    root: &Path,
+    cancel: &CancellationToken,
+) -> Result<LoadedCorpus, CorpusError> {
+    let mut folder = Folder::open(root)?;
     let bytes = folder.read(MANIFEST_FILE, MAX_MANIFEST_BYTES)?;
     let manifest: CorpusManifest =
         serde_json::from_slice(&bytes).map_err(|error| CorpusError::json(MANIFEST_FILE, &error))?;
@@ -57,6 +81,9 @@ pub fn read_corpus_chapter(root: &Path) -> Result<LoadedCorpus, CorpusError> {
     let mut pages = Vec::with_capacity(manifest.pages.len());
     let mut total = 0;
     for entry in &manifest.pages {
+        if cancel.is_cancelled() {
+            return Err(CorpusError::Cancelled);
+        }
         let file = &entry.annotation_file;
         let bytes = folder.read(file, MAX_PAGE_JSON_BYTES)?;
         total += bytes.len() as u64;
@@ -68,6 +95,7 @@ pub fn read_corpus_chapter(root: &Path) -> Result<LoadedCorpus, CorpusError> {
         let annotation: PageAnnotation =
             serde_json::from_slice(&bytes).map_err(|error| CorpusError::json(file, &error))?;
         validate_page(entry, &annotation)?;
+        let before_masks = folder.digests.len();
         let text_mask = folder.mask(
             entry,
             &entry.text_mask,
@@ -90,13 +118,40 @@ pub fn read_corpus_chapter(root: &Path) -> Result<LoadedCorpus, CorpusError> {
             annotation,
             text_mask,
             balloons,
+            mask_digests: folder.digests[before_masks..].to_owned(),
         });
     }
     Ok(LoadedCorpus {
         manifest,
         pages,
         sample: sha256(folder.digests.as_bytes()),
+        annotation_bytes: total,
     })
+}
+
+/// Lee otra vez las máscaras de una página de [`read_chapter`], que no las conserva.
+pub(crate) fn read_page_masks(root: &Path, page: &LoadedPage) -> Result<PageMasks, CorpusError> {
+    let mut folder = Folder::open(root)?;
+    let entry = &page.entry;
+    let text = folder.mask(
+        entry,
+        &entry.text_mask,
+        "text_mask",
+        MASKS_DIR,
+        TextMask::read,
+    )?;
+    let balloons = folder.mask(
+        entry,
+        &entry.balloon_mask,
+        "balloon_mask",
+        BALLOONS_DIR,
+        BalloonMask::read,
+    )?;
+    // Si no son las mismas, la huella de la muestra no sería la de lo que se mide.
+    if folder.digests != page.mask_digests {
+        return Err(CorpusError::MasksChanged { page: entry.number });
+    }
+    Ok(PageMasks { text, balloons })
 }
 
 /// Comprueba que una imagen sea la que se anotó.
@@ -153,6 +208,15 @@ struct Folder {
 }
 
 impl Folder {
+    fn open(root: &Path) -> Result<Self, CorpusError> {
+        let name = "la carpeta del corpus";
+        reject_link(root, name).map_err(CorpusError::read(name))??;
+        Ok(Self {
+            root: fs::canonicalize(root).map_err(CorpusError::read(name))?,
+            digests: String::new(),
+        })
+    }
+
     fn mask<T>(
         &mut self,
         entry: &CorpusPageEntry,
@@ -211,7 +275,7 @@ impl Folder {
 
 /// Rechaza enlaces simbólicos y uniones. El error exterior es el de consultar
 /// la ruta.
-pub(super) fn reject_link(
+pub(crate) fn reject_link(
     path: &Path,
     name: &str,
 ) -> Result<Result<(), CorpusError>, std::io::Error> {
@@ -225,7 +289,8 @@ pub(super) fn reject_link(
     })
 }
 
-pub(super) fn exists(path: &Path) -> bool {
+/// Sin seguir enlaces: uno roto también existe.
+pub(crate) fn exists(path: &Path) -> bool {
     !matches!(fs::symlink_metadata(path), Err(error) if error.kind() == ErrorKind::NotFound)
 }
 
@@ -239,4 +304,39 @@ fn is_reparse_point(metadata: &fs::Metadata) -> bool {
 #[cfg(not(windows))]
 fn is_reparse_point(_metadata: &fs::Metadata) -> bool {
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_chapter_can_be_cancelled_between_pages() {
+        let folder = tempfile::tempdir().unwrap();
+        let manifest = serde_json::json!({
+            "schema_version": 1, "alias": "cap-01", "split": "calibration",
+            "source_language": "ja",
+            "target_language": "es-419",
+            "pages": [{
+                "number": 1, "page_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV", "complete": false,
+                "work_size": { "width": 10, "height": 10 }, "image_sha256": "0".repeat(64),
+                "annotation_file": "pages/001.json",
+                "physical_size_pt": { "width": 10.0, "height": 10.0 },
+                "resolution_origin": "assumed",
+                "text_mask": { "state": "todo", "file": null },
+                "balloon_mask": { "state": "todo", "file": null },
+            }],
+        });
+        fs::write(folder.path().join(MANIFEST_FILE), manifest.to_string()).unwrap();
+        let cancel = CancellationToken::new();
+        // Falta el archivo de la página.
+        let missing = read_chapter(folder.path(), &cancel);
+        assert!(
+            matches!(missing, Err(CorpusError::Read { .. })),
+            "{missing:?}"
+        );
+        cancel.cancel();
+        let cancelled = read_chapter(folder.path(), &cancel);
+        assert!(matches!(cancelled, Err(CorpusError::Cancelled)));
+    }
 }

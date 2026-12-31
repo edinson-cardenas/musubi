@@ -53,6 +53,7 @@ toml = "1"
 ts-rs = "12"
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+unicode-normalization = "0.1"
 ulid = { version = "3", default-features = false }
 zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
 ureq = { version = "3", default-features = false, features = ["native-tls"] }
