@@ -327,7 +327,7 @@ Verificación del 2026-12-31 en el mismo equipo que S3.1. Implementaron `vision-
 - Las lecturas se hacen de una en una y no se pueden cancelar a mitad.
 - Los 8 recortes con texto latino se leen con confianza alta: no se detectan como dudosos.
 - Un globo con confianza muy baja no genera incidencia, porque §6.4 solo la pide para las SFX. Decidirlo en S3.6 con datos.
-- S4.1: dar una sola vez la ruta de ONNX Runtime, que hoy va en los archivos del detector y en los del OCR.
+- Dar una sola vez la ruta de ONNX Runtime: resuelto en [S4.1](sprint-4.md).
 - Varias constantes públicas de `manga_ocr` no se usan fuera del crate. Reducirlas obliga a rehacer la documentación de S3.1.
 - S7.4: DirectML y CUDA. En S3.1 el descodificador tardaba el doble con DirectML.
 

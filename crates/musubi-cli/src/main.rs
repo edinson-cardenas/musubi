@@ -4,8 +4,8 @@ use anyhow::{Context, Result};
 use clap::{ArgMatches, Command};
 use musubi_cli::{Exit, Locations, Session, command, execute, hide_panic_messages};
 use musubi_pipeline::{
-    CancellationToken, DetectorFiles, LocalIngestor, MangaOcrFiles, OcrFiles, Orchestrator,
-    PipelineConfig,
+    CancellationToken, LocalIngestor, MangaOcrFiles, ModelFiles, OcrFiles, Orchestrator,
+    PaddleOcrFiles, PipelineConfig,
 };
 use std::env::consts::{DLL_PREFIX, DLL_SUFFIX};
 use std::io::{self, Read, Write};
@@ -49,11 +49,8 @@ fn run_project_command(matches: &ArgMatches) -> Option<Exit> {
     if let Some(ingestor) = pdf_ingestor() {
         orchestrator.register_ingestor(Arc::new(ingestor));
     }
-    if let Some(files) = detector_files() {
-        orchestrator.register_detector(files);
-    }
-    if let Some(files) = ocr_files() {
-        orchestrator.register_ocr(files);
+    if let Some(files) = model_files() {
+        orchestrator.register_models(files);
     }
     orchestrator
         .register_bubble_segmenter()
@@ -78,23 +75,24 @@ fn pdf_ingestor() -> Option<LocalIngestor> {
     installed(&library_file("pdfium")).map(LocalIngestor::with_pdfium)
 }
 
-/// Archivos del detector que instala `init-models`. Tampoco comprueba si están.
-fn detector_files() -> Option<DetectorFiles> {
-    Some(DetectorFiles {
+/// Archivos del detector y de los lectores que instala `init-models`. Tampoco comprueba si
+/// están: cada capítulo solo necesita los de su idioma.
+fn model_files() -> Option<ModelFiles> {
+    Some(ModelFiles {
         library: installed(&library_file("onnxruntime"))?,
-        model: installed("comic-detector")?,
-    })
-}
-
-/// Archivos del lector japonés, como [`detector_files`].
-fn ocr_files() -> Option<OcrFiles> {
-    Some(OcrFiles {
-        library: installed(&library_file("onnxruntime"))?,
-        japanese: MangaOcrFiles {
-            encoder: installed("manga-ocr-encoder")?,
-            cross_kv: installed("manga-ocr-cross-kv")?,
-            decoder_step: installed("manga-ocr-decoder-step")?,
-            vocabulary: installed("manga-ocr-vocabulary")?,
+        detector: installed("comic-detector")?,
+        ocr: OcrFiles {
+            japanese: MangaOcrFiles {
+                encoder: installed("manga-ocr-encoder")?,
+                cross_kv: installed("manga-ocr-cross-kv")?,
+                decoder_step: installed("manga-ocr-decoder-step")?,
+                vocabulary: installed("manga-ocr-vocabulary")?,
+            },
+            english: PaddleOcrFiles {
+                line_detector: installed("paddle-ocr-line-detector")?,
+                recognizer: installed("paddle-ocr-recognizer")?,
+                characters: installed("paddle-ocr-recognizer-config")?,
+            },
         },
     })
 }

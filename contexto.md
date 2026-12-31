@@ -482,7 +482,8 @@ Sin dependencias de E/S. El dominio contiene las reglas puras de edición, recon
 | Máscara de texto por píxel | Umbral adaptativo dentro de la caja efectiva | Incluye el contorno de las letras, que se limpia con ellas (decisión del usuario del 2026-12-29). El uso de `comic-text-detector` queda descartado para la implementación inicial. D7 exige medir el umbral adaptativo según §9. Si no alcanza el objetivo, se documentan los fallos y cualquier alternativa requiere verificar su licencia. |
 | Máscara de globo | CV clásico en el MVP (ver más abajo) | Un modelo de segmentación dedicado queda como mejora. |
 | OCR japonés | `manga-ocr` (kha-white) exportado a ONNX | Requiere validar encoder, decoder, procesador y tokenizador contra una referencia y reproducir la decodificación autorregresiva. [Proyecto manga-ocr](https://github.com/kha-white/manga-ocr). |
-| OCR inglés (Fase 1) y coreano (Fase 2) | PaddleOCR | Evaluar primero el reconocedor por idioma para los recortes ya detectados. Comparar un detector auxiliar solo si mejora los casos que fallan. Evaluar `oar-ocr` como integración. |
+| OCR inglés (Fase 1) | PP-OCRv6 de PaddleOCR: `small` para leer y `tiny` para separar líneas | Elegidos en S4.1 frente a otros tamaños y a Hayai OCR. La elección se confirma con el benchmark de S3.6. [Ficha del reconocedor](https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx). |
+| OCR coreano (Fase 2) | PaddleOCR | Evaluar primero el reconocedor por idioma para los recortes ya detectados. |
 | *Inpainting* | LaMa o una variante para manga | El recorte, la escala y la recomposición se ajustan a la entrada y a la versión del modelo elegido. |
 
 **Segmentación de globos (`bubble_seg`):**
@@ -517,6 +518,8 @@ Precisiones de S3.4: cada viñeta detectada es una caja, sin polígono. Dos viñ
 * Si el OCR de una SFX es dudoso, se añade `LowOcrConfidence` y esa región queda fuera del lote de traducción hasta que el editor confirme o corrija la lectura.
 
 Precisiones de S3.5: no se lee una región cuyo texto decidió el editor ni una `Ignore`. Cada idioma usa solo su lector; si no lo hay, la región queda pendiente. Una SFX es dudosa si su lectura no declara confianza o si no llega a un umbral, provisional hasta S3.6, mientras el editor no la confirme o la corrija. También lo es si el editor despejó o liberó el texto: despejarlo no confirma la lectura (§4.4) y la confianza anterior no se conserva. `LowOcrConfidence` se calcula con esta regla al consultar la región.
+
+Precisiones de S4.1: el texto inglés se separa en líneas, se endereza si está inclinado y se lee línea a línea. Las líneas se unen con un espacio y un guion al final de línea se conserva. Solo se escriben letras latinas, cifras, puntuación y algunos símbolos habituales, como `♥` o `™`. Si hay una línea segura, no se escriben las que suelen ser dibujo: las dudosas de hasta tres caracteres, repetitivas o con más signos que letras, y una letra, una cifra o una fila de cifras repetidas mucho más baja que las demás. Como podían ser texto, bajan la confianza de la lectura, que en una SFX puede dejarla como dudosa (decisión del usuario del 2026-12-31).
 
 **Estilo del texto original (`text_style`, D8).** Se mide en local sobre la imagen de origen y dentro de la máscara de texto, sin enviar nada a un proveedor:
 * color del texto, y color y grosor del contorno si lo hay;
@@ -749,7 +752,7 @@ Los valores son objetivos iniciales. Cada informe registra la versión de la mue
 | Máscara de globo | IoU media sobre globos de referencia, con cero para las máscaras faltantes | ≥ 85 % |
 | Máscara de texto (D7) | Cobertura y precisión de píxeles antes de dilatar, sobre recortes de referencia anotados. Desglosar por tipo de fondo, liso o no, calculado con la regla del relleno plano de §6.4 (decisión del usuario del 2026-12-29), y mostrar falsos positivos sobre arte | Cobertura ≥ 95 % y precisión ≥ 90 %, objetivos provisionales del Sprint 3 |
 | Orden de lectura | Proporción de pares consecutivos de referencia que conservan su precedencia. Un par con una región sin detectar cuenta como fallo | ≥ 95 % |
-| OCR | Distancia de edición en caracteres dividida por la longitud del texto de referencia, agregada por idioma y tipo. Normalizar Unicode a NFC y fijar el tratamiento de espacios y puntuación antes de medir | CER japonés en globos ≤ 10 %. Medir línea base en inglés en el Sprint 4 |
+| OCR | Distancia de edición en caracteres dividida por la longitud del texto de referencia, agregada por idioma y tipo. Normalizar Unicode a NFC y fijar el tratamiento de espacios y puntuación antes de medir. En inglés, `…` equivale a `...`, las comillas y los apóstrofos curvos a los rectos y cada raya a un guion (decisión del usuario del 2026-12-31) | CER japonés en globos ≤ 10 %. Medir línea base en inglés en el Sprint 4 |
 | Protección del arte | Píxeles alterados fuera del área autorizada por la limpieza automática, incluyendo pruebas de solapamiento con SFX y texto de fondo | Cero en todas las pruebas |
 | Traducción | Proporción de líneas automáticas aprobadas sin edición y distancia de edición normalizada respecto a la propuesta registrada | Medir y fijar objetivo tras el Sprint 6 |
 | Honoríficos y glosario | Proporción de términos aplicables conservados según la guía, con sus excepciones. Revisar los casos que el validador no pueda decidir | 100 % en casos verificables |

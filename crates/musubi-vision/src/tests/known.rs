@@ -23,7 +23,8 @@ fn the_reference_is_complete() {
     assert_eq!((steps.ids.len(), steps.steps.len()), (4, 4));
 
     let complete = |sample: &Sample, elements: usize| {
-        assert_eq!((sample.index.len(), sample.value.len()), (8, 8));
+        assert_eq!(sample.index.len(), sample.value.len());
+        assert!(sample.index.len() >= 8);
         assert!(sample.index.is_sorted_by(|a, b| a < b));
         // Llega hasta el último elemento del tensor.
         assert_eq!(sample.index.last(), Some(&(elements - 1)));
@@ -33,4 +34,13 @@ fn the_reference_is_complete() {
     for step in &steps.steps {
         complete(step, 6144);
     }
+    let paddle_ocr = &REFERENCE.paddle_ocr;
+    complete(&paddle_ocr.line_detector, 96 * 320);
+    // Los valores cercanos a 0 o a 1 apenas cambian con otra normalización.
+    let middle = paddle_ocr.line_detector.value.iter();
+    assert_eq!(
+        middle.filter(|value| (0.2..0.8).contains(*value)).count(),
+        5
+    );
+    complete(&paddle_ocr.recognizer, 40 * 18_710);
 }

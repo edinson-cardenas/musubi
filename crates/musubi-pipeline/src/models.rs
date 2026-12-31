@@ -1,19 +1,16 @@
 //! Modelos instalados y por qué no se pueden usar (§6.4, §6.8).
 //!
-//! Registrar una etapa con sus modelos no abre ningún archivo: se cargan con la primera
-//! unidad que los necesita.
+//! [`crate::Orchestrator::register_models`] es la única forma de conectar los modelos
+//! reales. Registrarlos no abre ningún archivo: cada uno se carga con la primera unidad
+//! que lo necesita, así que un capítulo no carga ni exige los del otro idioma.
 //!
-//! [`crate::Orchestrator::register_detector`] es la única forma de conectar el
-//! detector real: usa los ajustes de [`PipelineConfig::detection`], que son los
-//! que entran en la huella. Reanudar un proyecto ya detectado o calcular la
-//! máscara de una caja movida no lo necesita.
-//!
-//! [`crate::Orchestrator::register_ocr`] conecta un lector por idioma de origen. Tiene
-//! que coincidir con los idiomas de [`crate::PipelineConfig::ocr_reader`]. Todos los
-//! modelos del proceso usan la misma biblioteca y los mismos hilos
-//! ([`InferenceConfig`]).
+//! El detector usa los ajustes de [`PipelineConfig::detection`], que son los que entran
+//! en la huella. Reanudar un proyecto ya detectado o calcular la máscara de una caja
+//! movida no lo necesita. Hay un lector por idioma de origen, y tiene que ser el de
+//! [`PipelineConfig::ocr_reader`].
 //!
 //! [`PipelineConfig::detection`]: crate::PipelineConfig::detection
+//! [`PipelineConfig::ocr_reader`]: crate::PipelineConfig::ocr_reader
 
 use std::fmt;
 use std::fs;
@@ -29,44 +26,41 @@ use musubi_domain::{SourceLanguage, StageKind};
 use musubi_vision::comic_detector::COMIC_DETECTOR;
 use musubi_vision::detector::DetectionSettings;
 use musubi_vision::manga_ocr::{self, CROSS_KV, DECODER_STEP, ENCODER, VOCABULARY_ID};
+use musubi_vision::paddle_ocr::{self, CHARACTERS_ID, LINE_DETECTOR, RECOGNIZER};
 use musubi_vision::{
     ComicTextDetector, InferenceConfig, LoadError, MangaOcr, MangaOcrFiles, ModelError,
-    ONNXRUNTIME_SHA256, RuntimeError,
+    ONNXRUNTIME_SHA256, PaddleOcr, PaddleOcrFiles, RuntimeError,
 };
 
 use crate::detect::DetectStage;
 use crate::ocr::OcrStage;
 use crate::stages::{StageDriver, StageError, StageInput, StageOutcome};
 
-/// Archivos del detector que instala `init-models`, con rutas absolutas.
+/// Archivos que instala `init-models`, con rutas absolutas.
+///
+/// La biblioteca se da una sola vez: un proceso no puede usar ONNX Runtime desde dos
+/// rutas ([`RuntimeError::LibraryConflict`]).
 #[derive(Clone, PartialEq, Eq)]
-pub struct DetectorFiles {
+pub struct ModelFiles {
     /// Biblioteca ONNX Runtime.
     pub library: PathBuf,
     /// Modelo `comic-detector`.
-    pub model: PathBuf,
+    pub detector: PathBuf,
+    pub ocr: OcrFiles,
 }
 
 /// No muestra las rutas.
-impl fmt::Debug for DetectorFiles {
+impl fmt::Debug for ModelFiles {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("DetectorFiles").finish_non_exhaustive()
+        f.debug_struct("ModelFiles").finish_non_exhaustive()
     }
 }
 
-/// Archivos de los lectores que instala `init-models`, con rutas absolutas.
-#[derive(Clone, PartialEq, Eq)]
+/// Archivos del lector de cada idioma. Pueden faltar los de un idioma que no se usa.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OcrFiles {
-    /// Biblioteca ONNX Runtime, la misma que la del detector.
-    pub library: PathBuf,
     pub japanese: MangaOcrFiles,
-}
-
-/// No muestra las rutas.
-impl fmt::Debug for OcrFiles {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("OcrFiles").finish_non_exhaustive()
-    }
+    pub english: PaddleOcrFiles,
 }
 
 /// Qué hace falta para poder usar un modelo.
@@ -131,18 +125,19 @@ impl From<&LoadError> for ModelFailure {
 /// Ejecutor de `detect` con el detector instalado.
 pub(crate) struct InstalledDetect {
     stage: DetectStage,
-    detector: Arc<InstalledDetector>,
+    detector: Arc<Installed<ComicTextDetector>>,
 }
 
 impl InstalledDetect {
-    pub(crate) fn new(files: DetectorFiles, settings: DetectionSettings) -> Self {
-        let detector = Arc::new(InstalledDetector {
-            detector: ComicTextDetector::new(
-                InferenceConfig::new(files.library.clone()),
-                files.model.clone(),
-                settings,
-            ),
-            files,
+    pub(crate) fn new(
+        inference: InferenceConfig,
+        model: PathBuf,
+        settings: DetectionSettings,
+    ) -> Self {
+        let detector = Arc::new(Installed {
+            library: inference.library.clone(),
+            files: vec![(COMIC_DETECTOR.id, model.clone())],
+            adapter: ComicTextDetector::new(inference, model, settings),
         });
         Self {
             stage: DetectStage::new(detector.clone()),
@@ -158,7 +153,7 @@ impl StageDriver for InstalledDetect {
 
     fn execute(&self, input: &StageInput<'_>) -> Result<Box<dyn StageOutcome>, StageError> {
         // Solo ocurre si el ejecutor se comparte con otra configuración.
-        if self.detector.detector.settings() != input.config.detection() {
+        if self.detector.adapter.settings() != input.config.detection() {
             tracing::error!("el detector no usa los ajustes de la huella");
             return Err(StageError::Rejected);
         }
@@ -170,56 +165,43 @@ impl StageDriver for InstalledDetect {
     }
 }
 
-/// Detector que distingue un modelo sin instalar, que es una situación normal,
-/// de uno que no se puede cargar.
-struct InstalledDetector {
-    files: DetectorFiles,
-    detector: ComicTextDetector,
-}
-
-impl InstalledDetector {
-    fn failure(&self) -> Option<ModelFailure> {
-        failure(
-            self.detector.is_loaded(),
-            self.detector.load_error(),
-            &self.files.library,
-            &[(COMIC_DETECTOR.id, &self.files.model)],
-        )
-    }
-}
-
-impl Detector for InstalledDetector {
-    fn detect(&self, input: &DetectInput<'_>) -> Result<DetectOutput, VisionError> {
-        if self.failure().is_some() {
-            return Err(VisionError::ModelUnavailable);
-        }
-        self.detector.detect(input)
-    }
-
-    fn text_mask(&self, input: &TextMaskInput<'_>) -> Result<Option<MaskProposal>, VisionError> {
-        self.detector.text_mask(input)
-    }
-}
-
 /// Ejecutor de `ocr` con el lector instalado de cada idioma.
 pub(crate) struct InstalledOcr {
     stage: OcrStage,
-    japanese: Arc<InstalledMangaOcr>,
+    japanese: Arc<Installed<MangaOcr>>,
+    english: Arc<Installed<PaddleOcr>>,
 }
 
 impl InstalledOcr {
-    pub(crate) fn new(files: OcrFiles) -> Self {
-        let japanese = Arc::new(InstalledMangaOcr {
-            reader: MangaOcr::new(
-                InferenceConfig::new(files.library.clone()),
-                files.japanese.clone(),
-            ),
-            files,
+    pub(crate) fn new(inference: InferenceConfig, files: OcrFiles) -> Self {
+        let OcrFiles { japanese, english } = files;
+        let japanese = Arc::new(Installed {
+            library: inference.library.clone(),
+            files: vec![
+                (ENCODER.id, japanese.encoder.clone()),
+                (CROSS_KV.id, japanese.cross_kv.clone()),
+                (DECODER_STEP.id, japanese.decoder_step.clone()),
+                (VOCABULARY_ID, japanese.vocabulary.clone()),
+            ],
+            adapter: MangaOcr::new(inference.clone(), japanese),
         });
-        let reader: Arc<dyn OcrEngine> = japanese.clone();
+        let english = Arc::new(Installed {
+            library: inference.library.clone(),
+            files: vec![
+                (LINE_DETECTOR.id, english.line_detector.clone()),
+                (RECOGNIZER.id, english.recognizer.clone()),
+                (CHARACTERS_ID, english.characters.clone()),
+            ],
+            adapter: PaddleOcr::new(inference, english),
+        });
+        let readers: [(SourceLanguage, Arc<dyn OcrEngine>); 2] = [
+            (SourceLanguage::Japanese, japanese.clone()),
+            (SourceLanguage::English, english.clone()),
+        ];
         Self {
-            stage: OcrStage::new([(SourceLanguage::Japanese, reader)]),
+            stage: OcrStage::new(readers),
             japanese,
+            english,
         }
     }
 }
@@ -230,11 +212,14 @@ impl StageDriver for InstalledOcr {
     }
 
     fn execute(&self, input: &StageInput<'_>) -> Result<Box<dyn StageOutcome>, StageError> {
+        let language = input.chapter.chapter.source_language;
+        let installed = match language {
+            SourceLanguage::Japanese => Some(manga_ocr::identity()),
+            SourceLanguage::English => Some(paddle_ocr::identity()),
+            SourceLanguage::Korean => None,
+        };
         // Otra identidad guardaría lecturas con una huella que no es la suya.
-        let language = SourceLanguage::Japanese;
-        if input.chapter.chapter.source_language == language
-            && input.config.ocr_reader(language) != Some(manga_ocr::identity().as_str())
-        {
+        if installed.is_some() && input.config.ocr_reader(language) != installed.as_deref() {
             tracing::error!("el lector instalado no es el de la huella");
             return Err(StageError::Rejected);
         }
@@ -242,66 +227,99 @@ impl StageDriver for InstalledOcr {
     }
 
     fn model_failure(&self, language: SourceLanguage) -> Option<ModelFailure> {
-        let name = match language {
-            SourceLanguage::Japanese => return self.japanese.failure(),
-            SourceLanguage::English => "inglés",
-            SourceLanguage::Korean => "coreano",
-        };
-        Some(ModelFailure::new(
-            ModelFailureKind::UnsupportedLanguage,
-            format!("Musubi todavía no lee textos en {name}"),
-        ))
-    }
-}
-
-/// Como [`InstalledDetector`], para el lector japonés.
-struct InstalledMangaOcr {
-    files: OcrFiles,
-    reader: MangaOcr,
-}
-
-impl InstalledMangaOcr {
-    fn failure(&self) -> Option<ModelFailure> {
-        let files = &self.files.japanese;
-        failure(
-            self.reader.is_loaded(),
-            self.reader.load_error(),
-            &self.files.library,
-            &[
-                (ENCODER.id, &files.encoder),
-                (CROSS_KV.id, &files.cross_kv),
-                (DECODER_STEP.id, &files.decoder_step),
-                (VOCABULARY_ID, &files.vocabulary),
-            ],
-        )
-    }
-}
-
-impl OcrEngine for InstalledMangaOcr {
-    fn recognize(&self, input: &OcrInput<'_>) -> Result<OcrOutput, VisionError> {
-        if self.failure().is_some() {
-            return Err(VisionError::ModelUnavailable);
+        match language {
+            SourceLanguage::Japanese => self.japanese.failure(),
+            SourceLanguage::English => self.english.failure(),
+            SourceLanguage::Korean => Some(ModelFailure::new(
+                ModelFailureKind::UnsupportedLanguage,
+                "Musubi todavía no lee textos en coreano",
+            )),
         }
-        self.reader.recognize(input)
     }
 }
 
-/// Por qué no se puede usar un modelo, a partir de cómo fue su carga. `models` son sus
-/// archivos con su `id` en el manifiesto. Una vez cargado no se miran: ya no los necesita.
-fn failure(
-    is_loaded: bool,
-    error: Option<&LoadError>,
-    library: &Path,
-    models: &[(&'static str, &Path)],
-) -> Option<ModelFailure> {
-    if is_loaded {
-        return None;
+/// Adaptador que distingue un modelo sin instalar, que es una situación normal, de uno
+/// que no se puede cargar.
+struct Installed<A> {
+    library: PathBuf,
+    /// Los demás archivos que necesita, con su `id` en el manifiesto.
+    files: Vec<(&'static str, PathBuf)>,
+    adapter: A,
+}
+
+/// Cómo fue la carga diferida de un adaptador. Consultarlo no carga nada.
+trait LazyAdapter {
+    fn is_loaded(&self) -> bool;
+    fn load_error(&self) -> Option<&LoadError>;
+}
+
+impl LazyAdapter for ComicTextDetector {
+    fn is_loaded(&self) -> bool {
+        self.is_loaded()
     }
-    match error {
-        Some(error) => Some(error.into()),
-        None => not_installed(library, models, ONNXRUNTIME_SHA256.is_some())
-            .as_ref()
-            .map(ModelFailure::from),
+
+    fn load_error(&self) -> Option<&LoadError> {
+        self.load_error()
+    }
+}
+
+impl LazyAdapter for MangaOcr {
+    fn is_loaded(&self) -> bool {
+        self.is_loaded()
+    }
+
+    fn load_error(&self) -> Option<&LoadError> {
+        self.load_error()
+    }
+}
+
+impl LazyAdapter for PaddleOcr {
+    fn is_loaded(&self) -> bool {
+        self.is_loaded()
+    }
+
+    fn load_error(&self) -> Option<&LoadError> {
+        self.load_error()
+    }
+}
+
+impl<A: LazyAdapter> Installed<A> {
+    /// Por qué no se puede usar. Una vez cargado no se miran los archivos: ya no los
+    /// necesita.
+    fn failure(&self) -> Option<ModelFailure> {
+        if self.adapter.is_loaded() {
+            return None;
+        }
+        match self.adapter.load_error() {
+            Some(error) => Some(error.into()),
+            None => not_installed(&self.library, &self.files, ONNXRUNTIME_SHA256.is_some())
+                .as_ref()
+                .map(ModelFailure::from),
+        }
+    }
+
+    fn available(&self) -> Result<&A, VisionError> {
+        match self.failure() {
+            Some(_) => Err(VisionError::ModelUnavailable),
+            None => Ok(&self.adapter),
+        }
+    }
+}
+
+impl Detector for Installed<ComicTextDetector> {
+    fn detect(&self, input: &DetectInput<'_>) -> Result<DetectOutput, VisionError> {
+        self.available()?.detect(input)
+    }
+
+    /// No usa el modelo.
+    fn text_mask(&self, input: &TextMaskInput<'_>) -> Result<Option<MaskProposal>, VisionError> {
+        self.adapter.text_mask(input)
+    }
+}
+
+impl<A: LazyAdapter + OcrEngine> OcrEngine for Installed<A> {
+    fn recognize(&self, input: &OcrInput<'_>) -> Result<OcrOutput, VisionError> {
+        self.available()?.recognize(input)
     }
 }
 
@@ -309,7 +327,7 @@ fn failure(
 /// no está alguno. Si están pero no sirven, lo dirá la carga.
 fn not_installed(
     library: &Path,
-    models: &[(&'static str, &Path)],
+    files: &[(&'static str, PathBuf)],
     supported: bool,
 ) -> Option<LoadError> {
     let is_missing =
@@ -320,7 +338,7 @@ fn not_installed(
     if is_missing(library) {
         return Some(RuntimeError::Missing.into());
     }
-    let (id, _) = models.iter().find(|(_, path)| is_missing(path))?;
+    let (id, _) = files.iter().find(|(_, path)| is_missing(path))?;
     Some(ModelError::Missing { id }.into())
 }
 
@@ -394,20 +412,17 @@ mod tests {
     #[test]
     fn a_missing_file_is_known_without_opening_the_others() {
         let folder = tempfile::tempdir().unwrap();
-        let files = DetectorFiles {
-            library: folder.path().join("biblioteca"),
-            model: folder.path().join("modelo"),
-        };
-        let models: [(&str, &Path); 1] = [(COMIC_DETECTOR.id, &files.model)];
-        let found = |supported| not_installed(&files.library, &models, supported).map(kind);
+        let library = folder.path().join("biblioteca");
+        let model = folder.path().join("modelo");
+        let files = [(COMIC_DETECTOR.id, model.clone())];
+        let found = |supported| not_installed(&library, &files, supported).map(kind);
         // Donde no hay biblioteca, instalar no sirve.
         assert_eq!(found(false), Some(ModelFailureKind::UnsupportedPlatform));
         assert_eq!(found(true), Some(ModelFailureKind::NotInstalled));
-        fs::write(&files.library, "no es una biblioteca").unwrap();
+        fs::write(&library, "no es una biblioteca").unwrap();
         assert_eq!(found(true), Some(ModelFailureKind::NotInstalled));
-        fs::write(&files.model, "ni un modelo").unwrap();
+        fs::write(&model, "ni un modelo").unwrap();
         assert_eq!(found(true), None);
-        assert_eq!(format!("{files:?}"), "DetectorFiles { .. }");
     }
 
     /// Con el modelo cargado, que desaparezcan sus archivos no afecta a las
@@ -415,12 +430,10 @@ mod tests {
     #[test]
     fn a_loaded_model_does_not_need_its_files() {
         let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/downloads");
-        let detector = InstalledDetector {
-            files: DetectorFiles {
-                library: PathBuf::from("no/existe"),
-                model: PathBuf::from("no/existe"),
-            },
-            detector: ComicTextDetector::new(
+        let detector = Installed {
+            library: PathBuf::from("no/existe"),
+            files: vec![(COMIC_DETECTOR.id, PathBuf::from("no/existe"))],
+            adapter: ComicTextDetector::new(
                 InferenceConfig::new(models.join("onnxruntime.dll")),
                 models.join("comic-detector"),
                 DetectionSettings::default(),
@@ -442,7 +455,7 @@ mod tests {
         ));
 
         detector
-            .detector
+            .adapter
             .detect(&input)
             .expect("ejecuta `musubi init-models` en la raíz del repositorio");
         assert_eq!(detector.failure(), None);

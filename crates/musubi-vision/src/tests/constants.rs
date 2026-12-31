@@ -6,7 +6,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use super::installed;
-use crate::{ModelSpec, ONNXRUNTIME_SHA256, comic_detector, identity, manga_ocr};
+use crate::{ModelSpec, ONNXRUNTIME_SHA256, comic_detector, identity, manga_ocr, paddle_ocr};
 
 fn manifest() -> toml::Table {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/manifest.toml");
@@ -21,17 +21,19 @@ fn json(name: &str) -> Value {
 fn fingerprints_match_the_manifest() {
     let manifest = manifest();
     let models = manifest["model"].as_array().unwrap();
-    let specs: [&ModelSpec; 5] = [
+    let specs: [&ModelSpec; 7] = [
         &identity::IDENTITY,
         &comic_detector::COMIC_DETECTOR,
         &manga_ocr::ENCODER,
         &manga_ocr::CROSS_KV,
         &manga_ocr::DECODER_STEP,
+        &paddle_ocr::LINE_DETECTOR,
+        &paddle_ocr::RECOGNIZER,
     ];
-    let expected = specs
-        .map(|spec| (spec.id, spec.sha256))
-        .into_iter()
-        .chain([(manga_ocr::VOCABULARY_ID, manga_ocr::VOCABULARY_SHA256)]);
+    let expected = specs.map(|spec| (spec.id, spec.sha256)).into_iter().chain([
+        (manga_ocr::VOCABULARY_ID, manga_ocr::VOCABULARY_SHA256),
+        (paddle_ocr::CHARACTERS_ID, paddle_ocr::CHARACTERS_SHA256),
+    ]);
     for (id, sha256) in expected {
         let entry = models.iter().find(|model| model["id"].as_str() == Some(id));
         let entry = entry.unwrap_or_else(|| panic!("{id} no está en el manifiesto"));
@@ -41,21 +43,32 @@ fn fingerprints_match_the_manifest() {
 
 /// Cambiar cualquier archivo cambia la huella de la etapa.
 #[test]
-fn the_ocr_identity_has_its_version_and_every_file() {
+fn an_ocr_identity_has_its_version_and_every_file() {
     let manifest = manifest();
     let models = manifest["model"].as_array().unwrap();
-    let ids = [
+    let expected = |version: &str, ids: &[&str]| {
+        let files = ids.iter().map(|&id| {
+            let entry = models.iter().find(|model| model["id"].as_str() == Some(id));
+            entry.unwrap()["sha256"].as_str().unwrap()
+        });
+        let parts: Vec<_> = [version].into_iter().chain(files).collect();
+        parts.join(" ")
+    };
+    let japanese = [
         "manga-ocr-encoder",
         "manga-ocr-cross-kv",
         "manga-ocr-decoder-step",
         "manga-ocr-vocabulary",
     ];
-    let files = ids.map(|id| {
-        let entry = models.iter().find(|model| model["id"].as_str() == Some(id));
-        entry.unwrap()["sha256"].as_str().unwrap()
-    });
-    let expected = format!("{} {}", manga_ocr::MANGA_OCR_VERSION, files.join(" "));
-    assert_eq!(manga_ocr::identity(), expected);
+    let version = manga_ocr::MANGA_OCR_VERSION;
+    assert_eq!(manga_ocr::identity(), expected(version, &japanese));
+    let english = [
+        "paddle-ocr-line-detector",
+        "paddle-ocr-recognizer",
+        "paddle-ocr-recognizer-config",
+    ];
+    let version = paddle_ocr::PADDLE_OCR_VERSION;
+    assert_eq!(paddle_ocr::identity(), expected(version, &english));
 }
 
 #[test]
@@ -127,4 +140,20 @@ fn ocr_matches_its_configuration() {
     assert!(special.iter().all(is_special));
     assert!(characters.iter().all(|token| token.chars().count() == 1));
     assert_eq!(config["max_length"], crate::ocr::MAX_TOKENS + 1);
+}
+
+/// La configuración instalada es la del reconocedor; la del detector de líneas no se instala.
+#[test]
+fn english_ocr_matches_its_configuration() {
+    let config = fs::read_to_string(installed(paddle_ocr::CHARACTERS_ID)).unwrap();
+    for line in [
+        "  model_name: PP-OCRv6_small_rec",
+        "  name: CTCLabelDecode",
+        "      img_mode: BGR",
+    ] {
+        assert!(config.lines().any(|found| found == line), "{line}");
+    }
+    let shape = [3, paddle_ocr::LINE_HEIGHT, paddle_ocr::MIN_LINE_WIDTH];
+    let sides = shape.map(|side| format!("- {side}\n")).join("      ");
+    assert!(config.contains(&sides), "{sides}");
 }

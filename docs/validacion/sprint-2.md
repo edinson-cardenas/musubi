@@ -354,7 +354,8 @@ Después solo cambiaron dos mensajes de error y su código de salida, una prueba
 - El plan pide un capítulo de 25 páginas y `cap-01` tiene 21. Falta decidir si basta o repetir la medición con otro.
 - Decidir si `cap-01` se rehace con la escala nueva y cómo conservar lo anotado. Hoy no se pueden trasladar las anotaciones a otro proyecto.
 - Anotar más páginas de `cap-01`, con sus máscaras. Hacen falta también un capítulo de evaluación y uno en japonés, porque S3.6 mide el OCR japonés.
-- S4.1: contar un salto de línea como un espacio al comparar el texto en inglés, y decidir sobre los símbolos.
+- Resuelto en [S4.1](sprint-4.md): un salto de línea cuenta como un espacio al comparar el texto en inglés, y se fijan los signos equivalentes.
+- S3.6: decidir si los símbolos como `♥` o `♪` cuentan en la medición.
 - Preparar capítulos distintos para calibración y evaluación en `MUSUBI_GOLDEN_DIR`, con la variedad de casos del plan y sus máscaras de texto y de globos revisadas.
 - Registrar de cada muestra su alias, partición, páginas, regiones y límites, y que está en `MUSUBI_GOLDEN_DIR`.
 - Registrar quién puede revisar el piloto editorial y, por separado, qué se autoriza a usar en local y a enviar a un proveedor.
