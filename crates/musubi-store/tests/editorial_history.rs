@@ -140,8 +140,16 @@ fn state(project: &Project) -> State {
         .iter()
         .map(|page| {
             let page = page.page.id();
-            let regions = project.dismissed_regions(page).unwrap().0;
-            (regions, project.dismissed_panels(page).unwrap().0)
+            let mut regions = project.dismissed_regions(page).unwrap().0;
+            let mut panels = project.dismissed_panels(page).unwrap().0;
+            // Su ordinal no significa nada: se vuelve a derivar al restaurarlos (§4.3).
+            regions
+                .iter_mut()
+                .for_each(|region| region.set_reading_order(0));
+            panels
+                .iter_mut()
+                .for_each(|panel| panel.set_reading_order(0));
+            (regions, panels)
         })
         .collect();
     (content, conflicts, dismissed, units(project))

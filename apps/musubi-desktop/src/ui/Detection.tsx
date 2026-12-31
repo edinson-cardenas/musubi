@@ -18,13 +18,10 @@ export const isUndetected = (pages: readonly PageItem[]): boolean =>
 /** Detecta los globos de todo el capítulo y cuenta cómo fue. */
 export function Detection({
   pages,
-  sourceLanguage,
   detector: { busy, error, outcome },
   onDetect,
 }: {
   pages: readonly PageItem[];
-  /** Etiqueta del idioma de origen. */
-  sourceLanguage: string;
   detector: Pick<DetectorState, "busy" | "error" | "outcome">;
   onDetect: () => void;
 }) {
@@ -58,12 +55,9 @@ export function Detection({
         Detectar globos
       </button>
       <p>
-        Busca los globos, los textos y las viñetas de todo el capítulo y propone su orden.{" "}
-        {sourceLanguage === "ja"
-          ? "También lee los textos."
-          : "Musubi todavía no lee este idioma: los textos se escriben en Globos."}{" "}
-        Lo que marques o corrijas a mano se conserva. Lo que borres no vuelve al
-        detectar otra vez.
+        Busca los globos, los textos y las viñetas de todo el capítulo, propone su orden y lee los
+        textos. Lo que marques o corrijas a mano se conserva. Lo que borres no vuelve al detectar
+        otra vez.
       </p>
     </section>
   );

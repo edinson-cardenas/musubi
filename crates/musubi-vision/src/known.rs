@@ -1,5 +1,7 @@
 //! Casos conocidos: entradas fijas cuyas salidas se calcularon con los pesos
-//! originales de PyTorch, no con los ONNX (`scripts/reference-models.py`).
+//! originales de PyTorch, no con los ONNX (`scripts/reference-models.py`). Los de PaddleOCR
+//! son la excepción: sus autores publican el ONNX que se instala, y se calcularon con él en
+//! ONNX Runtime para Python, con un preproceso aparte.
 
 use std::io::Cursor;
 use std::sync::LazyLock;
@@ -63,6 +65,7 @@ pub(crate) fn compare(
 pub(crate) struct Reference {
     pub(crate) detector: DetectorReference,
     pub(crate) ocr: OcrReference,
+    pub(crate) paddle_ocr: PaddleOcrReference,
 }
 
 #[derive(Deserialize)]
@@ -83,6 +86,12 @@ pub(crate) struct OcrReference {
     pub(crate) encoder: Sample,
     pub(crate) cross_kv_of_pattern: Sample,
     pub(crate) decoder_of_pattern: StepsReference,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct PaddleOcrReference {
+    pub(crate) line_detector: Sample,
+    pub(crate) recognizer: Sample,
 }
 
 #[derive(Deserialize)]
@@ -127,6 +136,16 @@ pub(crate) fn pattern(length: usize) -> Vec<f32> {
 /// PNG gris de 8 bits como tres canales iguales `[3, alto, ancho]`, con
 /// `normalize` aplicado a cada valor entre 0 y 1.
 pub(crate) fn gray_planes(png: &[u8], normalize: impl Fn(f32) -> f32) -> Vec<f32> {
+    let (_, _, pixels) = gray_image(png);
+    let plane: Vec<_> = pixels
+        .iter()
+        .map(|&pixel| normalize(f32::from(pixel) / 255.0))
+        .collect();
+    plane.repeat(3)
+}
+
+/// Ancho, alto y píxeles de un PNG gris de 8 bits.
+pub(crate) fn gray_image(png: &[u8]) -> (usize, usize, Vec<u8>) {
     let mut reader = png::Decoder::new(Cursor::new(png))
         .read_info()
         .expect("la imagen conocida es un PNG");
@@ -135,13 +154,10 @@ pub(crate) fn gray_planes(png: &[u8], normalize: impl Fn(f32) -> f32) -> Vec<f32
         (info.color_type, info.bit_depth),
         (png::ColorType::Grayscale, png::BitDepth::Eight)
     );
-    let mut pixels = vec![0; info.width as usize * info.height as usize];
+    let (width, height) = (info.width as usize, info.height as usize);
+    let mut pixels = vec![0; width * height];
     reader
         .next_frame(&mut pixels)
         .expect("la imagen conocida está completa");
-    let plane: Vec<_> = pixels
-        .iter()
-        .map(|&pixel| normalize(f32::from(pixel) / 255.0))
-        .collect();
-    plane.repeat(3)
+    (width, height, pixels)
 }

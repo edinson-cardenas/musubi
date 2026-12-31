@@ -559,7 +559,6 @@ export function App({ session }: { session: Session }) {
         {topBar}
         <Pages
           pages={project.pages}
-          sourceLanguage={project.sourceLanguage}
           current={page?.id ?? null}
           importer={importing}
           detector={detecting}

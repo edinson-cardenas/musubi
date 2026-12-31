@@ -26,7 +26,7 @@ Musubi es de código abierto y quiere que cualquier persona con ganas de trabaja
 ## Se mide antes de decidir
 
 - **Koharu Layout HighRes** (detector). Separa las onomatopeyas del diálogo, algo que el detector actual no hace. En contra: según su aviso, se entrenó con Manga109, limitado a uso académico no comercial. `manga-ocr`, ya en uso, cita Manga109-s, el subconjunto que sí admite uso comercial de los resultados ([condiciones](http://www.manga109.org/en/download_s.html)). El modelo trabaja a 1920 px y el actual a 640, unas nueve veces más píxeles. Su precisión en las cajas de onomatopeyas es 0,556, frente a 0,852 en texto, y confunde con ellas algunas frases cortas. Medición opcional en S3.6.
-- **Hayai OCR** (japonés, chino, coreano e inglés). Declara Apache-2.0 y tiene versión ONNX. Su inglés se entrenó sobre todo con texto sintético y su ficha no se ha comparado con el OCR actual. Candidato en S4.1.
+- **Hayai OCR** (japonés, chino, coreano e inglés). Declara Apache-2.0 y tiene versión ONNX. Comparado en S4.1 con el inglés de PaddleOCR: cambia muchas mayúsculas por minúsculas, aunque sin contarlas sería más preciso, tarda más de seis veces más y sus datos de entrenamiento se publican con CC BY-NC-SA. No se adopta; las medidas están en [el registro del Sprint 4](validacion/sprint-4.md).
 - **LaMa para manga** (limpieza). Una ficha declara MIT y otra, Apache-2.0: falta aclarar el origen. Koharu trabaja a la escala de la página porque reducirla le dejaba manchas con forma de letra. Se compara en S4.3.
 
 ## Libertad para elegir servicio y modelo (D9)

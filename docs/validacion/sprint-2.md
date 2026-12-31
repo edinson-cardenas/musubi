@@ -351,10 +351,11 @@ Después solo cambiaron dos mensajes de error y su código de salida, una prueba
 - En inglés, quien anota copia los saltos de línea del globo.
 
 **Pendiente para cerrar S2.4.**
-- El plan pide un capítulo de 25 páginas y `cap-01` tiene 21. Falta decidir si basta o repetir la medición con otro.
+- Resuelto: las 21 páginas de `cap-01` bastan como capítulo inglés de calibración, aunque el plan pide 25 (decisión del usuario del 2026-12-31). No sustituyen al de evaluación ni al japonés.
 - Decidir si `cap-01` se rehace con la escala nueva y cómo conservar lo anotado. Hoy no se pueden trasladar las anotaciones a otro proyecto.
 - Anotar más páginas de `cap-01`, con sus máscaras. Hacen falta también un capítulo de evaluación y uno en japonés, porque S3.6 mide el OCR japonés.
-- S4.1: contar un salto de línea como un espacio al comparar el texto en inglés, y decidir sobre los símbolos.
+- Resuelto en [S4.1](sprint-4.md): un salto de línea cuenta como un espacio al comparar el texto en inglés, y se fijan los signos equivalentes.
+- Resuelto en [S3.6](sprint-3.md#s36-benchmark-local): los símbolos como `♥` o `♪` no cuentan en la medición.
 - Preparar capítulos distintos para calibración y evaluación en `MUSUBI_GOLDEN_DIR`, con la variedad de casos del plan y sus máscaras de texto y de globos revisadas.
 - Registrar de cada muestra su alias, partición, páginas, regiones y límites, y que está en `MUSUBI_GOLDEN_DIR`.
 - Registrar quién puede revisar el piloto editorial y, por separado, qué se autoriza a usar en local y a enviar a un proveedor.
@@ -365,7 +366,7 @@ Después solo cambiaron dos mensajes de error y su código de salida, una prueba
 - Lo que se corrige en Desktop después de exportar no llega solo al corpus. El protocolo explica cómo actualizarlo sin perder las máscaras.
 - El tipo de fondo calculado no distingue una trama de un degradado o un dibujo.
 - La exportación detecta un repositorio de Git o un proyecto por los archivos de sus carpetas superiores. No detecta otros sistemas de versiones ni carpetas sincronizadas: el protocolo pide evitarlas.
-- S3.6: la memoria al leer máscaras está acotada, pero no su total por capítulo. Un corpus ajeno con miles de máscaras puede tardar decenas de minutos.
+- S3.6: la memoria al leer máscaras está acotada, pero no su total por capítulo. Un corpus ajeno con miles de máscaras puede tardar decenas de minutos. `bench` se puede cancelar entre páginas y no las conserva en memoria.
 - El lector supone que nadie más modifica la carpeta mientras lee.
 - Lo que copia Desktop, la ruta de una imagen o el texto que no se pudo guardar, queda en el portapapeles hasta que se copie otra cosa. Se excluye del historial y de la nube de Windows, pero otros programas pueden leerlo.
 

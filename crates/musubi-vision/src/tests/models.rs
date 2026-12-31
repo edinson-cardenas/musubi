@@ -4,12 +4,15 @@ use std::thread;
 
 use serde_json::Value;
 
-use super::{CROSS_KV, DECODER_STEP, DETECTOR, ENCODER, RUNTIME, installed};
+use super::{
+    CROSS_KV, DECODER_STEP, DETECTOR, ENCODER, LINE_DETECTOR, RECOGNIZER, RUNTIME, installed,
+};
 use crate::comic_detector::{self, INPUT_SIZE};
 use crate::identity::{self, IDENTITY};
 use crate::known::REFERENCE;
 use crate::{
     Model, ModelError, Provider, Tensor, TensorData, TensorProblem, TensorView, manga_ocr,
+    paddle_ocr,
 };
 
 fn reference() -> Value {
@@ -52,6 +55,14 @@ fn decoder_reproduces_its_known_case_from_several_threads() {
     });
     assert_cpu(&CROSS_KV);
     assert_cpu(&DECODER_STEP);
+}
+
+#[test]
+fn english_models_reproduce_their_known_cases() {
+    paddle_ocr::check_line_detector(&LINE_DETECTOR).unwrap();
+    assert_cpu(&LINE_DETECTOR);
+    paddle_ocr::check_recognizer(&RECOGNIZER).unwrap();
+    assert_cpu(&RECOGNIZER);
 }
 
 #[test]

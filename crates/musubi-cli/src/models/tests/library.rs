@@ -451,32 +451,30 @@ fn models() -> ModelFolder {
     ModelFolder::new(Path::new(crate::MODELS)).unwrap()
 }
 
-/// Los modelos se buscan con los nombres con los que se instalan.
-/// `musubi-vision` comprueba las huellas.
+/// Los modelos se buscan con los nombres con los que se instalan. `musubi-vision`
+/// comprueba las huellas.
 #[test]
-fn the_real_manifest_installs_the_files_that_the_stages_open() {
+fn the_real_manifest_installs_the_files_that_the_models_open() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/manifest.toml");
     let manifest = manifest::load(&path).unwrap();
-    let files = models().detector();
-    let ocr = models().ocr();
-    assert_eq!(ocr.library, files.library);
-    let japanese = ocr.japanese;
-    for file in [
-        &files.model,
-        &japanese.encoder,
-        &japanese.cross_kv,
-        &japanese.decoder_step,
-        &japanese.vocabulary,
+    let files = models().files();
+    let (japanese, english) = (files.ocr.japanese, files.ocr.english);
+    for (file, id) in [
+        (files.detector, "comic-detector"),
+        (japanese.encoder, "manga-ocr-encoder"),
+        (japanese.cross_kv, "manga-ocr-cross-kv"),
+        (japanese.decoder_step, "manga-ocr-decoder-step"),
+        (japanese.vocabulary, "manga-ocr-vocabulary"),
+        (english.line_detector, "paddle-ocr-line-detector"),
+        (english.recognizer, "paddle-ocr-recognizer"),
+        (english.characters, "paddle-ocr-recognizer-config"),
     ] {
         assert!(file.is_absolute());
-        let name = file.file_name().unwrap();
-        assert!(
-            manifest
-                .models
-                .iter()
-                .any(|known| name == known.id.as_str())
-        );
+        assert_eq!(file.file_name().unwrap(), id);
+        let mut models = manifest.models.iter();
+        assert!(models.any(|known| known.id.as_str() == id), "{id}");
     }
+    assert!(files.library.is_absolute());
     let library = files.library.file_name().unwrap();
     let installed = manifest
         .libraries

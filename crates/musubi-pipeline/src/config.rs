@@ -9,7 +9,8 @@
 //! `detect` tiene dos versiones: la de las cajas de la página, que está en
 //! [`PipelineConfig::detection`], y la de la máscara de texto
 //! ([`PipelineConfig::text_mask_version`]). Las dos salen de `musubi-vision`, como
-//! las de `bubble_seg`, `panels_order` y `classify`.
+//! las de `bubble_seg`, `panels_order` y `classify`. `panels_order` tiene además la de
+//! las reglas del dominio que asocian y numeran ([`PipelineConfig::reading_order_version`]).
 //!
 //! `ocr` tiene un lector por idioma de origen ([`PipelineConfig::ocr_reader`]). Solo
 //! entra en la huella el del capítulo. La versión de la etapa cubre lo que comparten.
@@ -21,10 +22,11 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::num::NonZeroUsize;
 
+use musubi_domain::order::READING_ORDER_VERSION;
 use musubi_domain::stages::translation::ProviderTarget;
 use musubi_domain::{Fingerprint, SourceLanguage, StageKind};
 use musubi_vision::detector::{DetectionSettings, TEXT_MASK_VERSION};
-use musubi_vision::{BUBBLE_SEG_VERSION, CLASSIFY_VERSION, PANELS_VERSION, manga_ocr};
+use musubi_vision::{BUBBLE_SEG_VERSION, CLASSIFY_VERSION, PANELS_VERSION, manga_ocr, paddle_ocr};
 
 /// Error de construcción de la configuración.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -204,6 +206,7 @@ pub struct PipelineConfig {
     versions: BTreeMap<StageKind, StageVersion>,
     detection: DetectionSettings,
     text_mask_version: String,
+    reading_order_version: String,
     ocr_readers: BTreeMap<SourceLanguage, String>,
     stage_settings: BTreeMap<StageKind, StageSettings>,
     typography: TypographyConfig,
@@ -243,7 +246,7 @@ impl PipelineConfig {
     }
 
     /// Ajustes con los que se buscan las cajas de una página. Son a la vez los
-    /// del detector que registra [`crate::Orchestrator::register_detector`] y,
+    /// del detector que registra [`crate::Orchestrator::register_models`] y,
     /// con la versión del algoritmo y la huella del modelo, los que entran en la
     /// huella de esa unidad de `detect`.
     pub const fn detection(&self) -> &DetectionSettings {
@@ -265,6 +268,18 @@ impl PipelineConfig {
 
     pub fn set_text_mask_version(&mut self, version: impl Into<String>) -> &mut Self {
         self.text_mask_version = version.into();
+        self
+    }
+
+    /// Versión de las reglas que asocian los textos a las viñetas y los numeran. Entra
+    /// en la huella de `panels_order` junto a la versión de la etapa, que es la del
+    /// segmentador de viñetas.
+    pub fn reading_order_version(&self) -> &str {
+        &self.reading_order_version
+    }
+
+    pub fn set_reading_order_version(&mut self, version: impl Into<String>) -> &mut Self {
+        self.reading_order_version = version.into();
         self
     }
 
@@ -371,7 +386,11 @@ impl Default for PipelineConfig {
             versions,
             detection: DetectionSettings::default(),
             text_mask_version: TEXT_MASK_VERSION.to_owned(),
-            ocr_readers: BTreeMap::from([(SourceLanguage::Japanese, manga_ocr::identity())]),
+            reading_order_version: READING_ORDER_VERSION.to_owned(),
+            ocr_readers: BTreeMap::from([
+                (SourceLanguage::Japanese, manga_ocr::identity()),
+                (SourceLanguage::English, paddle_ocr::identity()),
+            ]),
             stage_settings: BTreeMap::new(),
             typography: TypographyConfig::default(),
             limits: ConcurrencyLimits::default(),

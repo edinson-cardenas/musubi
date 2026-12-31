@@ -348,6 +348,7 @@ mod tests {
             labels: &|_| Vec::new(),
             cancel: CancellationToken::new(),
             locations: Locations::new(Vec::new(), |path| Ok(path.to_owned())),
+            temporary: std::env::temp_dir(),
             out: &mut out,
             err: &mut Vec::new(),
         };

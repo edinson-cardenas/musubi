@@ -43,6 +43,7 @@ mod interval;
 mod issues;
 mod location;
 mod mask;
+mod measure;
 mod models;
 mod ocr;
 pub mod orchestrator;
@@ -88,11 +89,12 @@ pub use import::{
 };
 pub use interval::{MissingInputs, MissingStage};
 pub use location::{Location, Locations, is_device_path};
-pub use mask::{BalloonMask, MaskError, MaskStats, validate_mask_png};
-pub use models::{DetectorFiles, ModelFailure, ModelFailureKind, ModelFolder, OcrFiles};
+pub use mask::{BalloonMask, MaskError, MaskStats, TextMask, validate_mask_png};
+pub use measure::{AnnotatedBoxes, MeasuredPage, PageBackground, measured_pages, read_region_mask};
+pub use models::{ModelFailure, ModelFailureKind, ModelFiles, ModelFolder, OcrFiles};
 pub use musubi_typeset::DraftLabel;
-pub use musubi_vision::MangaOcrFiles;
 pub use musubi_vision::detector::DetectionSettings;
+pub use musubi_vision::{MangaOcrFiles, PaddleOcrFiles};
 pub use ocr::OcrStage;
 pub use orchestrator::{Orchestrator, RunOptions, plan_project};
 pub use page_image::{locate_page_image, read_page_image};
@@ -117,15 +119,17 @@ pub use musubi_domain::stages::ingest::{
     SourceLocator, SourcePage, UnsupportedVariant,
 };
 pub use musubi_domain::stages::vision::{
-    BubbleSegmenter, Detection, DetectionClass, Detector, OcrEngine, PanelDetector,
-    RegionClassifier,
+    BubbleSegmentInput, BubbleSegmenter, DetectInput, DetectOutput, Detection, DetectionClass,
+    Detector, InvalidVisionInput, MaskProposal, OcrEngine, OcrInput, OcrOutput, PanelDetector,
+    RegionClassifier, TextMaskInput, VisionError,
 };
 pub use musubi_domain::{
-    AssetRole, AutomaticProvenance, BackgroundTreatment, ChapterId, CulturalNote, EditorialText,
-    ElementRef, FieldState, Fingerprint, Issue, LlmFlag, MaskExtent, NoteAnchor, NoteDisposition,
-    NoteId, PageContent, PageDimensions, PageId, PanelId, PhysicalSize, PixelSize, Point, Polygon,
-    Proposal, Rect, RegionGeometry, RegionId, RegionKind, ResolutionOrigin, SourceLanguage,
-    StageKind, TargetLanguage, TextRegion, Tracked, UnitResult, UnitScope, UnitState, UnitStatus,
+    AssetRole, AutomaticProvenance, BackgroundTreatment, ChapterId, Confidence, CulturalNote,
+    EditorialText, ElementRef, FieldState, Fingerprint, Issue, LlmFlag, MaskBitmap, MaskExtent,
+    MaskQuality, MaskRef, NoteAnchor, NoteDisposition, NoteId, PageContent, PageDimensions, PageId,
+    PanelId, PhysicalSize, PixelPoint, PixelRect, PixelSize, Point, Polygon, Proposal, Rect,
+    RegionGeometry, RegionId, RegionKind, ResolutionOrigin, SourceLanguage, StageKind,
+    TargetLanguage, TextRegion, Tracked, UnitResult, UnitScope, UnitState, UnitStatus,
 };
 pub use musubi_ingest::{LocalIngestor, PDFIUM_SHA256};
 pub use musubi_store::{

@@ -4,7 +4,7 @@ El workspace compila el binario `musubi` desde `crates/musubi-cli`. Rust 1.100.0
 
 | Ruta | Uso |
 |------|-----|
-| `crates/musubi-cli` | Entrada de la CLI. Comandos `init-models`, `run`, `inspect` y `export-annotations` |
+| `crates/musubi-cli` | Entrada de la CLI. Comandos `init-models`, `run`, `inspect`, `export-annotations` y `bench` |
 | `crates/musubi-domain` y `crates/musubi-pipeline` | Dominio puro y orquestación compartida |
 | `crates/musubi-store`, `musubi-ingest`, `musubi-vision`, `musubi-agents` y `musubi-typeset` | Persistencia y adaptadores de procesamiento |
 | `apps/musubi-desktop` | Editor de escritorio |
@@ -76,16 +76,22 @@ cargo run --locked -p musubi-cli -- init-models --verify
 
 El instalador lee [models/manifest.toml](../models/manifest.toml) y escribe los artefactos en `models/downloads/<id>`. Si el archivo local coincide con el SHA-256 del manifiesto, lo reutiliza. Una descarga se activa solo después de verificar su huella. Los recursos y temporales descargados quedan fuera del repositorio.
 
-`--verify` comprueba los archivos locales sin descargar ni crear directorios. Un archivo requerido ausente o cualquier archivo alterado hace fallar la comprobación. Si solo faltan recursos opcionales, informa las ausencias y termina con éxito. El manifiesto contiene el detector de globos y textos, el OCR japonés con su vocabulario y sus configuraciones, el modelo mínimo de la prueba de S0.4, PDFium y ONNX Runtime.
+`--verify` comprueba los archivos locales sin descargar ni crear directorios. Un archivo requerido ausente o cualquier archivo alterado hace fallar la comprobación. Si solo faltan recursos opcionales, informa las ausencias y termina con éxito. El manifiesto contiene el detector de globos y textos, el OCR japonés con su vocabulario y sus configuraciones, el OCR inglés con su detector de líneas y su lista de caracteres, el modelo mínimo de la prueba de S0.4, PDFium y ONNX Runtime.
 
 PDFium lee los PDF. `init-models` descarga su versión fijada para Windows x64, conserva en `models/downloads/pdfium-win-x64` el archivo comprimido original, que incluye las licencias, y deja la biblioteca en `models/downloads/pdfium.dll`. `run` la busca ahí, desde la carpeta de trabajo, y solo la carga si está en un disco del equipo, no en una unidad de red, y su SHA-256 es el que lleva fijado `musubi-ingest`. Para cambiar de versión hay que actualizar a la vez el manifiesto, esa huella y la versión de la API en `pdfium-render`. Las pruebas usan otra copia si `MUSUBI_PDFIUM` indica su ruta absoluta.
 
 ONNX Runtime ejecuta los modelos. Se instala del mismo modo: el paquete original, un ZIP con la licencia y los avisos, queda en `models/downloads/onnxruntime-win-x64` y la biblioteca en `models/downloads/onnxruntime.dll`. `musubi-vision` lleva fijadas las huellas de la biblioteca y de cada modelo, y una prueba comprueba que son las del manifiesto. Para cambiar un modelo hay que actualizar las dos y sus valores conocidos.
 
-Los valores conocidos de `crates/musubi-vision/src/known/reference.json` se calculan con los pesos originales de PyTorch, sin usar los archivos ONNX, para que sirvan de comprobación. Solo hay que repetirlo al cambiar de modelo. El script calcula también, en `ocr_crops`, los valores de `src/tests/ocr.rs`. Indica los archivos que necesita y sus dependencias de Python.
+Los valores conocidos del detector y del OCR japonés, en `crates/musubi-vision/src/known/reference.json`, se calculan con los pesos originales de PyTorch, sin usar los archivos ONNX, para que sirvan de comprobación. Solo hay que repetirlo al cambiar de modelo. El script calcula también, en `ocr_crops`, los valores de `src/tests/ocr.rs`. Indica los archivos que necesita y sus dependencias de Python.
 
 ```powershell
 uv run scripts/reference-models.py <detector> <manga-ocr> crates/musubi-vision/src/known
+```
+
+Los del OCR inglés se calculan con los mismos ONNX instalados, desde Python y con el preproceso escrito aparte. Detectan un archivo o un preproceso distintos, pero no un error en la exportación de PaddleOCR ni la diferencia entre la versión de ONNX Runtime del script y la de Musubi:
+
+```powershell
+uv run scripts/reference-paddle-ocr.py models/downloads crates/musubi-vision/src/known/lines.png
 ```
 
 ## Inferencia de prueba en CPU
@@ -125,10 +131,11 @@ cargo run --locked -p musubi-cli -- export-annotations cap01.musubi --out <dir> 
 - Para reintentar una página de un PDF, repite la orden con otra copia del archivo. Las páginas ya importadas se comparan con las guardadas y ninguna puede haber cambiado. Un PDF con contraseña de apertura se rechaza.
 - No se puede cancelar a mitad de una página de PDF: Ctrl+C espera a que termine y un segundo Ctrl+C cierra el proceso. Un PDF malicioso puede tardar muchísimo en una sola página, o agotar la memoria y cerrar Musubi sin indicar qué página es, y volverá a ocurrir al repetir la orden. Lo ya importado se conserva.
 - `export-annotations` guarda las anotaciones como capítulo de referencia. `--out` no puede estar en un repositorio de Git ni en un proyecto. El formato está en [docs/anotacion.md](anotacion.md).
+- `bench` mide las etapas locales con uno o varios capítulos de referencia. Se explica en [docs/anotacion.md](anotacion.md#medir).
 - La cantidad de páginas se fija al empezar a importar. Para prescindir de una o importar otra cantidad, crea otro proyecto.
 - `--from` y `--until` limitan las etapas que se pueden ejecutar, incluida `ingest`. No repiten lo que está vigente.
 - `detect` usa ONNX Runtime y el modelo `comic-detector` de `models/downloads`, desde la carpeta de trabajo, y solo los carga si queda alguna página por detectar. Si faltan, `run` importa y exporta igual, explica cómo instalarlos y termina con 0, o con 1 si `--from` o `--until` piden un intervalo que incluye la etapa. Un archivo dañado o que no carga termina con 1.
-- `ocr` lee los textos de un capítulo en japonés con los modelos `manga-ocr-*` y su vocabulario, que se cargan con las mismas reglas que el de `detect`. No lee los textos que escribió o confirmó el editor ni las regiones descartadas. En un capítulo en otro idioma los textos quedan pendientes y la CLI lo explica: termina con 0, o con 1 si se pide un intervalo que incluye la etapa. El resumen e `inspect` marcan como lectura dudosa las onomatopeyas con poca confianza y aquellas cuyo texto borró o liberó el editor. No avisan de un carácter cambiado por otro parecido ni de una caja que incluye texto vecino, así que hay que revisar los textos.
+- `ocr` lee los textos en japonés con los modelos `manga-ocr-*` y los que están en inglés con los `paddle-ocr-*`. Solo se cargan los del idioma del capítulo, con las mismas reglas que el de `detect`. No lee los textos que escribió o confirmó el editor ni las regiones descartadas. En un capítulo en coreano los textos quedan pendientes y la CLI lo explica: termina con 0, o con 1 si se pide un intervalo que incluye la etapa. El resumen e `inspect` marcan como lectura dudosa las onomatopeyas con poca confianza y aquellas cuyo texto borró o liberó el editor. No avisan de un carácter cambiado por otro parecido ni de una caja que incluye texto vecino, así que hay que revisar los textos.
 - Una imagen con un lado de más de 65 536 px no se importa: divídela en varias. En un proyecto anterior a ese límite, `detect` indica esas páginas y la orden termina con 1. Una caja de más de 16 Mpx, o con un lado de más de 65 536 px, se queda sin máscara y su texto no se limpia. El resumen e `inspect` cuentan como incidencias los textos que habría que limpiar y no tienen una máscara apta, del globo o del propio texto.
 - Ctrl+C no interrumpe la carga del modelo, las páginas que se están detectando ni el texto que se está leyendo: espera a que terminen y descarta su resultado. Suelen ser unos segundos, pero una página preparada a propósito puede tardar más.
 - `RUST_LOG=info` muestra el proveedor con el que se ejecuta cada modelo.
@@ -137,7 +144,7 @@ cargo run --locked -p musubi-cli -- export-annotations cap01.musubi --out <dir> 
 - Ctrl+C guarda lo confirmado y termina con el código 130. Un error de uso termina con 2 y un fallo de la ejecución, con 1.
 - El proyecto y la serie deben estar en un disco local. Una ruta de red (`\\servidor\...`) se rechaza sin consultar el servidor y una carpeta de OneDrive produce un aviso. Una unidad de red con letra también se rechaza, pero para reconocerla hay que resolverla y eso puede consultar el servidor. `--input`, `--out` y `--report` sí admiten rutas de red.
 
-El binario detecta globos, textos y viñetas, calcula las máscaras, propone el tipo y el orden de lectura y lee los textos en japonés. Las demás etapas llegan durante el Sprint 3 y los siguientes. Mientras tanto, el borrador lleva el arte original. El PDF lleva `BORRADOR` en el nombre, los metadatos y cada página.
+El binario detecta globos, textos y viñetas, calcula las máscaras, propone el tipo y el orden de lectura y lee los textos en japonés y en inglés. Las demás etapas llegan durante el Sprint 4 y los siguientes. Mientras tanto, el borrador lleva el arte original. El PDF lleva `BORRADOR` en el nombre, los metadatos y cada página.
 
 Las pruebas de integración usan etapas sintéticas. La primera orden comprueba el borrador y la segunda termina un proceso a mitad del OCR y lo reanuda con la misma orden.
 
@@ -170,7 +177,7 @@ En Páginas, un clic o las flechas eligen una página, y doble clic o Intro la a
 
 ### Detectar los globos
 
-En Páginas, con todas las páginas importadas, pulsa «Detectar globos». Hace lo mismo que `musubi run`: busca los globos, los textos y las viñetas de todo el capítulo, propone su tipo y su orden y, en japonés, lee los textos. Los de un capítulo en inglés se escriben a mano.
+En Páginas, con todas las páginas importadas, pulsa «Detectar globos». Hace lo mismo que `musubi run`: busca los globos, los textos y las viñetas de todo el capítulo, propone su tipo y su orden y lee los textos, en japonés o en inglés.
 
 - No lo uses en un capítulo que vaya a servir de [referencia](anotacion.md): se anota sin partir de lo detectado.
 - El tiempo depende del equipo y de los textos ([medida](validacion/sprint-3.md#detectar-desde-desktop)). El equipo no debe suspenderse mientras tanto: la aplicación todavía no lo evita.
@@ -186,7 +193,7 @@ En Páginas, con todas las páginas importadas, pulsa «Detectar globos». Hace 
 Las páginas con algo por decidir lo dicen debajo de su miniatura. En Globos, la lista «Por decidir» del panel derecho dice qué encontró el detector en cada caso. Al elegir uno, su propuesta se ve en ámbar, con línea de puntos y un «?».
 
 - **Dejar lo mío** conserva lo que tenías y olvida la propuesta. Si la página se vuelve a detectar, por ejemplo con otro modelo, puede volver a preguntarse.
-- **Usar lo detectado** quita lo que tenías, con su texto, y pone las cajas propuestas. En japonés, detecta otra vez para leerlas. En inglés, escribe tú el texto.
+- **Usar lo detectado** quita lo que tenías, con su texto, y pone las cajas propuestas. Para leerlas, detecta otra vez.
 - Si el detector no encontró lo que habías marcado, las opciones son **Dejarla** y **Quitarla**.
 
 Lo que quites así puede volver si otro modelo lo encuentra.

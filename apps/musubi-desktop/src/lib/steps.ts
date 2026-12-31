@@ -19,7 +19,7 @@ export const STEPS: readonly Step[] = [
     now: "Los detectas con un botón y los corriges",
     screen: "balloons",
   },
-  { name: "Guion", now: "El japonés se lee al detectar; el inglés lo escribes" },
+  { name: "Guion", now: "El texto original se lee al detectar" },
   { name: "Limpieza" },
   { name: "Traducción" },
   { name: "Rotulación" },

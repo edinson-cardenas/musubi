@@ -2,10 +2,14 @@ mod models;
 
 use anyhow::{Context, Result};
 use clap::{ArgMatches, Command};
-use musubi_cli::{Exit, Locations, Session, command, execute, hide_panic_messages};
+use musubi_cli::{
+    Exit, Locations, Session, command, execute, hide_panic_messages, interrupt_notice,
+    watch_interrupts,
+};
 use musubi_pipeline::{
     CancellationToken, LocalIngestor, ModelFolder, Orchestrator, PipelineConfig,
 };
+use std::env;
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
@@ -37,10 +41,11 @@ fn main() -> Result<ExitCode> {
 
 fn run_project_command(matches: &ArgMatches) -> Option<Exit> {
     let cancel = CancellationToken::new();
-    if matches.subcommand_name() == Some("run")
-        && let Err(error) = musubi_cli::watch_interrupts(cancel.clone())
+    if let Some(notice) = matches.subcommand_name().and_then(interrupt_notice)
+        && let Err(error) = watch_interrupts(cancel.clone(), notice)
     {
-        // Ctrl+C terminará el proceso, y eso tampoco pierde lo confirmado.
+        // Ctrl+C terminará el proceso. No pierde lo confirmado, pero `bench` deja su copia
+        // temporal de las páginas.
         tracing::warn!(kind = ?error.kind(), "no se pudo preparar la cancelación con Ctrl+C");
     }
     let mut orchestrator = Orchestrator::new(PipelineConfig::default());
@@ -59,6 +64,7 @@ fn run_project_command(matches: &ArgMatches) -> Option<Exit> {
             labels: &|_| Vec::new(),
             cancel,
             locations: Locations::system(),
+            temporary: env::temp_dir(),
             out: &mut io::stdout().lock(),
             err: &mut io::stderr(),
         },

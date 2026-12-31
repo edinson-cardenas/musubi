@@ -166,9 +166,14 @@ impl Detector for ComicTextDetector {
     }
 
     fn text_mask(&self, input: &TextMaskInput<'_>) -> Result<Option<MaskProposal>, VisionError> {
-        check_format(&input.image)?;
-        text_mask::text_mask(&input.image, input.bbox)
+        text_mask(input)
     }
+}
+
+/// Máscara de texto de una caja. No necesita el modelo.
+pub fn text_mask(input: &TextMaskInput<'_>) -> Result<Option<MaskProposal>, VisionError> {
+    check_format(&input.image)?;
+    text_mask::text_mask(&input.image, input.bbox)
 }
 
 pub(crate) fn check_format(image: &ImageView<'_>) -> Result<(), VisionError> {

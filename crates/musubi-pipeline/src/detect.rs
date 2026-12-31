@@ -30,7 +30,7 @@ use crate::stages::{ProducedAsset, StageDriver, StageError, StageInput, StageOut
 
 /// Ejecutor de `detect` con cualquier detector.
 ///
-/// El real se registra con [`crate::Orchestrator::register_detector`], que le da
+/// El real se registra con [`crate::Orchestrator::register_models`], que le da
 /// los ajustes que entran en la huella.
 ///
 /// **Cancelación.** Se comprueba al pedir la imagen y antes y después de llamar

@@ -19,7 +19,7 @@
 </div>
 
 > [!IMPORTANT]
-> Musubi está en desarrollo. Hoy importa capítulos, detecta sus textos y viñetas, propone su orden, lee los textos en japonés y permite anotarlos a mano. La lectura en inglés, la limpieza y la traducción no están implementadas, y el editor completo es un diseño.
+> Musubi está en desarrollo. Hoy importa capítulos, detecta sus textos y viñetas, propone su orden, lee los textos en japonés y en inglés y permite anotarlos a mano. La limpieza y la traducción no están implementadas, y el editor completo es un diseño.
 
 <div align="center">
 <img src="docs/imagenes/portada.webp" alt="Bocetos del editor completo de Musubi: la revisión de una página en el centro, la ventana de proyectos a la izquierda y la traducción junto a su página a la derecha">
@@ -48,7 +48,7 @@ Bocetos del editor completo. La aplicación actual es el [anotador](#anotador).
 - **Viñetas, globos y onomatopeyas**, con su orden de lectura.
 - **Contornos punto a punto** para lo que no cabe bien en una caja.
 - **Texto original** y tipo de cada región.
-- **Exportación de anotaciones** a un formato propio, para medir después la detección y la lectura.
+- **Exportación de anotaciones** a un formato propio, y `musubi bench` para medir con ellas la detección, las máscaras, el orden y la lectura.
 
 </td>
 <td width="50%" valign="top">
@@ -193,8 +193,9 @@ Las comprobaciones completas y la preparación del entorno se describen en [docs
 | 1 | Proyectos, historial, reanudación y CLI | 6 de 6 |
 | 2 | Importación, anotador y corpus de prueba | 3 de 4 |
 | 3 | Detección, OCR japonés y medición | 5 de 6 |
+| 4 | OCR inglés, limpieza y protección del arte | 0 de 6 |
 
-De S2.4 están listos el formato del corpus y su exportación, probados con un capítulo real en inglés. Falta completar la muestra anotada. `run` ya detecta globos, textos y viñetas en CPU, calcula las máscaras, propone el tipo y el orden de lectura y lee los textos en japonés. Los que están en inglés quedan pendientes hasta S4.1. El acierto con páginas japonesas reales no se ha medido. El recorrido completo se prueba con etapas sintéticas hasta que lleguen la limpieza y la traducción.
+De S2.4 están listos el formato del corpus y su exportación, probados con un capítulo real en inglés. Falta completar la muestra anotada. `musubi bench` ya puede medir con ella. `run` ya detecta globos, textos y viñetas en CPU, calcula las máscaras, propone el tipo y el orden de lectura y lee los textos en japonés y en inglés. El acierto de la lectura con páginas reales no se ha medido: hasta entonces S4.1 sigue abierta. El recorrido completo se prueba con etapas sintéticas hasta que lleguen la limpieza y la traducción.
 
 <details>
 <summary>Detalle por tarea</summary>
@@ -222,10 +223,12 @@ De S2.4 están listos el formato del corpus y su exportación, probados con un c
 | S3.3 Segmentación de globos | Verificada |
 | S3.4 Viñetas, orden y clasificación local | Verificada |
 | S3.5 OCR japonés | Verificada |
+| S3.6 Benchmark local | Abierta: la orden está lista, falta medir con páginas reales |
+| S4.1 OCR inglés | Abierta: falta medir el acierto con páginas reales |
 
 </details>
 
-La evidencia de cada tarea está en los registros del [Sprint 0](docs/validacion/sprint-0.md), del [Sprint 1](docs/validacion/sprint-1.md), del [Sprint 2](docs/validacion/sprint-2.md) y del [Sprint 3](docs/validacion/sprint-3.md).
+La evidencia de cada tarea está en los registros del [Sprint 0](docs/validacion/sprint-0.md), del [Sprint 1](docs/validacion/sprint-1.md), del [Sprint 2](docs/validacion/sprint-2.md), del [Sprint 3](docs/validacion/sprint-3.md) y del [Sprint 4](docs/validacion/sprint-4.md).
 
 ## Documentación
 

@@ -203,7 +203,7 @@ Los estados de las tareas son **Pendiente**, **En curso**, **Bloqueada** y **Ver
 
 ### S2.4 Corpus y prueba de capítulo completo
 
-**Depende de** S2.2 y S2.3, y de acceso a un capítulo de 25 páginas autorizado para uso local.
+**Depende de** S2.2 y S2.3, y de acceso a un capítulo de 25 páginas autorizado para uso local. Por decisión del usuario del 2026-12-31, las 21 páginas de `cap-01` bastan como capítulo inglés de calibración.
 
 1. Importar el capítulo por una ruta habitual de usuario. Registrar orden, tiempo, pico de memoria y máximo de páginas en vuelo. Comprobar que la escala física y la orientación se mantienen de principio a fin.
 2. Redactar `docs/anotacion.md` con el formato de referencia que consumirá `musubi bench`. Identificar versión y capítulos de la muestra, páginas y tamaños, regiones, viñetas, orden, clases, texto de referencia y coordenadas de máscaras de texto y de globos. Incluir reglas para anotar casos ambiguos y distinguir una máscara ausente de una anotación incompleta. Dar una forma de saber qué carpeta del proyecto corresponde a cada página, porque las máscaras se pintan sobre su imagen.
@@ -273,7 +273,7 @@ Los estados de las tareas son **Pendiente**, **En curso**, **Bloqueada** y **Ver
 **Depende de** S2.4, S3.2, S3.3, S3.4 y S3.5.
 
 1. Implementar `musubi bench --dataset <directorio>` con lectura del formato de S2.4 y configuración del corpus local. Validar esquema de anotaciones, cantidad de páginas y separación por capítulo. El benchmark usa la ruta local. El corpus no contiene las imágenes: localizarlas por su huella en los proyectos que se indiquen, ampliar para ello la orden en §6.8, e incluir en el informe la huella de la muestra que calcula el lector. Acotar los píxeles de máscara de un capítulo o permitir cancelar entre páginas.
-   Antes de medir el CER, decidir con el usuario si el ancho de los signos cuenta como error: `manga-ocr` escribe siempre `!?` y `...` donde la referencia lleva `！？` y `…`. Recogerlo en §9 y en [docs/anotacion.md](docs/anotacion.md).
+   Por decisión del usuario del 2026-12-31, ni la forma de los signos ni los símbolos como `♥` cuentan al medir el CER, en ningún idioma. El criterio está en §9 y en [docs/anotacion.md](docs/anotacion.md).
 2. Medir detección con emparejamiento por IoU, clasificación por grupo limpiable o protegido, IoU de globo sobre la máscara de globos con faltantes en cero y contando una vez el que comparten varios textos, orden de pares consecutivos y CER japonés. Medir precisión y cobertura de máscara de texto sobre recortes anotados antes de dilatar, con el tipo de fondo calculado, siguiendo las reglas de §9 y de [docs/anotacion.md](docs/anotacion.md). Medir también el efecto del orden de la codificación de posición del detector y de las versiones de 8 bits de los modelos, según [S3.1](docs/validacion/sprint-3.md).
 3. Ajustar los umbrales en calibración, incluido el de lectura dudosa de las SFX, y ejecutar la evaluación sobre la muestra ya separada. Informar numeradores, denominadores, configuración, versiones, errores por grupo y falsos positivos sobre arte.
 4. Comparar máscara de texto con cobertura ≥ 95 % y precisión ≥ 90 %. Si alcanza ambos objetivos, registrar la resolución de D7. Si falla, identificar qué fondos requieren ajuste o máscara revisada, dejar constancia del trabajo correctivo y medirlo con una evaluación separada. Incorporar otro artefacto requiere revisar su licencia y la decisión del contexto.

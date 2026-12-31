@@ -329,6 +329,7 @@ impl Workspace {
                 labels,
                 cancel: self.cancel.clone(),
                 locations: Locations::new(self.synced.clone(), canonicalize),
+                temporary: self.path("temporal"),
                 out: &mut out,
                 err: &mut err,
             },

@@ -8,10 +8,13 @@
 //! - [`comic_detector`]: cajas de globos y textos.
 //! - [`manga_ocr`]: codificador, atención cruzada y paso del descodificador.
 //! - [`MangaOcr`]: adaptador de esos tres modelos, con carga diferida.
+//! - [`paddle_ocr`]: detector de líneas y reconocedor de inglés.
+//! - [`PaddleOcr`]: adaptador de esos dos modelos, con carga diferida.
 //! - [`detector`]: adaptador del dominio, con carga diferida y máscara de texto.
 //! - [`ClassicBubbleSegmenter`]: interior de los globos, sin modelo.
 //! - [`ClassicPanelDetector`]: viñetas, sin modelo.
 //! - [`HeuristicClassifier`]: tipo de cada región, sin modelo.
+//! - [`is_background_flat`]: si el fondo de un texto es liso.
 //! - [`identity`]: modelo mínimo para ensayar la instalación.
 //!
 //! **Bloqueo.** Cargar la biblioteca, abrir un modelo, ejecutarlo y consultar su
@@ -26,10 +29,13 @@ pub mod comic_detector;
 pub mod detector;
 pub mod identity;
 pub mod manga_ocr;
+pub mod paddle_ocr;
 
+mod background;
 mod bubble;
 mod classify;
 mod detections;
+mod english;
 mod known;
 mod lazy;
 mod model;
@@ -47,9 +53,11 @@ mod text_mask;
 #[cfg(test)]
 mod tests;
 
+pub use background::is_background_flat;
 pub use bubble::{BUBBLE_SEG_VERSION, ClassicBubbleSegmenter};
 pub use classify::{CLASSIFY_VERSION, HeuristicClassifier};
 pub use detector::ComicTextDetector;
+pub use english::{PaddleOcr, PaddleOcrFiles};
 pub use known::{CheckError, Mismatch};
 pub use lazy::{InferenceConfig, LoadError, default_threads};
 pub use model::{Model, ModelError, ModelSpec};

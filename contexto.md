@@ -486,7 +486,8 @@ Sin dependencias de E/S. El dominio contiene las reglas puras de edición, recon
 | Máscara de texto por píxel | Umbral adaptativo dentro de la caja efectiva | Incluye el contorno de las letras, que se limpia con ellas (decisión del usuario del 2026-12-29). El uso de `comic-text-detector` queda descartado para la implementación inicial. D7 exige medir el umbral adaptativo según §9. Si no alcanza el objetivo, se documentan los fallos y cualquier alternativa requiere verificar su licencia. |
 | Máscara de globo | CV clásico en el MVP (ver más abajo) | Un modelo de segmentación dedicado queda como mejora. |
 | OCR japonés | `manga-ocr` (kha-white) exportado a ONNX | Requiere validar encoder, decoder, procesador y tokenizador contra una referencia y reproducir la decodificación autorregresiva. [Proyecto manga-ocr](https://github.com/kha-white/manga-ocr). |
-| OCR inglés (Fase 1) y coreano (Fase 2) | PaddleOCR | Evaluar primero el reconocedor por idioma para los recortes ya detectados. Comparar un detector auxiliar solo si mejora los casos que fallan. Evaluar `oar-ocr` como integración. |
+| OCR inglés (Fase 1) | PP-OCRv6 de PaddleOCR: `small` para leer y `tiny` para separar líneas | Elegidos en S4.1 frente a otros tamaños y a Hayai OCR. La elección se confirma con el benchmark de S3.6. [Ficha del reconocedor](https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx). |
+| OCR coreano (Fase 2) | PaddleOCR | Evaluar primero el reconocedor por idioma para los recortes ya detectados. |
 | *Inpainting* | LaMa o una variante para manga | El recorte, la escala y la recomposición se ajustan a la entrada y a la versión del modelo elegido. |
 
 **Segmentación de globos (`bubble_seg`):**
@@ -521,6 +522,8 @@ Precisiones de S3.4: cada viñeta detectada es una caja, sin polígono. Dos viñ
 * Si el OCR de una SFX es dudoso, se añade `LowOcrConfidence` y esa región queda fuera del lote de traducción hasta que el editor confirme o corrija la lectura.
 
 Precisiones de S3.5: no se lee una región cuyo texto decidió el editor ni una `Ignore`. Cada idioma usa solo su lector; si no lo hay, la región queda pendiente. Una SFX es dudosa si su lectura no declara confianza o si no llega a un umbral, provisional hasta S3.6, mientras el editor no la confirme o la corrija. También lo es si el editor despejó o liberó el texto: despejarlo no confirma la lectura (§4.4) y la confianza anterior no se conserva. `LowOcrConfidence` se calcula con esta regla al consultar la región.
+
+Precisiones de S4.1: el texto inglés se separa en líneas, se endereza si está inclinado y se lee línea a línea. Las líneas se unen con un espacio y un guion al final de línea se conserva. Solo se escriben letras latinas, cifras, puntuación y algunos símbolos habituales, como `♥` o `™`. Si hay una línea segura, no se escriben las que suelen ser dibujo: las dudosas de hasta tres caracteres, repetitivas o con más signos que letras, y una letra, una cifra o una fila de cifras repetidas mucho más baja que las demás. Como podían ser texto, bajan la confianza de la lectura, que en una SFX puede dejarla como dudosa (decisión del usuario del 2026-12-31).
 
 **Estilo del texto original (`text_style`, D8).** Se mide en local sobre la imagen de origen y dentro de la máscara de texto, sin enviar nada a un proveedor:
 * color del texto, y color y grosor del contorno si lo hay;
@@ -683,7 +686,7 @@ musubi export cap01.musubi --out cap01_es.pdf [--profile web|print] [--draft]
 musubi inspect <proyecto> [--page N]               # resumen de regiones, etapas, incidencias, cola de revisión; --page añade el ID y la ruta relativa de la imagen
 musubi export-annotations <proyecto> --out <dir> --alias <alias> --split calibration|evaluation
 musubi glossary import|export <serie> <archivo.csv>
-musubi bench --dataset <dir_privado>               # métricas del §9
+musubi bench --dataset <dir_privado> --project <proyecto> [--project ...] [--report report.json]   # métricas del §9
 ```
 
 * `init-models` instala los modelos y las bibliotecas nativas del manifiesto y verifica su SHA-256 antes de activarlos. Con `--verify` solo comprueba los recursos locales.
@@ -695,6 +698,7 @@ musubi bench --dataset <dir_privado>               # métricas del §9
 * Las unidades remotas obsoletas solo se relanzan si se pide expresamente (§5.1). S5.4 añade la opción de `run` para pedirlo, que se puede limitar a unas páginas.
 * `--allow-remote-llm` da consentimiento de texto para esa ejecución del proyecto y el destino resuelto en su configuración. La CLI muestra el destino efectivo antes del primer envío. Habilitar imágenes en la configuración requiere también `--allow-remote-images` para enviarlas.
 * `export-annotations` exporta las anotaciones de un proyecto completamente importado al formato versionado del corpus (`manifest.json` y `pages/*.json`) bajo `--out`, usando `--alias` (identificador ASCII, nunca el nombre de la carpeta) y `--split` (`calibration` o `evaluation`). No modifica el proyecto ni archivos existentes. Rechaza una salida dentro de un proyecto de Musubi o de un repositorio de Git, porque el guion podría acabar en un commit. Decisiones del usuario del 2026-12-29.
+* `bench` mide las páginas terminadas de un corpus: todos los capítulos de `calibration` y `evaluation`, o uno solo. El corpus no incluye las imágenes, así que las toma por su huella de los proyectos de `--project`, que solo lee; abrirlos puede actualizar su formato. Procesa cada capítulo dos veces en una carpeta temporal que borra al terminar: con el detector y con las cajas anotadas, para separar los errores de cada etapa de los de la detección. No suma particiones ni idiomas. No alcanzar un objetivo no es un error de la orden; que falle una unidad, sí. El informe solo lleva cifras, alias y números de página, no puede guardarse dentro del corpus ni de un proyecto, salvo en `exports`, y solo sustituye otro informe.
 * `export` lee un proyecto existente. Sin `--draft` exige aprobaciones vigentes. La CLI de procesamiento no aprueba automáticamente materiales.
 
 ### 6.9 `musubi-desktop` (Tauri v2 + React + TypeScript + react-konva)
@@ -758,7 +762,7 @@ Los valores son objetivos iniciales. Cada informe registra la versión de la mue
 | Máscara de globo | IoU media sobre globos de referencia, con cero para las máscaras faltantes | ≥ 85 % |
 | Máscara de texto (D7) | Cobertura y precisión de píxeles antes de dilatar, sobre recortes de referencia anotados. Desglosar por tipo de fondo, liso o no, calculado con la regla del relleno plano de §6.4 (decisión del usuario del 2026-12-29), y mostrar falsos positivos sobre arte | Cobertura ≥ 95 % y precisión ≥ 90 %, objetivos provisionales del Sprint 3 |
 | Orden de lectura | Proporción de pares consecutivos de referencia que conservan su precedencia. Un par con una región sin detectar cuenta como fallo | ≥ 95 % |
-| OCR | Distancia de edición en caracteres dividida por la longitud del texto de referencia, agregada por idioma y tipo. Normalizar Unicode a NFC y fijar el tratamiento de espacios y puntuación antes de medir | CER japonés en globos ≤ 10 %. Medir línea base en inglés en el Sprint 4 |
+| OCR | Distancia de edición en caracteres dividida por la longitud del texto de referencia, agregada por idioma y tipo. Normalizar Unicode a NFC y fijar el tratamiento de espacios y puntuación antes de medir. En japonés y en inglés, la forma de un signo no cuenta: `！？` equivale a `!?`, `…` a `...`, las comillas y los apóstrofos curvos a los rectos y cada raya a un guion. Un signo que falta o que es otro sí es un error. Los símbolos como `♥`, `♪` o `★` se quitan de los dos textos, y se informa de en cuántos había (decisiones del usuario del 2026-12-31) | CER japonés en globos ≤ 10 %. Medir línea base en inglés en el Sprint 4 |
 | Protección del arte | Píxeles alterados fuera del área autorizada por la limpieza automática, incluyendo pruebas de solapamiento con SFX y texto de fondo | Cero en todas las pruebas |
 | Traducción | Proporción de líneas automáticas aprobadas sin edición y distancia de edición normalizada respecto a la propuesta registrada | Medir y fijar objetivo tras el Sprint 6 |
 | Honoríficos y glosario | Proporción de términos aplicables conservados según la guía, con sus excepciones. Revisar los casos que el validador no pueda decidir | 100 % en casos verificables |

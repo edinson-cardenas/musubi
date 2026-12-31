@@ -31,7 +31,6 @@ export function sizeNote(pages: readonly PageItem[]): string | null {
 /** Todas las páginas del capítulo, para revisarlas y elegir por dónde seguir. */
 export function Pages({
   pages,
-  sourceLanguage,
   current,
   importer,
   detector,
@@ -42,7 +41,6 @@ export function Pages({
   onDismiss,
 }: {
   pages: readonly PageItem[];
-  sourceLanguage: string;
   /** La que se ve en Globos. */
   current: string | null;
   importer: Pick<ImporterState, "busy" | "error" | "outcome">;
@@ -153,7 +151,6 @@ export function Pages({
         <Pending pages={pages} importer={importer} onComplete={onComplete} onDismiss={onDismiss} />
         <Detection
           pages={pages}
-          sourceLanguage={sourceLanguage}
           detector={detector}
           onDetect={onDetect}
         />

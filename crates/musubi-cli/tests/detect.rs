@@ -13,10 +13,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use musubi_pipeline::{
-    AssetRole, DetectionClass, EditorialCommand, FieldEdit, MAX_DETECTIONS_BYTES, MaskExtent,
-    OptionalFieldEdit, Orchestrator, PageDetections, PageEdit, PipelineConfig, PixelSize, Project,
-    Rect, RegionEdit, RegionGeometry, RegionKind, StageKind, TextRegion, UnitScope, open_project,
-    plan_project,
+    AssetRole, CancellationToken, DetectionClass, EditorialCommand, FieldEdit, ImportRequest,
+    MAX_DETECTIONS_BYTES, MaskExtent, OptionalFieldEdit, Orchestrator, PageDetections, PageEdit,
+    PipelineConfig, PixelSize, Project, Rect, RegionEdit, RegionGeometry, RegionKind,
+    SourceLanguage, StageKind, TargetLanguage, TextRegion, UnitScope, open_project, plan_project,
 };
 use serde_json::Value;
 use support::{with, with_path, write_png};
@@ -28,14 +28,17 @@ const PAGE_SIZE: (u32, u32) = (440, 760);
 const PAGE_FILE: &str = "pagina-privada.png";
 const LIBRARY: &str = "models/downloads/onnxruntime.dll";
 const MODEL: &str = "models/downloads/comic-detector";
-const OCR_FILES: [&str; 4] = [
+const JAPANESE_FILES: [&str; 4] = [
     "models/downloads/manga-ocr-encoder",
     "models/downloads/manga-ocr-cross-kv",
     "models/downloads/manga-ocr-decoder-step",
     "models/downloads/manga-ocr-vocabulary",
 ];
-/// Trozos de los textos de los globos. Ningún mensaje puede mostrarlos.
-const READINGS: [&str; 2] = ["天気", "どこ"];
+const ENGLISH_FILES: [&str; 3] = [
+    "models/downloads/paddle-ocr-line-detector",
+    "models/downloads/paddle-ocr-recognizer",
+    "models/downloads/paddle-ocr-recognizer-config",
+];
 
 /// Proyecto en una carpeta temporal.
 struct Desk {
@@ -107,7 +110,11 @@ fn top(region: &TextRegion) -> f32 {
 /// Raíz del repositorio, con los recursos instalados.
 fn repository() -> PathBuf {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    for file in [LIBRARY, MODEL].into_iter().chain(OCR_FILES) {
+    for file in [LIBRARY, MODEL]
+        .into_iter()
+        .chain(JAPANESE_FILES)
+        .chain(ENGLISH_FILES)
+    {
         assert!(
             root.join(file).is_file(),
             "falta {file}: ejecuta `musubi init-models` en la raíz del repositorio"
@@ -713,64 +720,129 @@ fn a_damaged_file_is_an_error_that_says_how_to_replace_it() {
     );
 }
 
-/// Los textos se guardan en el proyecto, y ningún mensaje los muestra.
+/// Un globo con las dos líneas en inglés del caso conocido del lector.
+fn english_page() -> Vec<u8> {
+    let lines = include_bytes!("../../musubi-vision/src/known/lines.png");
+    let lines = image::load_from_memory(lines).unwrap().into_luma8();
+    let page = image::GrayImage::from_fn(700, 900, |x, y| {
+        let (across, down) = ((x as f32 - 350.0) / 220.0, (y as f32 - 250.0) / 140.0);
+        let is_border = (0.98..1.02).contains(&across.hypot(down));
+        let text = x.checked_sub(190).zip(y.checked_sub(202));
+        let text = text.and_then(|(x, y)| lines.get_pixel_checked(x, y));
+        match text {
+            Some(pixel) => *pixel,
+            None => image::Luma([if is_border { 0 } else { 255 }]),
+        }
+    });
+    let mut png = std::io::Cursor::new(Vec::new());
+    page.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    png.into_inner()
+}
+
+/// Los textos se guardan en el proyecto, y ningún mensaje los muestra. Cada capítulo solo
+/// carga los modelos de su idioma.
 #[test]
 fn the_texts_are_read_and_never_shown() {
-    let root = repository();
-    let desk = Desk::new();
-    let until = |arguments| {
-        let arguments = with(arguments, &["--until", "ocr"]);
-        with_path(arguments, "--report", desk.path("informe.json"))
-    };
-    let output = musubi(&root, &until(desk.create()), Some("trace"));
-    assert_eq!(output.code, 0, "{}", output.err);
-    assert!(output.out.contains("ocr: 2 procesadas"), "{}", output.out);
-    for model in ["encoder", "cross-kv", "decoder-step"] {
-        let model = format!("model=\"manga-ocr-{model}\"");
-        let loaded = |line: &str| line.contains(&model) && line.contains("active=cpu");
-        assert!(output.err.lines().any(loaded), "{model}");
-    }
-    let regions = desk.regions();
-    let texts = regions.iter().map(|region| {
-        let text = region.source_text().value().expect("se leyó");
-        text.as_str().to_owned()
-    });
-    for (text, reading) in texts.zip(READINGS) {
-        assert!(text.contains(reading));
-    }
-    let shown = inspect(&desk);
-    assert!(shown.contains("ocr: 2 vigentes"), "{shown}");
-    let report = fs::read_to_string(desk.path("informe.json")).unwrap();
-    assert!(report.contains(r#""ocr""#), "{report}");
-    for shown in [&output.out, &output.err, &shown, &report] {
-        for reading in READINGS {
-            assert!(!shown.contains(reading), "{shown}");
+    // `readings` son trozos de los textos de los globos.
+    let check = |language: &str, page: &[u8], models: &[&str], other: &str, readings: &[&str]| {
+        let root = repository();
+        let desk = Desk::new();
+        desk.write(&format!("paginas/{PAGE_FILE}"), page);
+        let until = |arguments| {
+            let arguments = with(arguments, &["--until", "ocr"]);
+            with_path(arguments, "--report", desk.path("informe.json"))
+        };
+        let output = musubi(&root, &until(desk.create_in(language)), Some("trace"));
+        assert_eq!(output.code, 0, "{}", output.err);
+        assert!(output.out.contains("ocr: "), "{}", output.out);
+        for model in models {
+            let model = format!("model=\"{model}\"");
+            let loaded = |line: &str| line.contains(&model) && line.contains("active=cpu");
+            assert!(output.err.lines().any(loaded), "{model}");
         }
-    }
-    // Ni el registro más detallado ni el informe dicen de qué archivos salen.
-    let folder = desk.folder.path().file_name().unwrap().to_str().unwrap();
-    for private in [folder, "pagina-privada", "cap.musubi", "models", "\\", ":/"] {
-        for shown in [&output.out, &output.err, &report] {
-            assert!(!shown.contains(private), "{private}: {shown}");
+        for shown in [&output.out, &output.err] {
+            assert!(!shown.contains(other), "{shown}");
         }
-    }
+        let texts: Vec<_> = desk
+            .regions()
+            .iter()
+            .map(|region| {
+                let text = region.source_text().value().expect("se leyó");
+                text.as_str().to_owned()
+            })
+            .collect();
+        for reading in readings {
+            assert!(texts.iter().any(|text| text.contains(reading)));
+        }
+        let current = match texts.len() {
+            1 => "ocr: 1 vigente".to_owned(),
+            many => format!("ocr: {many} vigentes"),
+        };
+        let shown = inspect(&desk);
+        assert!(shown.contains(&current), "{shown}");
+        let report = fs::read_to_string(desk.path("informe.json")).unwrap();
+        assert!(report.contains(r#""ocr""#), "{report}");
+        for shown in [&output.out, &output.err, &shown, &report] {
+            for reading in readings {
+                assert!(!shown.contains(reading), "{shown}");
+            }
+        }
+        // Ni el registro más detallado ni el informe dicen de qué archivos salen.
+        let folder = desk.folder.path().file_name().unwrap().to_str().unwrap();
+        for private in [folder, "pagina-privada", "cap.musubi", "models", "\\", ":/"] {
+            for shown in [&output.out, &output.err, &report] {
+                assert!(!shown.contains(private), "{private}: {shown}");
+            }
+        }
 
-    // Repetirla no necesita los modelos.
-    let folder = desk.folder.path();
-    let again = musubi(folder, &until(desk.resume()), Some("info"));
-    assert_eq!((again.code, again.err.as_str()), (0, ""));
-    assert!(again.out.contains("ocr: 2 vigentes"), "{}", again.out);
+        // Repetirla no necesita los modelos.
+        let again = musubi(desk.folder.path(), &until(desk.resume()), Some("info"));
+        assert_eq!((again.code, again.err.as_str()), (0, ""));
+        assert!(again.out.contains(&current), "{}", again.out);
+    };
+    check(
+        "ja",
+        PAGE,
+        &[
+            "manga-ocr-encoder",
+            "manga-ocr-cross-kv",
+            "manga-ocr-decoder-step",
+        ],
+        "paddle-ocr",
+        &["天気", "どこ"],
+    );
+    check(
+        "en",
+        &english_page(),
+        &["paddle-ocr-line-detector", "paddle-ocr-recognizer"],
+        "manga-ocr",
+        &["WAIT", "GHOST"],
+    );
 }
 
 /// No hay nada que instalar: solo es un error si se pide la etapa.
 #[test]
-fn a_chapter_in_another_language_ends_well_and_is_never_read_as_japanese() {
-    // El coreano no se puede pedir todavía (§6.8).
+fn a_chapter_in_a_language_without_a_reader_ends_well_and_is_never_read() {
     let root = repository();
     let desk = Desk::new();
-    let explained = "La etapa ocr no está disponible: Musubi todavía no lee textos en inglés. \
+    // La CLI todavía no crea proyectos en coreano (§6.8), pero sí los reanuda.
+    let request = ImportRequest {
+        project: desk.path("cap.musubi"),
+        input: desk.path("paginas"),
+        series: None,
+        source_language: SourceLanguage::Korean,
+        target_language: TargetLanguage::LatinAmericanSpanish,
+        from: None,
+    };
+    let imported = Orchestrator::new(PipelineConfig::default()).import_project(
+        &request,
+        &CancellationToken::new(),
+        || {},
+    );
+    drop(imported.unwrap());
+    let explained = "La etapa ocr no está disponible: Musubi todavía no lee textos en coreano. \
                      Lo demás quedó guardado.\n";
-    let output = musubi(&root, &desk.create_in("en"), None);
+    let output = musubi(&root, &desk.resume(), None);
     assert_eq!((output.code, output.err.as_str()), (0, ""));
     assert!(output.out.contains(explained), "{}", output.out);
     assert!(!output.out.contains("init-models"), "{}", output.out);
@@ -787,31 +859,41 @@ fn a_chapter_in_another_language_ends_well_and_is_never_read_as_japanese() {
     assert!(shown.contains("ocr: 2 pendientes"), "{shown}");
 }
 
+/// Los del otro idioma no están nunca, y no se mencionan.
 #[test]
 fn a_missing_or_damaged_reader_is_explained_like_the_detector() {
-    let desk = Desk::new();
-    let folder = desk.folder.path();
-    let detected = with(desk.create(), &["--until", "classify"]);
-    assert_eq!(musubi(&repository(), &detected, None).code, 0);
-    desk.write(LIBRARY, &fs::read(repository().join(LIBRARY)).unwrap());
-    // Falta cada archivo, uno detrás de otro.
-    for file in OCR_FILES {
-        let output = musubi(folder, &desk.resume(), None);
-        assert_eq!((output.code, output.err.as_str()), (0, ""));
-        let id = file.rsplit('/').next().unwrap();
-        let missing = format!(
-            "La etapa ocr no está disponible: falta el recurso {id}. Ejecuta `musubi init-models`"
-        );
-        assert!(output.out.contains(&missing), "{}", output.out);
-        desk.write(file, b"no es el esperado");
+    for (language, files, name, other) in [
+        ("ja", &JAPANESE_FILES[..], "manga-ocr-", "paddle-ocr"),
+        ("en", &ENGLISH_FILES[..], "paddle-ocr-", "manga-ocr"),
+    ] {
+        let desk = Desk::new();
+        let folder = desk.folder.path();
+        let detected = with(desk.create_in(language), &["--until", "classify"]);
+        assert_eq!(musubi(&repository(), &detected, None).code, 0);
+        desk.write(LIBRARY, &fs::read(repository().join(LIBRARY)).unwrap());
+        // Falta cada archivo, uno detrás de otro.
+        for file in files {
+            let id = file.rsplit('/').next().unwrap();
+            let missing = format!(
+                "La etapa ocr no está disponible: falta el recurso {id}. Ejecuta \
+                 `musubi init-models`"
+            );
+            let output = musubi(folder, &desk.resume(), None);
+            assert_eq!((output.code, output.err.as_str()), (0, ""));
+            assert!(output.out.contains(&missing), "{}", output.out);
+            assert!(!output.out.contains(other), "{}", output.out);
+            // Es un error si se pide la etapa.
+            let output = musubi(folder, &with(desk.resume(), &["--until", "ocr"]), None);
+            assert_eq!(output.code, 1);
+            assert!(output.err.starts_with(&missing), "{}", output.err);
+            desk.write(file, b"no es el esperado");
+        }
+        let output = musubi(folder, &desk.resume(), Some("off"));
+        assert_eq!(output.code, 1);
+        let damaged = format!("La etapa ocr no está disponible: el recurso {name}");
+        assert!(output.err.starts_with(&damaged), "{}", output.err);
+        let cause = "su SHA-256 no coincide";
+        assert!(output.err.contains(cause), "{}", output.err);
+        assert!(!output.err.contains(other), "{}", output.err);
     }
-    let output = musubi(folder, &desk.resume(), Some("off"));
-    assert_eq!(output.code, 1);
-    let damaged = "La etapa ocr no está disponible: el recurso manga-ocr-";
-    assert!(output.err.starts_with(damaged), "{}", output.err);
-    assert!(
-        output.err.contains("su SHA-256 no coincide"),
-        "{}",
-        output.err
-    );
 }

@@ -42,6 +42,37 @@ pub fn command() -> Command {
                 ),
         )
         .subcommand(export_annotations())
+        .subcommand(bench())
+}
+
+fn bench() -> Command {
+    Command::new("bench")
+        .about("Mide la detección, las máscaras, el orden y la lectura con un corpus anotado")
+        .after_help(
+            "Solo mide las páginas que el corpus declara terminadas. Las procesa en una carpeta \
+             temporal que borra al acabar. No cambia el corpus, y de los proyectos solo \
+             actualiza el formato si son de una versión anterior. Si se pulsa \
+             Ctrl+C dos veces, la carpeta queda sin borrar; su nombre empieza por musubi-bench-.",
+        )
+        .arg(
+            path("dataset", "CARPETA")
+                .required(true)
+                .help("Carpeta del corpus, con calibration y evaluation, o la de un solo capítulo"),
+        )
+        .arg(
+            path("project", "PROYECTO")
+                .required(true)
+                .action(ArgAction::Append)
+                .help(
+                    "Proyecto del que se toman las imágenes de las páginas, que el corpus no \
+                     incluye. Se puede repetir",
+                ),
+        )
+        .arg(path("report", "ARCHIVO").help(
+            "Guarda un informe JSON con los recuentos de cada página, la configuración y la \
+             huella de la muestra, sin textos ni rutas. Solo sustituye otro informe de bench. No \
+             puede quedar dentro del corpus ni de un proyecto, salvo en su carpeta exports",
+        ))
 }
 
 fn export_annotations() -> Command {

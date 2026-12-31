@@ -37,6 +37,7 @@ pub use musubi_pipeline::{
     StageError, StageInput, StageOutcome, StageSettings, StageVersion, TypographyConfig, UnitKey,
     UnitOutcome, UnitPlan, UnitProgress, decision_inputs, plan_project,
 };
+pub use musubi_pipeline::{MangaOcrFiles, ModelFiles, OcrFiles, PaddleOcrFiles};
 pub use musubi_store::{
     AssetKey, AssetReport, ChapterWriter, CommandKind, Precondition, Project, ProjectRevision,
     PublishedAsset, RevisionScope, Revisions, SeriesStore, SeriesWriter, StoreError, StoredUnit,
@@ -66,6 +67,63 @@ pub fn import_project(
     cancel: &CancellationToken,
 ) -> Result<musubi_pipeline::ImportedProject, PipelineError> {
     Orchestrator::new(PipelineConfig::default()).import_project(request, cancel, || {})
+}
+
+// ---------------------------------------------------------------------------
+// Modelos
+
+pub const LIBRARY: &str = "onnxruntime.dll";
+/// Archivos de cada lector, con su nombre en el manifiesto.
+pub const JAPANESE_FILES: [&str; 4] = [
+    "manga-ocr-encoder",
+    "manga-ocr-cross-kv",
+    "manga-ocr-decoder-step",
+    "manga-ocr-vocabulary",
+];
+pub const ENGLISH_FILES: [&str; 3] = [
+    "paddle-ocr-line-detector",
+    "paddle-ocr-recognizer",
+    "paddle-ocr-recognizer-config",
+];
+
+/// Archivos de los modelos en una carpeta, estén o no.
+pub fn model_files(folder: &Path) -> ModelFiles {
+    let [encoder, cross_kv, decoder_step, vocabulary] =
+        JAPANESE_FILES.map(|name| folder.join(name));
+    let [line_detector, recognizer, characters] = ENGLISH_FILES.map(|name| folder.join(name));
+    ModelFiles {
+        library: folder.join(LIBRARY),
+        detector: folder.join("comic-detector"),
+        ocr: OcrFiles {
+            japanese: MangaOcrFiles {
+                encoder,
+                cross_kv,
+                decoder_step,
+                vocabulary,
+            },
+            english: PaddleOcrFiles {
+                line_detector,
+                recognizer,
+                characters,
+            },
+        },
+    }
+}
+
+/// Los modelos instalados en el repositorio. Falla si falta alguno.
+pub fn installed_models() -> ModelFiles {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/downloads");
+    for name in [LIBRARY, "comic-detector"]
+        .iter()
+        .chain(&JAPANESE_FILES)
+        .chain(&ENGLISH_FILES)
+    {
+        assert!(
+            folder.join(name).is_file(),
+            "falta {name}: ejecuta `musubi init-models` en la raíz del repositorio"
+        );
+    }
+    model_files(&folder)
 }
 
 // ---------------------------------------------------------------------------

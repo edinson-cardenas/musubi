@@ -121,7 +121,6 @@ const overview = (pages: PageItem[], current: string | null) =>
   renderToStaticMarkup(
     createElement(Pages, {
       pages,
-      sourceLanguage: "ja",
       current,
       importer: idle,
       detector: idle,
@@ -194,12 +193,10 @@ it("cuenta lo que quedó por hacer de la importación", () => {
 const detection = (
   pages: PageItem[],
   detector: Partial<Parameters<typeof Detection>[0]["detector"]> = {},
-  sourceLanguage = "ja",
 ) =>
   renderToStaticMarkup(
     createElement(Detection, {
       pages,
-      sourceLanguage,
       detector: { ...idle, ...detector },
       onDetect: nothing,
     }),
@@ -217,10 +214,6 @@ it("la detección se ofrece con el capítulo completo, y destaca si falta por ha
   expect(detection([marked, { ...page(2), panels: 1 }])).not.toContain(primary);
   expect(detection([marked])).toContain("Detectar globos");
   expect(detection([marked], { busy: true })).toContain("disabled");
-  expect(detection([page(1)])).toContain("También lee los textos.");
-  const english = detection([page(1)], {}, "en");
-  expect(english).not.toContain("También lee los textos");
-  expect(english).toContain("todavía no lee este idioma");
 });
 
 it("cuenta cómo fue la detección y qué hacer con lo que falló", () => {
