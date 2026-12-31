@@ -39,7 +39,7 @@ use std::path::{Path, PathBuf};
 use musubi_domain::{
     AssetRef, Chapter, ChapterContent, CleanPatch, CulturalNote, Page, PageContent, PageId,
     PageNote, Panel, PanelConflictRecord, ReconciliationPlan, RegionConflictRecord, StageKind,
-    TextRegion, UnitResult, UnitScope, UnitState,
+    TextRegion, UnitResult, UnitScope, UnitState, UnitStatus,
 };
 use rusqlite::{Connection, TransactionBehavior, params};
 
@@ -61,8 +61,8 @@ use read::{
     ChapterRow, ConflictElement, insert_revision, load_chapter_content, load_page_content,
     page_notes, read_all_revisions, read_applied_series, read_archived_notes, read_archived_panels,
     read_archived_patches, read_archived_regions, read_chapter, read_conflicts,
-    read_dismissed_panels, read_history, read_in_use, read_page_revision, read_protected,
-    read_registered, registered_len,
+    read_dismissed_panels, read_dismissed_regions, read_history, read_in_use, read_page_revision,
+    read_protected, read_registered, registered_len,
 };
 use units::read_units;
 pub use writer::{ChapterWriter, LostDetections, ResolvedConflict};
@@ -158,7 +158,7 @@ pub struct EntityChange {
     /// La viñeta, región, nota o parche estaba archivado antes o después del cambio.
     pub before_archived: bool,
     pub after_archived: bool,
-    /// La viñeta estaba descartada por el editor antes o después del cambio.
+    /// La región o viñeta estaba descartada por el editor antes o después del cambio.
     /// Implica que estaba archivada.
     pub before_dismissed: bool,
     pub after_dismissed: bool,
@@ -247,6 +247,20 @@ pub struct StoredUnit {
     pub result: UnitResult,
     /// Revisión en la que se confirmó por última vez.
     pub revision: ProjectRevision,
+}
+
+impl StoredUnit {
+    /// Conserva el resultado de una ejecución confirmada, vigente o no. Un
+    /// intento pendiente, incierto o fallido lo conserva si ya había uno con
+    /// contenido; el primer intento no tiene ninguno.
+    pub fn has_result(&self) -> bool {
+        match self.state.status {
+            UnitStatus::Current | UnitStatus::Skipped | UnitStatus::Stale => true,
+            UnitStatus::Pending | UnitStatus::Failed | UnitStatus::Uncertain => {
+                self.result != UnitResult::None || !self.outputs.is_empty()
+            }
+        }
+    }
 }
 
 /// Cambio de una unidad de trabajo por un comando editorial. `None` si la
@@ -685,6 +699,19 @@ impl Project {
         self.read(|connection, row| {
             let revisions = Self::page_revisions(connection, row, page_id)?;
             Ok((read_archived_panels(connection, page_id)?, revisions))
+        })
+    }
+
+    /// Regiones de una página que descartó el editor y la revisión de su
+    /// alcance, como [`Self::dismissed_panels`]. Hacen falta para calcular un
+    /// plan con [`musubi_domain::reconcile_regions`] fuera de la transacción.
+    pub fn dismissed_regions(
+        &self,
+        page_id: PageId,
+    ) -> Result<(Vec<TextRegion>, Revisions), StoreError> {
+        self.read(|connection, row| {
+            let revisions = Self::page_revisions(connection, row, page_id)?;
+            Ok((read_dismissed_regions(connection, page_id)?, revisions))
         })
     }
 

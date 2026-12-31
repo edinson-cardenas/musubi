@@ -10,9 +10,9 @@ use musubi_domain::{
     AssetRole, AutomaticProvenance, ChapterContent, CleanPatch, ConflictResolution, CulturalNote,
     EditError, EditorialField, EditorialText, ElementRef, Issue, NoteAnchor, NoteBandPosition,
     NoteDisposition, NoteId, PageId, Panel, PanelChanges, PanelDetection, PanelId, PatchId,
-    Proposal, Rect, RegionDetection, RegionGeometry, RegionId, RegionKind, Register, ReviewError,
-    ReviewStatus, SequentialIdGenerator, StageKind, TextRegion, Tracked, UnitResult, UnitScope,
-    UnitState, UnitStatus,
+    Proposal, Rect, RegionChanges, RegionDetection, RegionGeometry, RegionId, RegionKind, Register,
+    ReviewError, ReviewStatus, SequentialIdGenerator, StageKind, TextRegion, Tracked, UnitResult,
+    UnitScope, UnitState, UnitStatus,
 };
 use musubi_store::{
     AssetProblem, AssetProblemKind, ChapterWriter, CheckDepth, Committed, ConstraintKind,
@@ -110,7 +110,7 @@ fn redo(project: &mut Project) -> Commit<()> {
 type State = (
     ChapterContent,
     Vec<PageConflicts>,
-    Vec<Vec<Panel>>,
+    Vec<(Vec<TextRegion>, Vec<Panel>)>,
     Vec<StoredUnit>,
 );
 
@@ -138,7 +138,11 @@ fn state(project: &Project) -> State {
     let dismissed = content
         .pages
         .iter()
-        .map(|page| project.dismissed_panels(page.page.id()).unwrap().0)
+        .map(|page| {
+            let page = page.page.id();
+            let regions = project.dismissed_regions(page).unwrap().0;
+            (regions, project.dismissed_panels(page).unwrap().0)
+        })
         .collect();
     (content, conflicts, dismissed, units(project))
 }
@@ -1443,6 +1447,7 @@ fn accepting_the_detections_archives_the_region_with_its_notes() {
     let mut fixture = ordered_fixture();
     let id = split_region(&mut fixture, 0);
     let page = fixture.page_id(0);
+    put_detect(&mut fixture.project, page, UnitStatus::Current, true);
     let note = fixture.content.notes[0].id();
     let conflicted = state(&fixture.project);
     let reserved: Vec<RegionId> = conflicted.1[0].regions[0]
@@ -1460,6 +1465,7 @@ fn accepting_the_detections_archives_the_region_with_its_notes() {
     assert_eq!(resolved.archived_notes, [note]);
     let accepted = state(project);
     assert!(accepted.1[0].is_empty());
+    assert!(dismissed_regions(project, page).is_empty());
     let sequence = accepted.0.pages[0].page.region_sequence();
     assert!(!sequence.contains(&id) && sequence.len() == 1);
     assert!(region(project, id).is_none());
@@ -2198,6 +2204,354 @@ fn undoing_a_panel_with_a_later_human_association_is_a_conflict() {
 }
 
 // ---------------------------------------------------------------------------
+// Regiones descartadas
+
+fn detect_regions(
+    project: &mut Project,
+    ids: &mut SequentialIdGenerator,
+    page: PageId,
+    detections: &[RegionDetection],
+) -> RegionChanges {
+    pipeline(project, |writer| {
+        let changes = writer.reconcile_regions(page, detections.to_vec(), ids)?;
+        assert_eq!(writer.lost_detections(), &LostDetections::default());
+        Ok(changes)
+    })
+}
+
+fn region_ids(project: &Project, page: PageId) -> Vec<RegionId> {
+    let content = project.page(page).unwrap().0;
+    content.regions.iter().map(TextRegion::id).collect()
+}
+
+fn dismissed_regions(project: &Project, page: PageId) -> Vec<RegionId> {
+    let regions = project.dismissed_regions(page).unwrap().0;
+    regions.iter().map(TextRegion::id).collect()
+}
+
+/// Guarda la unidad `detect` de la página. `with_result` indica si conserva el
+/// resultado de una ejecución, como hace el pipeline tras un fallo.
+fn put_detect(project: &mut Project, page: PageId, status: UnitStatus, with_result: bool) {
+    let unit = UnitState {
+        stage: StageKind::Detect,
+        scope: UnitScope::Page(page),
+        status,
+        input_key: (status != UnitStatus::Pending).then(|| hash(240)),
+    };
+    let result = if with_result {
+        UnitResult::Digest(hash(241))
+    } else {
+        UnitResult::None
+    };
+    pipeline(project, |writer| writer.put_unit_state(&unit, &[], result));
+}
+
+/// Añade a la página 1 dos regiones detectadas. Las detecciones repiten también
+/// las regiones que ya tenía.
+fn detected_page(fixture: &mut Fixture) -> (PageId, [RegionId; 2], Vec<RegionDetection>) {
+    let page = fixture.page_id(1);
+    let Fixture { project, ids, .. } = fixture;
+    let previous = project.page(page).unwrap().0.regions;
+    let boxes = previous
+        .iter()
+        .map(|region| region.geometry().value().bbox());
+    let detections: Vec<_> = [
+        rect(100.0, 900.0, 200.0, 100.0),
+        rect(100.0, 1100.0, 200.0, 100.0),
+    ]
+    .into_iter()
+    .chain(boxes)
+    .map(|bbox| detection(bbox.x(), bbox.y(), bbox.width(), bbox.height()))
+    .collect();
+    let changes = detect_regions(project, ids, page, &detections);
+    assert!(changes.archived.is_empty() && changes.conflicts.is_empty());
+    put_detect(project, page, UnitStatus::Current, true);
+    let created: Vec<_> = changes.created.iter().map(TextRegion::id).collect();
+    (page, created.try_into().unwrap(), detections)
+}
+
+fn is_unchanged(changes: &RegionChanges) -> bool {
+    changes.updated.is_empty()
+        && changes.created.is_empty()
+        && changes.archived.is_empty()
+        && changes.archived_notes.is_empty()
+        && changes.conflicts.is_empty()
+}
+
+/// Decisión del usuario del 2026-12-31 (§4.4).
+#[test]
+fn a_region_archived_by_the_editor_does_not_come_back() {
+    let mut fixture = detached_fixture();
+    let (page, [wrong, kept], detections) = detected_page(&mut fixture);
+    let Fixture {
+        project, ids, root, ..
+    } = &mut fixture;
+    // Tampoco corregida a mano.
+    outside(project, |writer| {
+        writer.update_region(wrong, |region| {
+            let geometry = region.geometry().value().clone();
+            region.geometry_mut().set_by_human(geometry, None);
+            region
+                .kind_mut()
+                .set_by_human(RegionKind::NarrationBox, None);
+            Ok(())
+        })
+    });
+    let before = state(project);
+
+    edit(project, |writer| writer.discard_region(wrong));
+    let discarded = state(project);
+    let check = |project: &Project| {
+        assert!(region_ids(project, page).contains(&kept));
+        assert!(!region_ids(project, page).contains(&wrong));
+        assert_eq!(dismissed_regions(project, page), [wrong]);
+    };
+    check(project);
+    let record = project.history().unwrap().pop().unwrap();
+    let mut changes = record.changes.iter();
+    let change = changes
+        .rfind(|change| change.entity_id == wrong.to_string())
+        .unwrap();
+    assert!(change.after_archived && change.after_dismissed);
+    // Tras reabrir, repetir la detección dos veces no cambia nada.
+    for _ in 0..2 {
+        let (mut reopened, _) = Project::open(&*root).unwrap();
+        let revision = reopened.revision().unwrap();
+        let changes = detect_regions(&mut reopened, ids, page, &detections);
+        assert!(is_unchanged(&changes), "{changes:?}");
+        assert_eq!(reopened.revision().unwrap(), revision);
+        check(&reopened);
+    }
+
+    // Deshacer retira el descarte y rehacer lo repone.
+    for _ in 0..2 {
+        undo(project).unwrap();
+        assert_eq!(state(project), before);
+        assert!(dismissed_regions(project, page).is_empty());
+        redo(project).unwrap();
+        assert_eq!(state(project), discarded);
+        check(project);
+    }
+    // Restaurarla también lo retira.
+    outside(project, |writer| writer.restore_region(wrong));
+    assert!(dismissed_regions(project, page).is_empty());
+    let changes = detect_regions(project, ids, page, &detections);
+    assert!(changes.created.is_empty() && changes.archived.is_empty());
+    assert!(region_ids(project, page).contains(&wrong));
+}
+
+/// Cuenta que la página se haya detectado alguna vez, no el estado de la
+/// unidad: tras un fallo o si hay que repetirla, conserva el resultado anterior.
+#[test]
+fn a_drawn_region_is_dismissed_only_if_its_page_was_detected() {
+    use UnitStatus::{Current, Failed, Pending, Stale};
+    let cases = [
+        (None, false),
+        (Some((Pending, false)), false),
+        (Some((Failed, false)), false),
+        (Some((Pending, true)), true),
+        (Some((Failed, true)), true),
+        (Some((Stale, false)), true),
+        (Some((Current, true)), true),
+    ];
+    for (detect, expected) in cases {
+        let mut fixture = detached_fixture();
+        let page = fixture.page_id(1);
+        let other = fixture.page_id(0);
+        let drawn = human_region(&mut fixture, page, 1000.0);
+        let project = &mut fixture.project;
+        // La otra página no cuenta.
+        put_detect(project, other, Current, true);
+        if let Some((status, with_result)) = detect {
+            put_detect(project, page, status, with_result);
+        }
+        edit(project, |writer| {
+            writer.put_region(&drawn)?;
+            writer.renumber(page)
+        });
+        edit(project, |writer| writer.discard_region(drawn.id()));
+        let dismissed = dismissed_regions(project, page);
+        assert_eq!(dismissed == [drawn.id()], expected, "{detect:?}");
+        assert_eq!(dismissed.is_empty(), !expected, "{detect:?}");
+    }
+}
+
+/// Las etapas y deshacer una creación archivan sin descartar.
+#[test]
+fn stages_and_undone_creations_do_not_dismiss_regions() {
+    let mut fixture = detached_fixture();
+    let (page, detected, detections) = detected_page(&mut fixture);
+    let undone = human_region(&mut fixture, page, 1300.0);
+    let Fixture { project, ids, .. } = &mut fixture;
+    let archived = detect_regions(project, ids, page, &detections[2..]).archived;
+    assert_eq!(archived, detected);
+    assert!(dismissed_regions(project, page).is_empty());
+    let created = detect_regions(project, ids, page, &detections).created;
+    assert_eq!(created.len(), 2);
+
+    edit(project, |writer| {
+        writer.put_region(&undone)?;
+        writer.renumber(page)
+    });
+    undo(project).unwrap();
+    assert!(dismissed_regions(project, page).is_empty());
+    let mut detections = detections;
+    detections.push(detection(400.0, 1300.0, 80.0, 40.0));
+    let created = detect_regions(project, ids, page, &detections).created;
+    assert_eq!(created.len(), 1);
+}
+
+/// Aceptar las detecciones no descarta la región que sustituyen, y conserva los
+/// descartes que no intervienen en ellas.
+#[test]
+fn accepting_region_detections_only_withdraws_the_dismissals_in_their_way() {
+    let mut fixture = detached_fixture();
+    let (page, [wrong, other], detections) = detected_page(&mut fixture);
+    let Fixture { project, ids, .. } = &mut fixture;
+    edit(project, |writer| writer.discard_region(wrong));
+    edit(project, |writer| writer.discard_region(other));
+    // Más estrecha que la descartada, y el detector la divide en dos.
+    let drawn = TextRegion::new(
+        RegionId::generate(ids),
+        page,
+        Tracked::human(
+            RegionGeometry::from_bbox(rect(100.0, 900.0, 200.0, 60.0)),
+            None,
+        ),
+        Tracked::human(RegionKind::NarrationBox, None),
+        0,
+    )
+    .unwrap();
+    edit(project, |writer| {
+        writer.put_region(&drawn)?;
+        writer.renumber(page)
+    });
+    let mut halves = vec![
+        detection(100.0, 900.0, 100.0, 60.0),
+        detection(200.0, 900.0, 100.0, 60.0),
+    ];
+    halves.extend_from_slice(&detections[2..]);
+    let conflicts = detect_regions(project, ids, page, &halves).conflicts;
+    assert_eq!(conflicts.len(), 1);
+    let resolved = edit(project, |writer| {
+        writer.resolve_region_conflict(drawn.id(), ConflictResolution::AcceptDetections, ids)
+    })
+    .value;
+    assert_eq!(resolved.archived, [drawn.id()]);
+    assert_eq!(dismissed_regions(project, page), [wrong, other]);
+    for _ in 0..2 {
+        let changes = detect_regions(project, ids, page, &halves);
+        assert!(is_unchanged(&changes), "{changes:?}");
+    }
+    // Las descartadas siguen sin volver.
+    let changes = detect_regions(project, ids, page, &detections);
+    assert!(changes.created.is_empty());
+}
+
+#[test]
+fn accepted_region_detections_are_not_absorbed_by_dismissed_ones() {
+    let mut fixture = detached_fixture();
+    let (page, [wrong, _], detections) = detected_page(&mut fixture);
+    let Fixture { project, ids, .. } = &mut fixture;
+    edit(project, |writer| writer.discard_region(wrong));
+    // Dibujada justo encima de la descartada: el empate es un conflicto.
+    let drawn = TextRegion::new(
+        RegionId::generate(ids),
+        page,
+        Tracked::human(
+            RegionGeometry::from_bbox(rect(100.0, 900.0, 200.0, 100.0)),
+            None,
+        ),
+        Tracked::human(RegionKind::NarrationBox, None),
+        0,
+    )
+    .unwrap();
+    edit(project, |writer| {
+        writer.put_region(&drawn)?;
+        writer.renumber(page)
+    });
+    let conflicts = detect_regions(project, ids, page, &detections).conflicts;
+    assert_eq!(conflicts.len(), 1);
+    assert_eq!(conflicts[0].existing, [drawn.id()]);
+    let conflicted = state(project);
+
+    let accepted = edit(project, |writer| {
+        writer.resolve_region_conflict(drawn.id(), ConflictResolution::AcceptDetections, ids)
+    });
+    let after = state(project);
+    let check = |project: &mut Project, ids: &mut SequentialIdGenerator| {
+        // Ni la que estorbaba ni la que sustituyen las detecciones.
+        assert!(dismissed_regions(project, page).is_empty());
+        assert!(region_ids(project, page).contains(&accepted.value.created[0]));
+        let changes = detect_regions(project, ids, page, &detections);
+        assert!(is_unchanged(&changes), "{changes:?}");
+        assert_eq!(state(project), after);
+    };
+    check(project, ids);
+    undo(project).unwrap();
+    assert_eq!(state(project), conflicted);
+    assert_eq!(dismissed_regions(project, page), [wrong]);
+    redo(project).unwrap();
+    check(project, ids);
+
+    // Con la región descartada ya restaurada no se puede reponer su descarte.
+    outside(project, |writer| writer.restore_region(wrong));
+    assert_rejected(
+        project,
+        StoreError::LaterChange {
+            element: ElementRef::Region(wrong),
+            field: EditorialField::Existence,
+        },
+        undo,
+    );
+}
+
+/// Hasta la versión 7, archivar una región no la descartaba.
+#[test]
+fn a_version_7_project_keeps_its_archived_regions_undismissed() {
+    let mut fixture = detached_fixture();
+    let (page, [wrong, _], detections) = detected_page(&mut fixture);
+    let Fixture { project, ids, .. } = &mut fixture;
+    let panel = detect_panels(
+        project,
+        ids,
+        page,
+        &[panel_detection(0.0, 0.0, 900.0, 800.0)],
+    )
+    .created[0]
+        .id();
+    outside(project, |writer| writer.archive_region(wrong));
+    edit(project, |writer| writer.discard_panel(panel));
+    let before = state(project);
+    let archived = project.archived_regions(page).unwrap();
+    let records = project.history().unwrap();
+    common::downgrade(&fixture.root, 7);
+    assert_eq!(common::schema_version(&fixture.root), 7);
+
+    let mut ids = SequentialIdGenerator::new(1_990_000_000_000);
+    let (_directory, root, mut project, report, _) = fixture.reopen();
+    assert!(report.is_clean());
+    assert_eq!(
+        common::schema_version(&root),
+        DatabaseKind::Project.schema_version()
+    );
+    assert_eq!(state(&project), before);
+    assert_eq!(project.archived_regions(page).unwrap(), archived);
+    assert_eq!(project.history().unwrap(), records);
+    assert!(dismissed_regions(&project, page).is_empty());
+    assert_eq!(dismissed(&project, page), [panel]);
+    let changes = detect_regions(&mut project, &mut ids, page, &detections);
+    assert_eq!(changes.created.len(), 1);
+    // La base rechaza una región activa y descartada.
+    drop(project);
+    let raw = rusqlite::Connection::open(root.join(PROJECT_DATABASE)).unwrap();
+    for table in ["regions", "panels"] {
+        let sql = format!("UPDATE {table} SET dismissed = 1 WHERE archived_revision IS NULL");
+        assert!(raw.execute_batch(&sql).is_err(), "{table}");
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Archivar en conflicto
 
 /// Páginas que quedan por detectar tras un comando.
@@ -2785,6 +3139,9 @@ proptest! {
         steps in prop::collection::vec(step(), 1..25),
     ) {
         let mut fixture = ordered_fixture();
+        // Con una página detectada, borrar una región la descarta; con la otra, no.
+        let detected = fixture.page_id(0);
+        put_detect(&mut fixture.project, detected, UnitStatus::Current, true);
         let mut states = vec![state(&fixture.project)];
         let mut position = 0;
         for step in steps {

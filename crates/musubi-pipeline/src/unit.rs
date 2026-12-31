@@ -8,9 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use musubi_domain::{
-    AssetRef, Fingerprint, StageKind, UnitResult, UnitScope, UnitState, UnitStatus,
-};
+use musubi_domain::{AssetRef, Fingerprint, StageKind, UnitScope, UnitState, UnitStatus};
 use musubi_store::{AssetKey, AssetStore, StoredUnit};
 
 /// Identidad de una unidad de trabajo.
@@ -112,16 +110,10 @@ impl UnitStates {
         self.units.get(key)
     }
 
-    /// Lo guardado de una unidad si conserva el resultado de una ejecución
-    /// confirmada, vigente o no. Un intento incierto o fallido lo conserva si
-    /// ya había uno con contenido; el primer intento no tiene ninguno.
+    /// Lo guardado de una unidad si conserva un resultado
+    /// ([`StoredUnit::has_result`]).
     pub(crate) fn with_result(&self, key: &UnitKey) -> Option<&StoredUnit> {
-        self.units.get(key).filter(|unit| match unit.state.status {
-            UnitStatus::Current | UnitStatus::Skipped | UnitStatus::Stale => true,
-            UnitStatus::Pending | UnitStatus::Failed | UnitStatus::Uncertain => {
-                unit.result != UnitResult::None || !unit.outputs.is_empty()
-            }
-        })
+        self.units.get(key).filter(|unit| unit.has_result())
     }
 
     /// Sustituye el estado de una unidad por uno recién confirmado.

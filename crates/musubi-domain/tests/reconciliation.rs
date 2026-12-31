@@ -20,7 +20,8 @@ use musubi_domain::{
     PanelChanges, PanelDetection, PanelId, PanelPlan, PhysicalSize, PixelSize, Proposal,
     ReconcileError, Rect, RegionChanges, RegionDetection, RegionGeometry, RegionId, RegionKind,
     RegionPlan, Register, ResolutionOrigin, SequentialIdGenerator, TextRegion, Tracked,
-    panel_absorbs, panel_intervention, reconcile_panels, reconcile_regions, region_intervention,
+    panel_absorbs, panel_intervention, reconcile_panels, reconcile_regions, region_absorbs,
+    region_intervention,
 };
 
 const REGRESSIONS: &str = "proptest-regressions/tests/reconciliation.txt";
@@ -40,8 +41,9 @@ struct Scene {
     /// reconciliación los recibe para conservar IDs reservados.
     conflicts: Vec<musubi_domain::RegionConflictRecord>,
     panel_conflicts: Vec<musubi_domain::PanelConflictRecord>,
-    /// Viñetas archivadas por el editor.
+    /// Viñetas y regiones archivadas por el editor.
     dismissed: Vec<Panel>,
+    dismissed_regions: Vec<TextRegion>,
 }
 
 impl Scene {
@@ -70,6 +72,7 @@ impl Scene {
             conflicts: Vec::new(),
             panel_conflicts: Vec::new(),
             dismissed: Vec::new(),
+            dismissed_regions: Vec::new(),
         }
     }
 
@@ -215,6 +218,13 @@ impl Scene {
         id
     }
 
+    /// Región archivada por el editor.
+    fn dismissed_region(&mut self, bbox: Rect) -> RegionId {
+        let id = self.region(bbox);
+        self.dismissed_regions.extend(self.content.regions.pop());
+        id
+    }
+
     fn edit_panel(&mut self, id: PanelId, edit: impl FnOnce(&mut Panel)) {
         let panel = self
             .content
@@ -256,6 +266,7 @@ impl Scene {
         let mut ids = SequentialIdGenerator::new(seed);
         reconcile_regions(
             &self.content,
+            &self.dismissed_regions,
             &self.linked(),
             detections,
             &self.conflicts,
@@ -485,6 +496,12 @@ fn every_kind_of_intervention_keeps_a_region_that_disappears() {
             Some(ExistingOutcome::Conflict),
             "{expected:?}"
         );
+        // Si el detector repite una descartada que la solapa, no hay conflicto.
+        scene.dismissed_region(rect(100.0, 100.0, 200.0, 300.0));
+        let detections = vec![detection(rect(100.0, 100.0, 200.0, 300.0))];
+        let plan = scene.plan(detections.clone());
+        assert_eq!(plan.outcome(id), Some(ExistingOutcome::Kept));
+        assert_regions_settled(&advance(&scene, &plan), &detections);
     }
 
     // Un valor humano liberado o una nota sin intervención no cuentan.
@@ -1123,12 +1140,13 @@ fn invalid_detections_and_stale_plans_are_rejected() {
         ..detection(rect(0.0, 0.0, 10.0, 10.0))
     };
     assert_eq!(
-        reconcile_regions(&scene.content, &[], vec![ignore], &[], &mut ids).unwrap_err(),
+        reconcile_regions(&scene.content, &[], &[], vec![ignore], &[], &mut ids).unwrap_err(),
         ReconcileError::EditorOnlyKind
     );
     assert_eq!(
         reconcile_regions(
             &scene.content,
+            &[],
             &[],
             vec![detection(rect(900.0, 0.0, 200.0, 10.0))],
             &[],
@@ -1447,7 +1465,7 @@ fn apply_rejects_inconsistent_notes_wrong_page_and_stale_plans() {
     bad_notes[0].origin_page = other_page;
     let mut ids = SequentialIdGenerator::new(1_900_000_000_000);
     assert_eq!(
-        reconcile_regions(&scene.content, &bad_notes, Vec::new(), &[], &mut ids).unwrap_err(),
+        reconcile_regions(&scene.content, &[], &bad_notes, Vec::new(), &[], &mut ids).unwrap_err(),
         ReconcileError::InconsistentNote
     );
     let plan = scene.plan(Vec::new());
@@ -2099,6 +2117,7 @@ fn advance(scene: &Scene, plan: &RegionPlan) -> Scene {
     next.note_pages = scene.note_pages.clone();
     next.conflicts = changes.conflicts.clone();
     next.panel_conflicts = scene.panel_conflicts.clone();
+    next.dismissed_regions = scene.dismissed_regions.clone();
     next.content.validate().unwrap();
     next
 }
@@ -2926,6 +2945,7 @@ proptest! {
         let mut ids = SequentialIdGenerator::new(1_900_000_000_000);
         let plan = reconcile_regions(
             &reversed.content,
+            &reversed.dismissed_regions,
             &reversed.linked(),
             reference.detections().iter().map(|d| d.detection.clone()).collect(),
             &reversed.conflicts,
@@ -3862,6 +3882,184 @@ fn a_dismissed_panel_of_another_page_is_rejected() {
     );
 }
 
+// ---------------------------------------------------------------------------
+// Regiones descartadas por el editor
+
+/// Región activa con geometría del editor.
+fn drawn_region(scene: &mut Scene, bbox: Rect) -> RegionId {
+    let id = scene.region(bbox);
+    scene.edit(id, |region| {
+        region
+            .geometry_mut()
+            .set_by_human(RegionGeometry::from_bbox(bbox), None);
+    });
+    id
+}
+
+/// Repite la detección dos veces: sin conflictos ni cambios.
+fn assert_regions_settled(scene: &Scene, detections: &[RegionDetection]) {
+    let first = scene.plan(detections.to_vec());
+    let second = advance(scene, &first);
+    for (scene, plan) in [
+        (scene, &first),
+        (&second, &second.plan(detections.to_vec())),
+    ] {
+        assert!(plan.conflicts().is_empty(), "{:?}", plan.conflicts());
+        let changes = plan.apply(&scene.content, &scene.linked()).unwrap();
+        assert!(!region_changes_changed(scene, &changes), "{changes:?}");
+    }
+}
+
+#[test]
+fn a_dismissed_region_absorbs_what_coincides_with_it_every_time() {
+    let mut scene = Scene::new();
+    let kept = scene.region(rect(0.0, 700.0, 200.0, 100.0));
+    let dismissed = scene.dismissed_region(rect(0.0, 0.0, 200.0, 100.0));
+    let detections = vec![
+        // IoU alto, contenida a medias y fuera.
+        detection(rect(0.0, 10.0, 200.0, 100.0)),
+        detection(rect(50.0, 90.0, 20.0, 20.0)),
+        detection(rect(0.0, 700.0, 200.0, 100.0)),
+    ];
+    for _ in 0..2 {
+        let plan = scene.plan(detections.clone());
+        let absorbed: Vec<_> = plan.absorbed().map(|(id, _)| id).collect();
+        assert_eq!(absorbed, [dismissed, dismissed]);
+        assert_eq!(plan.created().count(), 0);
+        assert!(plan.conflicts().is_empty());
+        // El plan solo enumera regiones activas.
+        assert_eq!(plan.existing().keys().copied().collect::<Vec<_>>(), [kept]);
+        scene = advance(&scene, &plan);
+    }
+    // Sin el descarte, las mismas detecciones crean regiones.
+    scene.dismissed_regions.clear();
+    assert_eq!(scene.plan(detections).created().count(), 2);
+}
+
+#[test]
+fn a_repeated_dismissed_detection_leaves_the_drawn_regions_alone() {
+    let mut scene = Scene::new();
+    let wrong = scene.dismissed_region(rect(0.0, 0.0, 200.0, 300.0));
+    let upper = drawn_region(&mut scene, rect(0.0, 0.0, 200.0, 140.0));
+    let lower = drawn_region(&mut scene, rect(0.0, 160.0, 200.0, 140.0));
+    for height in [300.0, 290.0] {
+        let detections = vec![detection(rect(0.0, 0.0, 200.0, height))];
+        let plan = scene.plan(detections.clone());
+        let absorbed: Vec<_> = plan.absorbed().map(|(id, _)| id).collect();
+        assert_eq!(absorbed, [wrong]);
+        for region in [upper, lower] {
+            assert_eq!(plan.outcome(region), Some(ExistingOutcome::Kept));
+        }
+        assert_regions_settled(&advance(&scene, &plan), &detections);
+    }
+    // Si entretanto pierde la intervención, el plan ya no vale.
+    let plan = scene.plan(vec![detection(rect(0.0, 0.0, 200.0, 300.0))]);
+    scene.edit(upper, |region| {
+        let _ = region.geometry_mut().reenable_proposals();
+    });
+    assert_eq!(
+        plan.apply(&scene.content, &scene.linked()).unwrap_err(),
+        ReconcileError::StalePlan
+    );
+}
+
+/// Lo que absorbió una `Ignore` se perdería si cambia de tipo: que solape además
+/// lo que absorbió una descartada no la conserva.
+#[test]
+fn an_ignored_region_that_changes_its_kind_makes_the_plan_stale() {
+    let mut scene = Scene::new();
+    let ignored = scene.ignore(rect(300.0, 0.0, 200.0, 100.0));
+    let below = rect(300.0, 50.0, 200.0, 100.0);
+    let dismissed = scene.dismissed_region(below);
+    let plan = scene.plan(vec![
+        detection(rect(300.0, 0.0, 200.0, 60.0)),
+        detection(below),
+    ]);
+    let absorbed: Vec<_> = plan.absorbed().map(|(id, _)| id).collect();
+    assert_eq!(absorbed, [ignored, dismissed]);
+    plan.apply(&scene.content, &scene.linked()).unwrap();
+    scene.edit(ignored, |region| {
+        region
+            .kind_mut()
+            .set_by_human(RegionKind::NarrationBox, None);
+    });
+    assert_eq!(
+        plan.apply(&scene.content, &scene.linked()).unwrap_err(),
+        ReconcileError::StalePlan
+    );
+}
+
+#[test]
+fn an_active_region_wins_over_the_dismissed_one_only_with_more_iou() {
+    let mut scene = Scene::new();
+    scene.dismissed_region(rect(0.0, 0.0, 200.0, 300.0));
+    let upper = drawn_region(&mut scene, rect(0.0, 0.0, 200.0, 140.0));
+    let plan = scene.plan(vec![detection(rect(5.0, 0.0, 190.0, 140.0))]);
+    assert!(matches!(
+        plan.outcome(upper),
+        Some(ExistingOutcome::Matched { .. })
+    ));
+    assert_eq!((plan.absorbed().count(), plan.created().count()), (0, 0));
+
+    // El empate exacto es un conflicto de la activa.
+    let mut scene = Scene::new();
+    let bbox = rect(0.0, 0.0, 200.0, 100.0);
+    scene.dismissed_region(bbox);
+    let drawn = drawn_region(&mut scene, bbox);
+    let plan = scene.plan(vec![detection(bbox)]);
+    let [conflict] = plan.conflicts() else {
+        panic!("{:?}", plan.conflicts());
+    };
+    assert_eq!(conflict.reasons, [ConflictReason::IgnoreOverlap].into());
+    assert_eq!(conflict.existing, [drawn]);
+}
+
+/// Las dos son descartes del editor: no compiten ni dan conflicto.
+#[test]
+fn an_ignored_region_does_not_compete_with_a_dismissed_one() {
+    let mut scene = Scene::new();
+    let bbox = rect(0.0, 0.0, 200.0, 100.0);
+    let ignored = scene.ignore(bbox);
+    scene.dismissed_region(bbox);
+    scene.dismissed_region(rect(0.0, 0.0, 200.0, 130.0));
+    let detections = vec![detection(bbox)];
+    assert_regions_settled(&scene, &detections);
+    let plan = scene.plan(detections.clone());
+    assert_eq!(plan.outcome(ignored), Some(ExistingOutcome::Kept));
+    assert_eq!((plan.absorbed().count(), plan.created().count()), (1, 0));
+    let absorbs = |active: &[TextRegion]| -> Vec<bool> {
+        let regions = scene.dismissed_regions.iter();
+        regions
+            .map(|region| region_absorbs(region, active, &detections[0]))
+            .collect()
+    };
+    assert_eq!(absorbs(&scene.content.regions), [true, true]);
+    // Una activa que no es `Ignore` sí compite.
+    let mut other = Scene::new();
+    other.region(bbox);
+    assert_eq!(absorbs(&other.content.regions), [true, false]);
+}
+
+#[test]
+fn a_dismissed_region_of_another_page_is_rejected() {
+    let scene = Scene::new();
+    let mut other = Scene::new();
+    other.ids = SequentialIdGenerator::new(1_850_000_000_000);
+    let foreign = TextRegion::new(
+        RegionId::generate(&mut other.ids),
+        PageId::generate(&mut other.ids),
+        Tracked::human(RegionGeometry::from_bbox(rect(0.0, 0.0, 10.0, 10.0)), None),
+        Tracked::human(RegionKind::NarrationBox, None),
+        0,
+    )
+    .unwrap();
+    let mut ids = SequentialIdGenerator::new(1);
+    assert_eq!(
+        reconcile_regions(&scene.content, &[foreign], &[], Vec::new(), &[], &mut ids).unwrap_err(),
+        ReconcileError::WrongPage
+    );
+}
+
 /// Dos detecciones en el borde inferior o superior de una descartada: una con
 /// al menos la mitad de su área dentro y otra que la solapa y queda casi
 /// entera fuera. Las medidas verticales son décimas de la altura de la primera.
@@ -3986,6 +4184,79 @@ proptest! {
                 break;
             }
             current = advance_panels(&current, &plan);
+        }
+        prop_assert!(stable, "la reconciliación no converge");
+    }
+
+    /// La regla de las regiones descartadas, calculada aparte, mezclada con
+    /// `Ignore`, notas y aprobaciones.
+    #[test]
+    fn dismissed_regions_never_come_back(
+        (specs, detection_specs) in scenario(),
+        boxes in prop::collection::vec((0_u16..900, 0_u16..1400, 20_u16..400, 20_u16..400), 1..4),
+        seed in any::<u64>(),
+    ) {
+        let Generated { mut scene, .. } = build(&specs);
+        for (x, y, width, height) in boxes {
+            scene.dismissed_region(clamp(x.into(), y.into(), width.into(), height.into()));
+        }
+        let mut detections = detections(&scene, &detection_specs);
+        // Alguna detección siempre coincide con una descartada.
+        detections.push(detection(scene.dismissed_regions[0].geometry().value().bbox()));
+        let mut current = scene;
+        let mut stable = false;
+        for _ in 0..5 {
+            let plan = current.plan(detections.clone());
+            let mut ids = SequentialIdGenerator::new(1_900_000_000_000);
+            let shuffled = reconcile_regions(
+                &current.content,
+                &shuffle(current.dismissed_regions.clone(), seed),
+                &current.linked(),
+                shuffle(detections.clone(), seed),
+                &current.conflicts,
+                &mut ids,
+            )
+            .unwrap();
+            prop_assert_eq!(&shuffled, &plan);
+            for planned in plan.detections() {
+                let detected = planned.detection.geometry.value.bbox();
+                let iou = |region: &TextRegion| region.geometry().value().bbox().iou(detected);
+                let coincide = |region: &&TextRegion| {
+                    let bbox = region.geometry().value().bbox();
+                    iou(region) >= 0.5 || bbox.intersection_area(detected) / detected.area() >= 0.5
+                };
+                let rejected = current.dismissed_regions.iter().filter(coincide);
+                let rejected = rejected.map(iou).fold(0.0, f64::max);
+                // Las `Ignore` no compiten.
+                let active = current
+                    .content
+                    .regions
+                    .iter()
+                    .filter(|region| *region.kind().value() != RegionKind::Ignore);
+                let active = active.map(iou).fold(0.0, f64::max);
+                let dismissed = match planned.outcome {
+                    DetectionOutcome::Absorbed(id) => {
+                        current.dismissed_regions.iter().any(|region| region.id() == id)
+                    }
+                    _ => false,
+                };
+                prop_assert_eq!(dismissed, rejected > 0.0 && (active < 0.5 || rejected > active));
+                if active >= 0.5 && rejected.total_cmp(&active).is_eq() {
+                    prop_assert!(matches!(planned.outcome, DetectionOutcome::Pending(_)));
+                }
+            }
+            for region in &current.dismissed_regions {
+                prop_assert_eq!(plan.outcome(region.id()), None);
+            }
+            for id in plan.conflicts().iter().flat_map(|conflict| &conflict.existing) {
+                prop_assert_eq!(plan.outcome(*id), Some(ExistingOutcome::Conflict));
+            }
+            let changes = plan.apply(&current.content, &current.linked()).unwrap();
+            stable = !region_changes_changed(&current, &changes);
+            if stable {
+                break;
+            }
+            current = advance(&current, &plan);
         }
         prop_assert!(stable, "la reconciliación no converge");
     }

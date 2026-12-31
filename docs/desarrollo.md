@@ -175,7 +175,7 @@ En Páginas, con todas las páginas importadas, pulsa «Detectar globos». Hace 
 - No lo uses en un capítulo que vaya a servir de [referencia](anotacion.md): se anota sin partir de lo detectado.
 - El tiempo depende del equipo y de los textos ([medida](validacion/sprint-3.md#detectar-desde-desktop)). El equipo no debe suspenderse mientras tanto: la aplicación todavía no lo evita.
 - «Cancelar» conserva lo que ya esté hecho. Al detectar otra vez se sigue desde ahí.
-- Lo que marques o corrijas a mano se conserva aunque se vuelva a detectar. Para descartar un texto detectado, ponle el tipo «Descartada» en lugar de borrarlo: uno borrado puede volver si la detección de su página se repite, por ejemplo con otro modelo.
+- Lo que marques o corrijas a mano se conserva aunque se vuelva a detectar. Lo que borres no vuelve al detectar otra vez, ni con otro modelo que marque lo mismo. Para recuperarlo, deshaz el borrado o márcalo de nuevo. Un texto borrado sí puede aparecer si su página aún no se había detectado, si le cambiaste mucho la caja antes de borrarlo o si lo borraste con una versión anterior de Musubi. En ese caso, bórralo otra vez.
 - La aplicación todavía no señala las lecturas dudosas ni los conflictos con lo que ya estaba marcado. Los muestra `musubi inspect`.
 - Necesita los [modelos](#modelos-y-bibliotecas-locales). Si faltan, la aplicación lo dice y no hace falta cerrarla para instalarlos. Los busca en la carpeta `models` que esté junto al programa o, si el programa está en la carpeta `target` del repositorio, en la del repositorio. Si compilas en otro sitio, copia `models` junto al programa.
 

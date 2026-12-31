@@ -53,7 +53,8 @@ export function Detection({
         {sourceLanguage === "ja"
           ? "También lee los textos."
           : "Musubi todavía no lee este idioma: los textos se escriben en Globos."}{" "}
-        Lo que marques o corrijas a mano se conserva.
+        Lo que marques o corrijas a mano se conserva. Lo que borres no vuelve al
+        detectar otra vez.
       </p>
     </section>
   );

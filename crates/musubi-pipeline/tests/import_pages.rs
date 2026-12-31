@@ -1300,6 +1300,9 @@ fn downgrade(root: &Path) {
         )
         .unwrap();
     remove_detections_role(&connection);
+    connection
+        .execute_batch("ALTER TABLE regions DROP COLUMN dismissed;")
+        .unwrap();
     connection.pragma_update(None, "user_version", 3).unwrap();
 }
 

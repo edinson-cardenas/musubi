@@ -237,8 +237,8 @@ impl ChapterWriter<'_> {
                 if change.from.active && !change.to.active {
                     self.deactivate(kind, id)?;
                 }
-                if kind == EntityKind::Panel && !change.to.active {
-                    self.restore_dismissal(id, change)?;
+                if !change.to.active {
+                    self.restore_dismissal(kind, id, change)?;
                 }
             }
         }
@@ -273,20 +273,33 @@ impl ChapterWriter<'_> {
         Ok(resolved)
     }
 
-    /// Repone el descarte de una viñeta archivada, o lo retira si lo puso la
-    /// edición.
-    fn restore_dismissal(&mut self, id: &str, change: &NetChange) -> Result<(), StoreError> {
+    /// Repone el descarte de una región o una viñeta archivada, o lo retira si
+    /// lo puso la edición.
+    fn restore_dismissal(
+        &mut self,
+        kind: EntityKind,
+        id: &str,
+        change: &NetChange,
+    ) -> Result<(), StoreError> {
         if change.from.dismissed == change.to.dismissed {
             return Ok(());
         }
-        let panel = id.parse().map_err(|_| corrupt("event"))?;
-        match presence(self.connection, ArchivableTable::Panels, id)? {
-            Some(Presence::Active) | None if change.to.dismissed => Err(later_change(
-                ElementRef::Panel(panel),
-                EditorialField::Existence,
-            )),
-            Some(Presence::Active) | None => Ok(()),
-            Some(_) => self.set_dismissed(panel, change.to.dismissed),
+        let bad = |_| corrupt("event");
+        let element = match kind {
+            EntityKind::Region => ElementRef::Region(id.parse().map_err(bad)?),
+            EntityKind::Panel => ElementRef::Panel(id.parse().map_err(bad)?),
+            _ => return Err(corrupt("event")),
+        };
+        let table = archivable_table(kind).ok_or(corrupt("event"))?;
+        let dismissed = change.to.dismissed;
+        match (presence(self.connection, table, id)?, element) {
+            (Some(Presence::Active) | None, _) if dismissed => {
+                Err(later_change(element, EditorialField::Existence))
+            }
+            (Some(Presence::Active) | None, _) => Ok(()),
+            (Some(_), ElementRef::Region(region)) => self.set_region_dismissed(region, dismissed),
+            (Some(_), ElementRef::Panel(panel)) => self.set_panel_dismissed(panel, dismissed),
+            (Some(_), _) => Err(corrupt("event")),
         }
     }
 

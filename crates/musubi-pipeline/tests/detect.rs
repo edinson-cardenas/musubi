@@ -248,10 +248,18 @@ impl Desk {
     }
 
     fn edit(&mut self, region: RegionId, edit: RegionEdit) {
+        self.command(&EditorialCommand::EditRegion { region, edit });
+    }
+
+    fn region_ids(&self, page: PageId) -> Vec<RegionId> {
+        let regions = self.project.page(page).unwrap().0.regions;
+        regions.iter().map(TextRegion::id).collect()
+    }
+
+    fn command(&mut self, command: &EditorialCommand) {
         let seen = self.project.revisions().unwrap();
-        let command = EditorialCommand::EditRegion { region, edit };
         self.orchestrator()
-            .edit(&mut self.project, &command, &seen)
+            .edit(&mut self.project, command, &seen)
             .unwrap();
     }
 
@@ -474,6 +482,139 @@ fn a_moved_box_only_repeats_its_mask() {
     assert_eq!(redetected.text_mask(), after.text_mask());
     desk.assert_mask(&desk.region(sound.id()), area(shifted), GRAYS[0]);
     desk.assert_nothing_left();
+}
+
+/// Un texto borrado no vuelve aunque se repita la detección, ni pide trabajo;
+/// deshacer el borrado o restaurarlo lo recupera (§4.4).
+#[test]
+fn an_archived_text_does_not_come_back_until_it_is_restored() {
+    let mut desk = Desk::detected();
+    let page = desk.pages[0];
+    let [speech, sound] = desk.regions(0).map(|region| region.id());
+    let detect_again = |desk: &mut Desk, version: &str| {
+        desk.config
+            .set_version(StageVersion::new(StageKind::Detect, version, "", "", ""));
+        desk.run();
+        let (detected, masked) = desk.detector.take();
+        assert_eq!(detected.len(), 3);
+        desk.assert_nothing_left();
+        masked
+    };
+    desk.command(&EditorialCommand::ArchiveRegion(sound));
+    // Corrida o igual, la detección coincide con lo que borró el editor.
+    for (version, bbox) in [("2", SOUND), ("3", [122.0, 201.0, 50.0, 60.0])] {
+        desk.detector.boxes.lock().unwrap()[0].bbox = {
+            let [x, y, width, height] = bbox;
+            rect(x, y, width, height)
+        };
+        assert!(!detect_again(&mut desk, version).contains(&sound));
+        assert_eq!(desk.region_ids(page), [speech]);
+        // Las demás páginas conservan los dos.
+        assert_eq!(desk.regions(1).len(), 2);
+    }
+
+    desk.command(&EditorialCommand::RestoreRegion(sound));
+    detect_again(&mut desk, "4");
+    assert_eq!(desk.regions(0).map(|region| region.id()), [speech, sound]);
+
+    // Deshacer el borrado también lo recupera.
+    desk.command(&EditorialCommand::ArchiveRegion(sound));
+    let seen = desk.project.revisions().unwrap();
+    let target = desk.project.next_edits().unwrap().0.undo.unwrap().revision;
+    desk.orchestrator()
+        .undo(&mut desk.project, target, &seen)
+        .unwrap();
+    detect_again(&mut desk, "5");
+    assert_eq!(desk.regions(0).map(|region| region.id()), [speech, sound]);
+}
+
+/// Aunque el editor lo haya corregido o dibujado y la detección de la página esté
+/// por repetir o haya fallado: conserva el resultado anterior.
+#[test]
+fn a_corrected_text_archived_before_repeating_the_detection_does_not_come_back() {
+    let pending: fn(&mut Desk) = |desk| {
+        // Reactivar una caja corregida pide otra detección de la página.
+        let [speech, _] = desk.regions(0).map(|region| region.id());
+        desk.move_to(speech, [31.0, 30.0, 40.0, 25.0]);
+        desk.run();
+        desk.edit(speech, RegionEdit::Geometry(FieldEdit::Reactivate));
+    };
+    let failed: fn(&mut Desk) = |desk| {
+        *desk.detector.failing.lock().unwrap() = Some((desk.pages[0], || {
+            VisionError::Inference(AdapterFailure::Runtime)
+        }));
+        desk.config
+            .set_version(StageVersion::new(StageKind::Detect, "2", "", "", ""));
+        desk.run();
+        *desk.detector.failing.lock().unwrap() = None;
+    };
+    for (prepare, status) in [(pending, UnitStatus::Pending), (failed, UnitStatus::Failed)] {
+        let mut desk = Desk::detected();
+        let page = desk.pages[0];
+        let [speech, sound] = desk.regions(0).map(|region| region.id());
+        desk.move_to(sound, [121.0, 200.0, 50.0, 60.0]);
+        desk.edit(
+            sound,
+            RegionEdit::Kind(FieldEdit::Set(RegionKind::BackgroundText)),
+        );
+        prepare(&mut desk);
+        assert_eq!(desk.status(UnitScope::Page(page)), Some(status));
+        desk.command(&EditorialCommand::ArchiveRegion(sound));
+        desk.detector.take();
+        desk.run();
+        assert!(desk.detector.take().0.contains(&page), "{status:?}");
+        assert_eq!(desk.region_ids(page), [speech], "{status:?}");
+    }
+}
+
+/// Límite conocido (§4.4): cuenta la última caja, no la que propuso el detector.
+#[test]
+fn a_text_archived_after_moving_its_box_away_comes_back() {
+    let mut desk = Desk::detected();
+    let page = desk.pages[0];
+    let [_, sound] = desk.regions(0).map(|region| region.id());
+    desk.move_to(sound, [20.0, 220.0, 40.0, 40.0]);
+    desk.command(&EditorialCommand::ArchiveRegion(sound));
+    desk.config
+        .set_version(StageVersion::new(StageKind::Detect, "2", "", "", ""));
+    desk.run();
+    let regions = desk.region_ids(page);
+    assert!(regions.len() == 2 && !regions.contains(&sound));
+}
+
+/// Lo que se dibuja y se borra antes de la primera detección no la tapa; después,
+/// sí.
+#[test]
+fn a_drawn_text_archived_before_the_first_detection_can_still_be_found() {
+    let mut desk = Desk::new();
+    let page = desk.pages[0];
+    let draw = |desk: &mut Desk, [x, y, width, height]: [f32; 4]| {
+        let before = desk.region_ids(page);
+        desk.command(&EditorialCommand::CreateRegion {
+            page,
+            geometry: RegionGeometry::from_bbox(rect(x, y, width, height)),
+            kind: RegionKind::SfxFloating,
+        });
+        let after = desk.region_ids(page);
+        *after.iter().find(|id| !before.contains(id)).unwrap()
+    };
+    let drawn = draw(&mut desk, SOUND);
+    desk.command(&EditorialCommand::ArchiveRegion(drawn));
+    desk.run();
+    let detected = desk.region_ids(page);
+    assert_eq!(detected.len(), 2);
+
+    let elsewhere = [20.0, 220.0, 40.0, 40.0];
+    let drawn = draw(&mut desk, elsewhere);
+    desk.command(&EditorialCommand::ArchiveRegion(drawn));
+    let found = found(DetectionClass::TextFree, 0.9, elsewhere);
+    desk.detector.boxes.lock().unwrap().push(found);
+    desk.config
+        .set_version(StageVersion::new(StageKind::Detect, "2", "", "", ""));
+    desk.run();
+    assert_eq!(desk.region_ids(page), detected);
+    // En las demás páginas sí aparece.
+    assert_eq!(desk.region_ids(desk.pages[1]).len(), 3);
 }
 
 #[test]

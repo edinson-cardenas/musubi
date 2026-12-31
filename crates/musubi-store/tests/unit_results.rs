@@ -183,7 +183,7 @@ fn a_project_of_the_previous_schema_keeps_its_data() {
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
     // Literal a propósito: una migración nueva obliga a revisar esta prueba.
-    assert_eq!(version, 7);
+    assert_eq!(version, 8);
     assert_eq!(version, DatabaseKind::Project.schema_version());
 
     // La base migrada admite resultados nuevos.
@@ -245,8 +245,8 @@ fn a_version_6_project_keeps_every_unit_and_admits_a_cleaning_doubt() {
 
     let (_directory, root, mut project, report, content) = fixture.reopen();
     assert!(report.is_clean(), "{report:?}");
-    assert_eq!(common::schema_version(&root), 7);
-    assert_eq!(common::rows(&root, &["result_cleaning_doubt"]), rows);
+    assert_eq!(common::schema_version(&root), 8);
+    assert_eq!(common::rows(&root, common::ADDED_COLUMNS), rows);
     assert_eq!(project.load().unwrap().0, content);
     assert_eq!(project.unit_states().unwrap(), units);
     assert_eq!(project.history().unwrap(), history);
@@ -345,7 +345,7 @@ fn a_failed_migration_from_version_6_changes_nothing() {
         .unwrap();
     drop(raw);
     Project::open(&root).unwrap();
-    assert_eq!(common::schema_version(&root), 7);
+    assert_eq!(common::schema_version(&root), 8);
     drop(directory);
 }
 
@@ -356,7 +356,7 @@ fn a_migrated_project_still_rejects_invalid_units() {
     common::downgrade(&fixture.root, 6);
     let (_directory, root, project, _report, _content) = fixture.reopen();
     drop(project);
-    assert_eq!(common::schema_version(&root), 7);
+    assert_eq!(common::schema_version(&root), 8);
     let raw = Connection::open(root.join(PROJECT_DATABASE)).unwrap();
     let insert = |scope: &str, stage: &str, status: &str, key: &str| {
         raw.execute_batch(&format!(

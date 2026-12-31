@@ -13,7 +13,7 @@ use crate::region::{RegionKind, TextRegion};
 use crate::review::ReviewStatus;
 use crate::tracked::{Proposal, Tracked};
 
-use super::matching::{self, Candidate};
+use super::matching::{self, Candidate, Dismissal};
 use super::{
     ExistingOutcome, Intervention, ReconcileError, ReconciliationConflict, ReconciliationPlan,
     cmp_geometry_proposal, cmp_proposal_meta,
@@ -140,9 +140,35 @@ fn intervention<'a>(
     reasons
 }
 
+/// La región descartada interviene en la reconciliación de la detección si las
+/// regiones activas de su página son `active`, con las reglas de
+/// [`super::panel_absorbs`]. Las activas de tipo `Ignore` no compiten.
+pub fn region_absorbs(
+    dismissed: &TextRegion,
+    active: &[TextRegion],
+    detection: &RegionDetection,
+) -> bool {
+    matching::dismissal(
+        &[(dismissed.id(), dismissed.geometry().value().bbox())],
+        active
+            .iter()
+            .filter(|region| !is_ignored(region))
+            .map(|region| region.geometry().value().bbox()),
+        detection.geometry.value.bbox(),
+    ) != Dismissal::None
+}
+
+/// Se mira el tipo visible: un `Ignore` sigue siendo descarte aunque su valor
+/// humano se haya liberado para aceptar propuestas; solo deja de serlo si el
+/// tipo cambia.
+fn is_ignored(region: &TextRegion) -> bool {
+    *region.kind().value() == RegionKind::Ignore
+}
+
 /// Calcula el plan de reconciliación de las regiones de una página.
 ///
-/// `content` es el estado activo de la página, `notes`, las notas activas
+/// `content` es el estado activo de la página, `dismissed`, las regiones de la
+/// página que descartó el editor al archivarlas, `notes`, las notas activas
 /// que originan o anclan alguna de sus regiones, y `previous`, los conflictos
 /// persistidos de la página. Las detecciones pendientes que coinciden con una
 /// propuesta anterior conservan su ID reservado; los IDs nuevos se piden a
@@ -154,12 +180,19 @@ fn intervention<'a>(
 /// ninguna región de la página o declara otra página para una de ellas.
 pub fn reconcile_regions(
     content: &PageContent,
+    dismissed: &[TextRegion],
     notes: &[PageNote],
     mut detections: Vec<RegionDetection>,
     previous: &[RegionConflictRecord],
     ids: &mut (impl IdGenerator + ?Sized),
 ) -> Result<RegionPlan, ReconcileError> {
     check_notes(content, notes)?;
+    if dismissed
+        .iter()
+        .any(|region| region.page_id() != content.page.id())
+    {
+        return Err(ReconcileError::WrongPage);
+    }
     let dimensions = content.page.dimensions();
     for detection in &detections {
         if detection.kind.value == RegionKind::Ignore {
@@ -178,10 +211,7 @@ pub fn reconcile_regions(
             bbox: region.geometry().value().bbox(),
             intervened: !intervention(region, &content.page, notes.iter().map(|n| &n.note))
                 .is_empty(),
-            // Se mira el tipo visible: un `Ignore` sigue siendo descarte
-            // aunque su valor humano se haya liberado para aceptar
-            // propuestas; solo deja de serlo si el tipo cambia.
-            ignore: *region.kind().value() == RegionKind::Ignore,
+            ignore: is_ignored(region),
         })
         .collect();
     candidates.sort_by_key(|candidate| candidate.id);
@@ -189,7 +219,11 @@ pub fn reconcile_regions(
         .iter()
         .map(|detection| detection.geometry.value.bbox())
         .collect();
-    let core = matching::reconcile(&candidates, &[], &boxes);
+    let dismissed: Vec<_> = dismissed
+        .iter()
+        .map(|region| (region.id(), region.geometry().value().bbox()))
+        .collect();
+    let core = matching::reconcile(&candidates, &dismissed, &boxes);
     let archived: BTreeSet<RegionId> = core
         .existing
         .iter()
@@ -236,6 +270,19 @@ fn check_notes(content: &PageContent, notes: &[PageNote]) -> Result<(), Reconcil
 }
 
 impl ReconciliationPlan<RegionId, RegionDetection> {
+    /// La región solapa una detección que absorbió una descartada, que nunca
+    /// figura entre los elementos del plan. Si absorbió alguna ella misma, era
+    /// `Ignore` y no se conservó por eso.
+    fn explained_by_dismissal(&self, region: &TextRegion) -> bool {
+        let bbox = region.geometry().value().bbox();
+        if self.absorbed().any(|(id, _)| id == region.id()) {
+            return false;
+        }
+        self.absorbed()
+            .filter(|(id, _)| !self.existing().contains_key(id))
+            .any(|(_, detection)| matching::overlaps(detection.geometry.value.bbox(), bbox))
+    }
+
     /// Estado resultante de aplicar el plan a `content`, que debe ser el
     /// estado sobre el que se calculó (el almacén lo garantiza con la
     /// revisión de las páginas del plan). `notes` son las notas activas que
@@ -249,7 +296,8 @@ impl ReconciliationPlan<RegionId, RegionDetection> {
     /// Falla con [`ReconcileError::StalePlan`] si las regiones activas no son
     /// las del plan, si una región que se archivaría tiene intervención
     /// (incluido un tipo `Ignore`, una posición fijada o una nota editada
-    /// entretanto) o si una conservada como `Ignore` ya no lo es. Falla con
+    /// entretanto) o si una conservada ya no es `Ignore` ni una región
+    /// intervenida que solapa lo que absorbió una descartada. Falla con
     /// [`ReconcileError::InvalidDetection`] si una detección del plan no cabe
     /// en las dimensiones vigentes de la página.
     pub fn apply(
@@ -283,7 +331,11 @@ impl ReconciliationPlan<RegionId, RegionDetection> {
                     next.issues_mut().remove(&Issue::RegionConflict);
                 }
                 ExistingOutcome::Kept => {
-                    if *region.kind().value() != RegionKind::Ignore {
+                    let notes = notes.iter().map(|note| &note.note);
+                    if !is_ignored(region)
+                        && (intervention(region, &content.page, notes).is_empty()
+                            || !self.explained_by_dismissal(region))
+                    {
                         return Err(ReconcileError::StalePlan);
                     }
                     next.issues_mut().remove(&Issue::RegionConflict);

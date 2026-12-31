@@ -388,7 +388,7 @@ pub(crate) fn read_conflict_changes(
 pub(crate) struct EditState {
     pub(crate) snapshot: Option<EntitySnapshot>,
     pub(crate) active: bool,
-    /// Viñeta archivada que absorbe detecciones.
+    /// Región o viñeta archivada que absorbe detecciones.
     pub(crate) dismissed: bool,
 }
 

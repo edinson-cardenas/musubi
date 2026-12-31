@@ -79,11 +79,13 @@
 //!    propuestas; el descarte solo deja de aplicarse si una propuesta o el
 //!    editor cambian el tipo.
 //!
-//!    Una viñeta archivada por el editor está descartada. No está activa: no
-//!    figura entre los elementos del plan ni en los conflictos. Coincide con
-//!    una detección con los mismos umbrales que una región `Ignore`, pero
-//!    compite por IoU con las viñetas activas (decisión del usuario del
-//!    2026-12-22):
+//!    Una viñeta o una región archivada por el editor está descartada (la
+//!    región, si su página ya se ha detectado). No está activa: no figura
+//!    entre los elementos del plan ni en los conflictos. Coincide con una
+//!    detección con los mismos umbrales que una región `Ignore`, pero compite
+//!    por IoU con los elementos activos que no son `Ignore` (decisiones del
+//!    usuario del 2026-12-22, para las viñetas, y del 2026-12-31, para las
+//!    regiones):
 //!
 //!    * Una activa se impone si su IoU alcanza [`IOU_THRESHOLD`] y supera al
 //!      de la descartada. Esta no interviene y siguen las fases ordinarias.
@@ -92,11 +94,11 @@
 //!      detección.
 //!    * En los demás casos la descartada absorbe la detección sin conflicto,
 //!      también si la activa tiene más IoU pero no podría emparejarse. Así,
-//!      repetir las mismas detecciones no la recupera. Una viñeta intervenida y sin pareja que solapa una
-//!      detección así absorbida se conserva ([`ExistingOutcome::Kept`]): el
-//!      detector ha repetido lo que el editor ya rechazó en ese sitio, no la
-//!      ha dejado de ver. Si además la solapa otra detección sin pareja, se
-//!      trata como en la fase 5.
+//!      repetir las mismas detecciones no la recupera. Un elemento
+//!      intervenido y sin pareja que solapa una detección así absorbida se
+//!      conserva ([`ExistingOutcome::Kept`]): el detector ha repetido lo que el
+//!      editor ya rechazó en ese sitio, no ha dejado de verlo. Si además lo
+//!      solapa otra detección sin pareja, se trata como en la fase 5.
 //!
 //!    Una descartada que no coincide con la detección no interviene en ella.
 //! 2. **Divisiones** (caso 5). Si dos o más detecciones tienen al menos la
@@ -174,7 +176,7 @@ pub use panel::{
 };
 pub use region::{
     PageNote, RegionChanges, RegionConflictRecord, RegionDetection, RegionPlan,
-    note_has_intervention, reconcile_regions, region_intervention,
+    note_has_intervention, reconcile_regions, region_absorbs, region_intervention,
 };
 pub use resolve::{ConflictResolution, restore_conflicts};
 
@@ -210,8 +212,8 @@ pub enum ConflictReason {
     /// Varias detecciones caen dentro de un elemento intervenido.
     Split,
     /// Una detección solapa una región `Ignore` y otra región, o tiene el
-    /// mismo IoU, de al menos [`IOU_THRESHOLD`], con una viñeta descartada y
-    /// con una activa.
+    /// mismo IoU, de al menos [`IOU_THRESHOLD`], con un elemento descartado y
+    /// con uno activo.
     IgnoreOverlap,
     /// Un elemento intervenido no tiene pareja en la nueva detección.
     Disappeared,
@@ -223,8 +225,8 @@ pub enum ExistingOutcome {
     /// Emparejado por IoU: conserva su ID y recibe propuestas.
     Matched { iou: f64 },
     /// Se conserva sin cambios y sin conflicto: una región `Ignore`, haya
-    /// absorbido detecciones o no, o una viñeta intervenida que solapa una
-    /// detección absorbida por una descartada.
+    /// absorbido detecciones o no, o un elemento intervenido que solapa una
+    /// detección absorbida por uno descartado.
     Kept,
     /// Propuesta sin intervención editorial que se archiva con su ID.
     Archived,
@@ -237,7 +239,7 @@ pub enum ExistingOutcome {
 pub enum DetectionOutcome<Id> {
     /// Actualiza el elemento existente con ese ID.
     Matched(Id),
-    /// Absorbida por la región `Ignore` o la viñeta descartada con ese ID.
+    /// Absorbida por la región `Ignore` o el elemento descartado con ese ID.
     Absorbed(Id),
     /// Crea un elemento con ese ID nuevo.
     Created(Id),
