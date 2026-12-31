@@ -190,7 +190,7 @@ cargo install --locked --version 0.22.2 --root target/musubi-tools cargo-deny
 & .\target\musubi-tools\bin\cargo-deny.exe --locked check
 ```
 
-La comprobación usa `deny.toml` y el lockfile compartido. La CI de GitHub ejecuta la misma línea base en Windows, repartida en los trabajos `crates`, `dependencias` y `escritorio`. El trabajo `rust`, que exige la protección de `main`, se aprueba solo si se aprueban los tres. [Flujo de CI](../.github/workflows/ci.yml) y [registro del Sprint 0](validacion/sprint-0.md).
+La comprobación usa `deny.toml` y el lockfile compartido. La CI de GitHub ejecuta la misma línea base en Windows, repartida en los trabajos `crates`, `pruebas`, `dependencias` y `escritorio`. `pruebas` va en dos partes simultáneas: `musubi-pipeline` y el resto de los crates. El trabajo `rust`, que exige la protección de `main`, se aprueba solo si se aprueban todos. [Flujo de CI](../.github/workflows/ci.yml) y [registro del Sprint 0](validacion/sprint-0.md).
 
 ## Errores y trazas
 
