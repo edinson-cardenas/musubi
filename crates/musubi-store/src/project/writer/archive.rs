@@ -37,16 +37,32 @@ impl ChapterWriter<'_> {
     /// Si la página ya se ha detectado, la región queda **descartada**, con las
     /// reglas de [`Self::discard_panel`]. Si no, el editor solo retira lo que
     /// dibujó: no ha rechazado ninguna detección, y la primera puede encontrar
-    /// ese texto.
+    /// ese texto. Tampoco queda descartada si el detector la había dividido.
     pub fn discard_region(&mut self, region_id: RegionId) -> Result<Vec<NoteId>, StoreError> {
-        let page = self.active_region(region_id)?.page_id();
+        let region = self.active_region(region_id)?;
+        let page = region.page_id();
         let detect = self.unit(StageKind::Detect, &UnitScope::Page(page))?;
+        let is_split = self.is_split(&region)?;
         let notes = self.retire_region(region_id)?;
-        if detect.is_some_and(|unit| unit.has_result()) {
+        if !is_split && detect.is_some_and(|unit| unit.has_result()) {
             self.set_region_dismissed(region_id, true)?;
         }
         self.renumber(page)?;
         Ok(notes)
+    }
+
+    /// La región está en conflicto con dos o más detecciones pendientes que
+    /// coinciden con ella: el detector ha encontrado varios textos donde el
+    /// editor tenía uno. Descartarla los absorbería sin que nadie los viera.
+    fn is_split(&self, region: &TextRegion) -> Result<bool, StoreError> {
+        let conflicts = self.conflicts(region.page_id())?.regions;
+        let inside = conflicts
+            .iter()
+            .filter(|conflict| conflict.existing.contains(&region.id()))
+            .flat_map(|conflict| &conflict.proposals)
+            .filter(|proposal| region_absorbs(region, &[], &proposal.detection))
+            .count();
+        Ok(inside >= 2)
     }
 
     /// Comando de archivar una viñeta (§4.4). Las regiones asociadas quedan

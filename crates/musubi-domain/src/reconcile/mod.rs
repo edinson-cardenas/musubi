@@ -80,12 +80,12 @@
 //!    editor cambian el tipo.
 //!
 //!    Una viñeta o una región archivada por el editor está descartada (la
-//!    región, si su página ya se ha detectado). No está activa: no figura
-//!    entre los elementos del plan ni en los conflictos. Coincide con una
-//!    detección con los mismos umbrales que una región `Ignore`, pero compite
-//!    por IoU con los elementos activos que no son `Ignore` (decisiones del
-//!    usuario del 2026-12-22, para las viñetas, y del 2026-12-31, para las
-//!    regiones):
+//!    región, si su página ya se ha detectado y el detector no la había
+//!    dividido). No está activa: no figura entre los elementos del plan ni en
+//!    los conflictos. Coincide con una detección con los mismos umbrales que
+//!    una región `Ignore`, pero compite por IoU con los elementos activos que
+//!    no son `Ignore` (decisiones del usuario del 2026-12-22, para las
+//!    viñetas, y del 2026-12-31, para las regiones):
 //!
 //!    * Una activa se impone si su IoU alcanza [`IOU_THRESHOLD`] y supera al
 //!      de la descartada. Esta no interviene y siguen las fases ordinarias.

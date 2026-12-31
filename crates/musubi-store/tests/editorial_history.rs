@@ -2219,6 +2219,17 @@ fn detect_regions(
     })
 }
 
+fn human_box(ids: &mut SequentialIdGenerator, page: PageId, bbox: Rect) -> TextRegion {
+    TextRegion::new(
+        RegionId::generate(ids),
+        page,
+        Tracked::human(RegionGeometry::from_bbox(bbox), None),
+        Tracked::human(RegionKind::NarrationBox, None),
+        0,
+    )
+    .unwrap()
+}
+
 fn region_ids(project: &Project, page: PageId) -> Vec<RegionId> {
     let content = project.page(page).unwrap().0;
     content.regions.iter().map(TextRegion::id).collect()
@@ -2504,6 +2515,109 @@ fn accepted_region_detections_are_not_absorbed_by_dismissed_ones() {
         },
         undo,
     );
+}
+
+/// Decisión del usuario del 2026-12-31 (§4.4): al borrar una caja que el detector
+/// había dividido aparecen los textos que encontró dentro.
+#[test]
+fn archiving_a_split_region_lets_its_parts_appear() {
+    let mut fixture = ordered_fixture();
+    let page = fixture.page_id(0);
+    let id = split_region(&mut fixture, 0);
+    put_detect(&mut fixture.project, page, UnitStatus::Current, true);
+    let conflicts = fixture.project.conflicts(page).unwrap().0.regions;
+    let mut detections: Vec<_> = conflicts[0]
+        .proposals
+        .iter()
+        .map(|proposal| proposal.detection.clone())
+        .collect();
+    detections.extend(fixture.content.pages[0].regions[1..].iter().map(|other| {
+        let bbox = other.geometry().value().bbox();
+        detection(bbox.x(), bbox.y(), bbox.width(), bbox.height())
+    }));
+    let Fixture { project, ids, .. } = &mut fixture;
+    let conflicted = state(project);
+    edit(project, |writer| writer.discard_region(id));
+    let archived = state(project);
+    assert!(dismissed_regions(project, page).is_empty());
+    undo(project).unwrap();
+    assert_eq!(state(project), conflicted);
+    redo(project).unwrap();
+    assert_eq!(state(project), archived);
+
+    let created = detect_regions(project, ids, page, &detections).created;
+    assert_eq!(created.len(), 2);
+    // Borrar una de las partes sí la descarta.
+    let part = created[0].id();
+    edit(project, |writer| writer.discard_region(part));
+    assert_eq!(dismissed_regions(project, page), [part]);
+    let changes = detect_regions(project, ids, page, &detections);
+    assert!(changes.created.is_empty());
+}
+
+/// Con una sola detección pendiente dentro, lo encontrado es el mismo texto que
+/// se borra: queda descartada.
+#[test]
+fn archiving_a_region_in_conflict_with_one_detection_dismisses_it() {
+    let mut fixture = detached_fixture();
+    let (page, _, mut detections) = detected_page(&mut fixture);
+    let Fixture { project, ids, .. } = &mut fixture;
+    let drawn = [
+        rect(400.0, 900.0, 200.0, 100.0),
+        rect(400.0, 1000.0, 200.0, 40.0),
+    ]
+    .map(|bbox| human_box(ids, page, bbox));
+    edit(project, |writer| {
+        for region in &drawn {
+            writer.put_region(region)?;
+        }
+        writer.renumber(page)
+    });
+    // Una fusión de las dos, que se parece más a la primera.
+    detections.push(detection(400.0, 900.0, 200.0, 140.0));
+    let conflicts = detect_regions(project, ids, page, &detections).conflicts;
+    assert_eq!(conflicts.len(), 1);
+    assert_eq!(conflicts[0].proposals.len(), 1);
+    let [first, second] = drawn.map(|region| region.id());
+    edit(project, |writer| writer.discard_region(first));
+    assert_eq!(dismissed_regions(project, page), [first]);
+    let changes = detect_regions(project, ids, page, &detections);
+    assert!(changes.created.is_empty() && changes.conflicts.is_empty());
+    assert!(region_ids(project, page).contains(&second));
+}
+
+/// Solo cuentan las detecciones que coinciden con la región: las de una vecina
+/// del mismo conflicto no la dividen.
+#[test]
+fn detections_of_a_neighbour_do_not_count_as_a_split() {
+    let mut fixture = detached_fixture();
+    let (page, _, mut detections) = detected_page(&mut fixture);
+    let Fixture { project, ids, .. } = &mut fixture;
+    let drawn = [
+        rect(400.0, 900.0, 200.0, 100.0),
+        rect(600.0, 900.0, 200.0, 100.0),
+    ]
+    .map(|bbox| human_box(ids, page, bbox));
+    edit(project, |writer| {
+        for region in &drawn {
+            writer.put_region(region)?;
+        }
+        writer.renumber(page)
+    });
+    detections.push(detection(400.0, 900.0, 300.0, 100.0));
+    detections.push(detection(650.0, 900.0, 150.0, 100.0));
+    let conflicts = detect_regions(project, ids, page, &detections).conflicts;
+    assert_eq!(conflicts.len(), 1);
+    assert_eq!(
+        (conflicts[0].existing.len(), conflicts[0].proposals.len()),
+        (2, 2)
+    );
+    let [first, second] = drawn.map(|region| region.id());
+    edit(project, |writer| writer.discard_region(first));
+    assert_eq!(dismissed_regions(project, page), [first]);
+    let changes = detect_regions(project, ids, page, &detections);
+    assert!(changes.created.is_empty() && changes.conflicts.is_empty());
+    assert!(region_ids(project, page).contains(&second));
 }
 
 /// Hasta la versión 7, archivar una región no la descartaba.

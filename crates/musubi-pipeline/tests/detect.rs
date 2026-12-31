@@ -567,6 +567,100 @@ fn a_corrected_text_archived_before_repeating_the_detection_does_not_come_back()
     }
 }
 
+/// El editor marcó tres textos con una caja y el detector los separa. Al borrarla,
+/// la detección se repite y aparecen los tres (§4.4).
+#[test]
+fn archiving_a_box_that_the_detector_split_shows_its_texts() {
+    let mut desk = Desk::new();
+    let page = desk.pages[0];
+    let third = found(DetectionClass::TextFree, 0.9, [40.0, 120.0, 40.0, 30.0]);
+    desk.detector.boxes.lock().unwrap().push(third);
+    desk.command(&EditorialCommand::CreateRegion {
+        page,
+        geometry: RegionGeometry::from_bbox(rect(20.0, 20.0, 160.0, 250.0)),
+        kind: RegionKind::DialogueBubble,
+    });
+    let drawn = desk.region_ids(page);
+    desk.run();
+    assert_eq!(desk.region_ids(page), drawn);
+    let conflicts = desk.project.conflicts(page).unwrap().0.regions;
+    assert_eq!(conflicts[0].proposals.len(), 3);
+
+    desk.command(&EditorialCommand::ArchiveRegion(drawn[0]));
+    assert!(desk.region_ids(page).is_empty());
+    desk.run();
+    let found = desk.region_ids(page);
+    assert_eq!(found.len(), 3);
+
+    // Uno de los tres, borrado, ya no vuelve.
+    desk.command(&EditorialCommand::ArchiveRegion(found[0]));
+    desk.config
+        .set_version(StageVersion::new(StageKind::Detect, "2", "", "", ""));
+    desk.run();
+    assert_eq!(desk.region_ids(page), found[1..]);
+}
+
+/// Una de las partes choca también con otra caja del editor. Al borrar la dividida,
+/// la otra parte aparece y la caja que queda sigue en conflicto.
+#[test]
+fn archiving_a_split_box_repeats_the_detection_though_another_stays_in_conflict() {
+    let mut desk = Desk::new();
+    let page = desk.pages[0];
+    let part = [0.0, 0.0, 150.0, 85.0];
+    *desk.detector.boxes.lock().unwrap() = vec![
+        found(DetectionClass::TextFree, 0.9, part),
+        found(DetectionClass::TextFree, 0.9, [0.0, 95.0, 150.0, 140.0]),
+    ];
+    let [split, below] = [[0.0, 0.0, 150.0, 200.0], [0.0, 200.0, 150.0, 40.0]].map(|bbox| {
+        let before = desk.region_ids(page);
+        let [x, y, width, height] = bbox;
+        desk.command(&EditorialCommand::CreateRegion {
+            page,
+            geometry: RegionGeometry::from_bbox(rect(x, y, width, height)),
+            kind: RegionKind::DialogueBubble,
+        });
+        let after = desk.region_ids(page);
+        *after.iter().find(|id| !before.contains(id)).unwrap()
+    });
+    desk.run();
+    let conflicts = |desk: &Desk| desk.project.conflicts(page).unwrap().0.regions;
+    let [conflict] = &conflicts(&desk)[..] else {
+        panic!("{:?}", conflicts(&desk));
+    };
+    assert_eq!(
+        (conflict.existing.len(), conflict.proposals.len()),
+        (2, 2),
+        "{conflict:?}"
+    );
+
+    let scope = UnitScope::Page(page);
+    desk.command(&EditorialCommand::ArchiveRegion(split));
+    assert_eq!(desk.status(scope.clone()), Some(UnitStatus::Pending));
+    // Rehacer el borrado también pide repetirla.
+    for is_undo in [true, false] {
+        let seen = desk.project.revisions().unwrap();
+        let next = desk.project.next_edits().unwrap().0;
+        let orchestrator = desk.orchestrator();
+        if is_undo {
+            let target = next.undo.unwrap().revision;
+            orchestrator.undo(&mut desk.project, target, &seen).unwrap();
+            desk.run();
+            assert_eq!(desk.status(scope.clone()), Some(UnitStatus::Current));
+        } else {
+            let target = next.redo.unwrap().revision;
+            orchestrator.redo(&mut desk.project, target, &seen).unwrap();
+        }
+    }
+    assert_eq!(desk.status(scope), Some(UnitStatus::Pending));
+    desk.run();
+    let regions = desk.project.page(page).unwrap().0.regions;
+    assert_eq!(regions.len(), 2);
+    let created = regions.iter().find(|region| region.id() != below).unwrap();
+    let [x, y, width, height] = part;
+    assert_eq!(created.geometry().value().bbox(), rect(x, y, width, height));
+    assert_eq!(conflicts(&desk)[0].existing, [below]);
+}
+
 /// Límite conocido (§4.4): cuenta la última caja, no la que propuso el detector.
 #[test]
 fn a_text_archived_after_moving_its_box_away_comes_back() {

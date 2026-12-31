@@ -337,9 +337,9 @@ Adelanto de S7.1 pedido por el usuario. Desktop ejecuta las etapas de S3.2 a S3.
 
 - **Recorrido real** (`npm run test:e2e`): sin modelos, instalarlos sin cerrar, cancelar, cerrar la ventana a mitad, seguir al reabrir y ver los textos leídos en Globos. La versión final pasó 10 de 11 ejecuciones, tres de ellas con el equipo cargado. Falló una comprobación de igualdad cuyo mensaje no se conservó y que no se ha reproducido.
 - **Trabajo humano:** una región marcada antes de detectar conserva su ID, su tipo y su caja (`the_installed_models_detect_and_read_the_open_project`).
-- **Textos borrados:** no vuelven al repetir la detección, por decisión del usuario del 2026-12-31 (§4.4). `project.sqlite` pasa a la versión 8, que guarda el descarte de las regiones. Las archivadas antes de esa versión no quedan descartadas.
+- **Textos borrados:** no vuelven al repetir la detección, por decisión del usuario del 2026-12-31 (§4.4). `project.sqlite` pasa a la versión 8, que guarda el descarte de las regiones. Las archivadas antes de esa versión no quedan descartadas. Al borrar una caja que el detector había dividido sí aparecen los textos que encontró dentro.
 - **Tiempo:** 8 copias de la página sintética `color.png` (440 × 760 píxeles, dos textos cada una) tardan 19,3 s en la compilación de depuración: 3,9 s hasta la primera página, con la carga del modelo, alrededor de 1,1 s por cada una de las siguientes y 0,35 s por texto leído. Es una sola ejecución.
-- **Pendiente:** la CI de esta rama, que todavía no se ha subido, y una medida con un capítulo real. Falta también que el usuario decida dos casos: al borrar una región en conflicto, las detecciones que caen dentro se absorben sin aviso, por ejemplo las dos mitades de una división; y un texto cuya caja se cambió mucho antes de borrarlo puede volver.
+- **Pendiente:** la CI de esta rama, que todavía no se ha subido, y una medida con un capítulo real. Falta también que el usuario decida un caso: un texto cuya caja se cambió mucho antes de borrarlo puede volver.
 
 ## Velocidad: medida y apertura de proyectos
 

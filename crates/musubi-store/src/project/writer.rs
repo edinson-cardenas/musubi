@@ -141,9 +141,9 @@ pub struct ChapterWriter<'a> {
 }
 
 /// Páginas con detecciones pendientes de un conflicto que se descartaron sin
-/// que nadie lo resolviera, porque se archivaron todos sus elementos. Solo
-/// las recupera una detección nueva: hay que dejar por repetir `detect` en
-/// `regions` y `panels_order` en `panels`.
+/// que nadie lo resolviera: se archivaron todos sus elementos o, si es de
+/// regiones, alguno de ellos. Solo las recupera una detección nueva: hay que
+/// dejar por repetir `detect` en `regions` y `panels_order` en `panels`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LostDetections {
     pub regions: BTreeSet<PageId>,
@@ -1767,15 +1767,19 @@ impl<'a> ChapterWriter<'a> {
     }
 
     /// Retira una región archivada o borrada de los conflictos de su página.
-    /// Un conflicto sin elementos conservados desaparece con sus propuestas.
-    /// Repetir la detección es la única forma de recuperarlas y nadie la
-    /// repite por sí solo mientras su unidad siga vigente, así que la página
+    /// Un conflicto sin elementos conservados desaparece con sus propuestas, y
+    /// en uno que conserva otras puede haber propuestas que ya no choquen con
+    /// ellas. Repetir la detección es la única forma de recuperarlas y nadie
+    /// la repite por sí solo mientras su unidad siga vigente, así que la página
     /// queda anotada en [`Self::lost_detections`].
     fn purge_region_conflicts(&mut self, page: PageId, region: RegionId) -> Result<(), StoreError> {
         let mut conflicts = self.conflicts(page)?.regions;
-        let Some(lost) = purge(&mut conflicts, region) else {
+        let lost = conflicts
+            .iter()
+            .any(|conflict| conflict.existing.contains(&region) && !conflict.proposals.is_empty());
+        if purge(&mut conflicts, region).is_none() {
             return Ok(());
-        };
+        }
         let data =
             (!conflicts.is_empty()).then(|| codec::canonical(&codec::region_conflicts(&conflicts)));
         if lost {
@@ -1784,7 +1788,8 @@ impl<'a> ChapterWriter<'a> {
         self.write_conflicts(page, ConflictElement::Region, data, lost)
     }
 
-    /// Como [`Self::purge_region_conflicts`], con las viñetas.
+    /// Como [`Self::purge_region_conflicts`], con las viñetas. Solo se anota la
+    /// página si el conflicto desaparece.
     fn purge_panel_conflicts(&mut self, page: PageId, panel: PanelId) -> Result<(), StoreError> {
         let mut conflicts = self.conflicts(page)?.panels;
         let Some(lost) = purge(&mut conflicts, panel) else {
