@@ -100,6 +100,14 @@ impl<M> Lazy<M> {
     pub(crate) fn loaded(&self) -> Option<Result<&M, &LoadError>> {
         self.result.get().map(Result::as_ref)
     }
+
+    pub(crate) fn is_loaded(&self) -> bool {
+        matches!(self.loaded(), Some(Ok(_)))
+    }
+
+    pub(crate) fn error(&self) -> Option<&LoadError> {
+        self.loaded()?.err()
+    }
 }
 
 impl Lazy<Model> {

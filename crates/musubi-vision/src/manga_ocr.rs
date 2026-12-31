@@ -27,11 +27,19 @@
 //!
 //! **Tokens.** Se empieza con [`START_TOKEN`] y se termina en [`END_TOKEN`]. Los
 //! índices son líneas de `manga-ocr-vocabulary`. Un texto admite como mucho
-//! [`MAX_POSITIONS`] tokens: con `past` mayor que 511, el modelo falla.
+//! [`MAX_POSITIONS`] tokens: con `past` mayor que 511, el modelo falla. El primer
+//! token que devuelve es otra vez [`START_TOKEN`].
+//!
+//! **Caracteres.** Desde el 15, cada token es un carácter y el texto es su unión. El
+//! vocabulario está en Unicode NFKC, así que el modelo no distingue el ancho: lee «！？»
+//! como «!?», «…» como «...» y «Ａ» como «A».
 
 use std::path::Path;
 
+use sha2::{Digest, Sha256};
+
 use crate::known::{CheckError, KnownCase, Mismatch, REFERENCE, gray_planes, pattern};
+use crate::resource::LocalFile;
 use crate::tensor::Dim::{Fixed, Free, UpTo};
 use crate::{
     Dim, ElementType, Input, Model, ModelError, ModelSpec, Provider, Runtime, Tensor, TensorSpec,
@@ -51,6 +59,8 @@ pub const PADDING_TOKEN: i64 = 0;
 pub const START_TOKEN: i64 = 2;
 pub const END_TOKEN: i64 = 3;
 pub const VOCABULARY_SIZE: usize = 6144;
+/// Primer token con texto. Los anteriores son especiales o no se usan.
+pub(crate) const FIRST_CHARACTER: usize = 15;
 /// Tokens que admite el descodificador en un texto, contando el de inicio.
 pub const MAX_POSITIONS: usize = 512;
 
@@ -58,6 +68,27 @@ pub const MAX_POSITIONS: usize = 512;
 pub const VOCABULARY_ID: &str = "manga-ocr-vocabulary";
 pub const VOCABULARY_SHA256: &str =
     "344fbb6b8bf18c57839e924e2c9365434697e0227fac00b88bb4899b78aa594d";
+
+/// Lo que se lee del vocabulario como mucho: ocupa 24 KiB. De un archivo mayor solo se
+/// lee el principio y su huella no coincide.
+const MAX_VOCABULARY_BYTES: u64 = 64 << 10;
+
+/// Versión del recorte, el preproceso, la descodificación y la confianza, con todas sus
+/// constantes. Sube si cambia alguna lectura o su confianza con los mismos modelos.
+pub const MANGA_OCR_VERSION: &str = "1";
+
+/// Todo lo que decide una lectura además de la imagen y la caja, para la huella de la
+/// etapa: la versión y las SHA-256 de los tres modelos y del vocabulario.
+pub fn identity() -> String {
+    [
+        MANGA_OCR_VERSION,
+        ENCODER.sha256,
+        CROSS_KV.sha256,
+        DECODER_STEP.sha256,
+        VOCABULARY_SHA256,
+    ]
+    .join(" ")
+}
 
 const CROSS_CACHE: TensorSpec = TensorSpec {
     name: "cross_kv",
@@ -179,6 +210,18 @@ pub fn open_decoder_step(
     Model::open(runtime, &DECODER_STEP, path, provider, &case)
 }
 
+/// Comprueba la huella del vocabulario y devuelve sus tokens, en orden.
+pub(crate) fn open_vocabulary(path: &Path) -> Result<Vec<String>, ModelError> {
+    let id = VOCABULARY_ID;
+    let bytes = LocalFile::open(path).and_then(|file| file.read(MAX_VOCABULARY_BYTES));
+    let bytes = bytes.map_err(|failure| failure.of(id))?;
+    if format!("{:x}", Sha256::digest(&bytes)) != VOCABULARY_SHA256 {
+        return Err(ModelError::FingerprintMismatch { id });
+    }
+    let text = String::from_utf8(bytes).map_err(|_| ModelError::FingerprintMismatch { id })?;
+    Ok(text.lines().map(str::to_owned).collect())
+}
+
 /// Comprueba el codificador con su caso conocido.
 pub fn check_encoder(model: &Model) -> Result<(), CheckError> {
     model.check(&EncoderCase)
@@ -192,6 +235,11 @@ pub fn check_cross_kv(model: &Model) -> Result<(), CheckError> {
 /// Comprueba cuatro pasos encadenados del descodificador.
 pub fn check_decoder_step(model: &Model, cross_kv: &Model) -> Result<(), CheckError> {
     model.check(&StepCase::new(cross_kv)?)
+}
+
+/// Lleva un nivel de gris a la entrada del codificador.
+pub(crate) fn normalize(level: u8) -> f32 {
+    (f32::from(level) / 255.0 - MEAN) / DEVIATION
 }
 
 /// Recorte de referencia ya preparado.

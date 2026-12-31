@@ -645,7 +645,11 @@ fn row_source_text() {
                 region.source_text_mut().set_by_human(text("otro"), None);
             });
         },
-        |set| set.prefix().export(),
+        // El OCR deja de leer la región.
+        |set| {
+            let bubble = set.chain.bubble(P1);
+            set.regions(Ocr, &[bubble]).prefix().export()
+        },
     );
     // El prefijo marca como pendiente una lectura dudosa de SFX (§6.5): al
     // OCR le basta cambiar la confianza, y al editor, confirmar la lectura.
@@ -673,7 +677,10 @@ fn row_source_text() {
                 region.source_text_mut().confirm_by_human(None).unwrap();
             });
         },
-        |set| set.prefix().export(),
+        |set| {
+            let label = set.chain.label(P1);
+            set.regions(Ocr, &[label]).prefix().export()
+        },
     );
     check(
         "idioma de origen",
@@ -730,6 +737,7 @@ fn row_ignored_region() {
         let label = set.chain.label(P1);
         set.regions(Detect, &[label])
             .regions(BubbleSeg, &[label])
+            .regions(Ocr, &[label])
             .prefix()
             .page(Clean, P1)
             .regions(Budget, &[label])
@@ -951,7 +959,11 @@ fn row_bible_result() {
     chain.run(&chain.authorized().relaunch_stale());
     let executed = chain.log.take();
     // La traducción del globo editado es otra: cambia su escena.
-    let expected = Expected::new(&chain).prefix().page(Typeset, P1).keys;
+    let expected = Expected::new(&chain)
+        .regions(Ocr, &[bubble])
+        .prefix()
+        .page(Typeset, P1)
+        .keys;
     assert_eq!(executed.len(), expected.len(), "una unidad se repitió");
     assert_eq!(executed.into_iter().collect::<BTreeSet<_>>(), expected);
 }

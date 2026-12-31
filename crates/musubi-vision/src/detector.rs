@@ -18,7 +18,6 @@ use std::path::PathBuf;
 use musubi_domain::IOU_THRESHOLD;
 use musubi_domain::geometry::PixelSize;
 use musubi_domain::image::{ImageView, MaskBitmap, PixelFormat};
-use musubi_domain::stages::AdapterFailure;
 use musubi_domain::stages::vision::{
     DetectInput, DetectOutput, Detector, InvalidVisionInput, MaskProposal, TextMaskInput,
     VisionError,
@@ -28,7 +27,7 @@ use musubi_domain::tracked::Confidence;
 use crate::comic_detector::{self, COMIC_DETECTOR, INPUT_SIZE};
 use crate::detections::decode;
 use crate::lazy::{InferenceConfig, Lazy, LoadError};
-use crate::model::{Model, ModelError};
+use crate::model::Model;
 use crate::provider::ProviderReport;
 use crate::resize::resize;
 use crate::tensor::TensorView;
@@ -112,13 +111,13 @@ impl ComicTextDetector {
     /// Si el modelo ya está cargado. No carga nada ni espera, ni siquiera a la
     /// carga o a la detección en curso.
     pub fn is_loaded(&self) -> bool {
-        matches!(self.model.loaded(), Some(Ok(_)))
+        self.model.is_loaded()
     }
 
     /// Por qué no se pudo cargar el modelo, o `None` si se cargó o nadie lo ha
     /// pedido todavía. No carga nada ni espera.
     pub fn load_error(&self) -> Option<&LoadError> {
-        self.model.loaded()?.err()
+        self.model.error()
     }
 
     /// Proveedor del modelo, o `None` si no está cargado. No carga nada, pero
@@ -160,7 +159,7 @@ impl Detector for ComicTextDetector {
             ])
             .map_err(|cause| {
                 tracing::warn!(%cause, "falló la detección");
-                VisionError::Inference(failure(&cause))
+                VisionError::Inference(cause.failure())
             })?;
         let detections = decode(&outputs, page, &self.settings).map_err(VisionError::Inference)?;
         Ok(DetectOutput { detections })
@@ -214,17 +213,4 @@ pub(crate) fn prepare(image: &ImageView<'_>) -> Vec<f32> {
 /// Ancho y alto, en ese orden: el modelo devuelve las cajas en la página.
 fn target_sizes(page: PixelSize) -> [i64; 2] {
     [page.width().into(), page.height().into()]
-}
-
-fn failure(error: &ModelError) -> AdapterFailure {
-    match error {
-        ModelError::InvalidInput { .. } | ModelError::IncompatibleContract { .. } => {
-            AdapterFailure::InvalidData
-        }
-        ModelError::Cpu { .. } | ModelError::Fallback { .. } => AdapterFailure::Runtime,
-        ModelError::Missing { .. }
-        | ModelError::NotLocal { .. }
-        | ModelError::Unreadable { .. }
-        | ModelError::FingerprintMismatch { .. } => AdapterFailure::Unavailable,
-    }
 }

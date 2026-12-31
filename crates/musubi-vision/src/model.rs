@@ -4,6 +4,7 @@ use std::io;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use musubi_domain::stages::AdapterFailure;
 use thiserror::Error;
 
 use crate::known::{CheckError, KnownCase};
@@ -72,6 +73,33 @@ pub enum ModelError {
     },
 }
 
+impl ModelError {
+    /// Diagnóstico del dominio.
+    pub(crate) fn failure(&self) -> AdapterFailure {
+        match self {
+            Self::InvalidInput { .. } | Self::IncompatibleContract { .. } => {
+                AdapterFailure::InvalidData
+            }
+            Self::Cpu { .. } | Self::Fallback { .. } => AdapterFailure::Runtime,
+            Self::Missing { .. }
+            | Self::NotLocal { .. }
+            | Self::Unreadable { .. }
+            | Self::FingerprintMismatch { .. } => AdapterFailure::Unavailable,
+        }
+    }
+}
+
+impl FileFailure {
+    /// Error del recurso `id`.
+    pub(crate) fn of(self, id: &'static str) -> ModelError {
+        match self {
+            Self::Missing => ModelError::Missing { id },
+            Self::NotLocal => ModelError::NotLocal { id },
+            Self::Unreadable(kind) => ModelError::Unreadable { id, kind },
+        }
+    }
+}
+
 /// Motor que abre sesiones de un modelo. Aísla ONNX Runtime (§6.4).
 pub(crate) trait InferenceBackend {
     type Session;
@@ -113,13 +141,8 @@ impl Model {
         case: &impl KnownCase,
     ) -> Result<Self, ModelError> {
         let id = spec.id;
-        let failure = |failure| match failure {
-            FileFailure::Missing => ModelError::Missing { id },
-            FileFailure::NotLocal => ModelError::NotLocal { id },
-            FileFailure::Unreadable(kind) => ModelError::Unreadable { id, kind },
-        };
-        let file = LocalFile::open(path).map_err(failure)?;
-        if file.sha256().map_err(failure)? != spec.sha256 {
+        let file = LocalFile::open(path).map_err(|failure| failure.of(id))?;
+        if file.sha256().map_err(|failure| failure.of(id))? != spec.sha256 {
             return Err(ModelError::FingerprintMismatch { id });
         }
         let backend = OnnxBackend::new(runtime, id, file);

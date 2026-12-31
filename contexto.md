@@ -516,6 +516,8 @@ Precisiones de S3.4: cada viñeta detectada es una caja, sin polígono. Dos viñ
 * Japonés vertical con `manga-ocr`. Las reglas por idioma pueden retirar furigana cuando lo identifican con certeza. Se conserva la lectura original para cotejar casos dudosos.
 * Si el OCR de una SFX es dudoso, se añade `LowOcrConfidence` y esa región queda fuera del lote de traducción hasta que el editor confirme o corrija la lectura.
 
+Precisiones de S3.5: no se lee una región cuyo texto decidió el editor ni una `Ignore`. Cada idioma usa solo su lector; si no lo hay, la región queda pendiente. Una SFX es dudosa si su lectura no declara confianza o si no llega a un umbral, provisional hasta S3.6, mientras el editor no la confirme o la corrija. También lo es si el editor despejó o liberó el texto: despejarlo no confirma la lectura (§4.4) y la confianza anterior no se conserva. `LowOcrConfidence` se calcula con esta regla al consultar la región.
+
 **Estilo del texto original (`text_style`, D8).** Se mide en local sobre la imagen de origen y dentro de la máscara de texto, sin enviar nada a un proveedor:
 * color del texto, y color y grosor del contorno si lo hay;
 * altura de los caracteres, rotación, alineación y grosor del trazo;

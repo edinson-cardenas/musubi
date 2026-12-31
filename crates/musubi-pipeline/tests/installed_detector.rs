@@ -84,7 +84,8 @@ fn the_settings_of_the_fingerprint_are_the_ones_of_the_detector() {
             .run_blocking(&mut project, &RunOptions::default(), None)
             .unwrap();
         assert_eq!((report.failed, report.model_unavailable), (0, 0));
-        assert_eq!(orchestrator.model_failure(StageKind::Detect), None);
+        let failure = orchestrator.model_failure(StageKind::Detect, SourceLanguage::Japanese);
+        assert_eq!(failure, None);
         (report.executed, confidences(&project))
     };
     let (_, all) = run(0.3);
@@ -120,6 +121,8 @@ fn a_detector_with_other_settings_is_rejected() {
         .run_blocking(&mut project, &RunOptions::default(), None)
         .unwrap();
     assert_eq!((report.failed, report.model_unavailable), (0, 1));
-    let failure = other.model_failure(StageKind::Detect).unwrap();
+    let failure = other
+        .model_failure(StageKind::Detect, SourceLanguage::Japanese)
+        .unwrap();
     assert_eq!(failure.kind(), ModelFailureKind::NotInstalled);
 }

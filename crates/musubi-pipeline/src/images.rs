@@ -20,6 +20,8 @@
 //! * Unos 91 MiB por cada tarea de `panels_order` (`musubi_vision::panels`).
 //! * Unos 92 MiB por cada tarea de `classify` (`musubi_vision::classify`), más las dos
 //!   máscaras que lee: hasta 128 MiB cada una, como la de `bubble_seg`.
+//! * Unos 480 MiB de los modelos de `ocr`, cargados mientras dure el lector, y unos
+//!   4 MiB por lectura (`musubi_vision::MangaOcr`). Sus unidades van de una en una.
 //!
 //! También se conservan las detecciones de esas páginas, de unos 100 KiB como mucho.
 //!

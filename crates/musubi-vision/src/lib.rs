@@ -7,6 +7,7 @@
 //!
 //! - [`comic_detector`]: cajas de globos y textos.
 //! - [`manga_ocr`]: codificador, atención cruzada y paso del descodificador.
+//! - [`MangaOcr`]: adaptador de esos tres modelos, con carga diferida.
 //! - [`detector`]: adaptador del dominio, con carga diferida y máscara de texto.
 //! - [`ClassicBubbleSegmenter`]: interior de los globos, sin modelo.
 //! - [`ClassicPanelDetector`]: viñetas, sin modelo.
@@ -32,6 +33,7 @@ mod detections;
 mod known;
 mod lazy;
 mod model;
+mod ocr;
 mod onnx;
 mod panels;
 mod provider;
@@ -51,6 +53,7 @@ pub use detector::ComicTextDetector;
 pub use known::{CheckError, Mismatch};
 pub use lazy::{InferenceConfig, LoadError, default_threads};
 pub use model::{Model, ModelError, ModelSpec};
+pub use ocr::{MangaOcr, MangaOcrFiles};
 pub use panels::{ClassicPanelDetector, PANELS_VERSION};
 pub use provider::{AssignedNodes, AttemptError, Provider, ProviderReport, UnknownProvider};
 pub use runtime::{ONNXRUNTIME_SHA256, Runtime, RuntimeError};

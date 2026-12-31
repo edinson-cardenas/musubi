@@ -173,6 +173,11 @@ fn what_blocks_the_publication_goes_first() {
         // El doble de `translate` marca estas regiones con una lectura dudosa.
         region.issues_mut().clear();
         region.issues_mut().insert(Issue::Flag(LlmFlag::Wordplay));
+        let reading = region.source_text().value().unwrap().clone();
+        let _ = region.source_text_mut().propose(
+            Proposal::new(reading, AutomaticProvenance::Model)
+                .with_confidence(Confidence::new(0.9).unwrap()),
+        );
     });
     desk.chain.edit_region(last, |region| {
         region.issues_mut().clear();
@@ -478,6 +483,36 @@ fn approving_confirms_a_doubtful_reading_only_with_something_to_judge_it() {
     desk.edit_region(sfx, RegionEdit::Translation(OptionalFieldEdit::Clear));
     desk.run();
     set_only_issue(&mut desk, sfx, doubt);
+    assert_pending(&desk, sfx, true);
+    assert_approved(&mut desk, sfx, false);
+}
+
+/// Despejar el texto de una SFX no confirma su lectura (§4.4), aunque ninguna etapa haya
+/// guardado la duda.
+#[test]
+fn approving_a_cleared_reading_needs_something_to_judge_it() {
+    let clear_text = || RegionEdit::SourceText(OptionalFieldEdit::Clear);
+    let cleared = |translated: bool| {
+        let mut desk = Desk::new();
+        let sfx = desk.chain.label(0);
+        desk.edit_region(sfx, clear_text());
+        if !translated {
+            retract_translation(&mut desk, sfx);
+        }
+        desk.chain
+            .edit_region(sfx, |region| region.issues_mut().clear());
+        assert_pending(&desk, sfx, true);
+        (desk, sfx)
+    };
+    let (mut desk, sfx) = cleared(true);
+    assert_approved(&mut desk, sfx, false);
+
+    let (mut desk, sfx) = cleared(false);
+    assert_approved(&mut desk, sfx, true);
+
+    // El editor la quiere vacía, y al aprobarla lo confirma.
+    let (mut desk, sfx) = cleared(false);
+    desk.edit_region(sfx, RegionEdit::Translation(OptionalFieldEdit::Clear));
     assert_pending(&desk, sfx, true);
     assert_approved(&mut desk, sfx, false);
 }

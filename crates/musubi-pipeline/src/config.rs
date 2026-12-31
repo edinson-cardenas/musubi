@@ -11,6 +11,9 @@
 //! ([`PipelineConfig::text_mask_version`]). Las dos salen de `musubi-vision`, como
 //! las de `bubble_seg`, `panels_order` y `classify`.
 //!
+//! `ocr` tiene un lector por idioma de origen ([`PipelineConfig::ocr_reader`]). Solo
+//! entra en la huella el del capítulo. La versión de la etapa cubre lo que comparten.
+//!
 //! Ningún `Debug` muestra claves ni valores de los ajustes, la familia
 //! tipográfica ni el destino.
 
@@ -19,9 +22,9 @@ use std::fmt;
 use std::num::NonZeroUsize;
 
 use musubi_domain::stages::translation::ProviderTarget;
-use musubi_domain::{Fingerprint, StageKind};
+use musubi_domain::{Fingerprint, SourceLanguage, StageKind};
 use musubi_vision::detector::{DetectionSettings, TEXT_MASK_VERSION};
-use musubi_vision::{BUBBLE_SEG_VERSION, CLASSIFY_VERSION, PANELS_VERSION};
+use musubi_vision::{BUBBLE_SEG_VERSION, CLASSIFY_VERSION, PANELS_VERSION, manga_ocr};
 
 /// Error de construcción de la configuración.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -201,6 +204,7 @@ pub struct PipelineConfig {
     versions: BTreeMap<StageKind, StageVersion>,
     detection: DetectionSettings,
     text_mask_version: String,
+    ocr_readers: BTreeMap<SourceLanguage, String>,
     stage_settings: BTreeMap<StageKind, StageSettings>,
     typography: TypographyConfig,
     limits: ConcurrencyLimits,
@@ -261,6 +265,23 @@ impl PipelineConfig {
 
     pub fn set_text_mask_version(&mut self, version: impl Into<String>) -> &mut Self {
         self.text_mask_version = version.into();
+        self
+    }
+
+    /// Identidad del lector de un idioma: versión del algoritmo y huellas de sus
+    /// modelos y su vocabulario. `None` si no hay lector. En la huella de `ocr` solo
+    /// entra la del idioma del capítulo: añadir o cambiar el lector de otro no deja
+    /// nada obsoleto.
+    pub fn ocr_reader(&self, language: SourceLanguage) -> Option<&str> {
+        self.ocr_readers.get(&language).map(String::as_str)
+    }
+
+    pub fn set_ocr_reader(
+        &mut self,
+        language: SourceLanguage,
+        identity: impl Into<String>,
+    ) -> &mut Self {
+        self.ocr_readers.insert(language, identity.into());
         self
     }
 
@@ -350,6 +371,7 @@ impl Default for PipelineConfig {
             versions,
             detection: DetectionSettings::default(),
             text_mask_version: TEXT_MASK_VERSION.to_owned(),
+            ocr_readers: BTreeMap::from([(SourceLanguage::Japanese, manga_ocr::identity())]),
             stage_settings: BTreeMap::new(),
             typography: TypographyConfig::default(),
             limits: ConcurrencyLimits::default(),

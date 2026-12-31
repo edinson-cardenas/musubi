@@ -112,7 +112,7 @@ El pico de memoria con los cuatro abiertos y en uso fue de 673 MiB. Los tiempos 
 - Límites del adaptador: un lado de más de 65 536 px es un error de esa página, y una caja de más de 16 Mpx, o con un lado de más de 65 536 px, se queda sin máscara. La memoria del redimensionado depende de la salida y no del alto de la página. Son límites técnicos; la ingesta siguió aceptando esas páginas hasta S3.4.
 - El borde del globo o de la viñeta que corta la caja se quita de la máscara si está separado del texto. Si no se distingue con seguridad, se conserva y la máscara es `Provisional`.
 - Cada página se decodifica normalmente una vez: sus unidades se terminan antes de soltar su imagen. Se repite si una detección nueva mueve cajas o si hay que releer el capítulo.
-- El proveedor activo se registra al abrir el modelo y si pasa a CPU. Lo comprueba `musubi-cli/tests/detect.rs`. Para el OCR queda en S3.5.
+- El proveedor activo se registra al abrir el modelo y si pasa a CPU. Lo comprueba `musubi-cli/tests/detect.rs`. S3.5 lo comprueba también para el OCR.
 
 **Imagen de prueba.** `color.png` (SHA-256 `53976fcc05a9f777e562e231643812ccea36c7aa549cec437d66b76c027449c3`) es un dibujo propio hecho con la misma fuente que las de S3.1. No sale de ninguna obra.
 
@@ -260,6 +260,76 @@ Acierto es un IoU de 0,9 o más; en las viñetas sin marco, de 0,6.
 - Si el editor fija un tipo, se ejecuta y después lo libera, la duda no se conoce hasta la siguiente ejecución. Mientras tanto la región no se limpia.
 - S4.2, S5.3 y S6.4: los requisitos sobre `can_clean`, la duda de `classify` y las etapas vigentes están en el plan.
 - S3.6: el coste por región crece con la página, porque se vuelve a planificar tras cada confirmación, y cada región lee de nuevo sus dos máscaras y las detecciones. Solo se nota con miles de regiones.
+
+## S3.5 OCR japonés
+
+**Estado.** Verificada con textos dibujados. El umbral de lectura dudosa es provisional y está sin calibrar. El acierto con páginas japonesas reales se mide en S3.6, cuando haya un capítulo japonés anotado.
+
+Verificación del 2026-12-31 en el mismo equipo que S3.1. Implementaron `vision-ingest` (lector) y `pipeline-cli` (etapa y CLI). No hay dependencias nuevas ni cambios en el contrato de dominio.
+
+**Lector** (`crates/musubi-vision/src/ocr.rs`).
+
+- Recorta la caja con un margen del 5 % de su lado menor, sin salir de la página, y la lee con los tres modelos y el vocabulario comprobados en S3.1. No usa el polígono.
+- Elige en cada paso el carácter más probable. La configuración original del modelo explora cuatro lecturas y prohíbe repetir tres caracteres seguidos, lo que estropea «ハハハハ» o «……». Sin esa prohibición lee lo mismo y tarda más.
+- La confianza es la media geométrica de las probabilidades de los tokens, con el de fin. No cuenta el de inicio, que el modelo repite siempre al empezar con probabilidad casi 1 y que favorecía a los textos cortos. Es 0 si la lectura llega al límite de 299 sin terminar.
+- El texto se guarda tal cual. No hay reglas de furigana: el modelo ya lo omite y las 48 muestras con furigana se leyeron bien. Por eso no hay lectura previa que conservar. Si un lector futuro corrigiera el texto, la etapa lo rechaza hasta que el proyecto tenga dónde guardar el original.
+
+**Etapa** (`crates/musubi-pipeline/src/ocr.rs`).
+
+- Guarda texto, origen y confianza. No lee lo que decidió el editor ni las regiones que siguen descartadas. Si el editor libera el texto o cambia el tipo, se vuelve a leer.
+- Si no se lee nada, retira la propuesta automática anterior. Un texto humano liberado se conserva hasta que otra propuesta lo reemplace.
+- La huella incluye la imagen, la geometría, el idioma y el lector de ese idioma, con las huellas de sus modelos. Añadir el lector de inglés no deja obsoleto nada japonés.
+- Sin lector para el idioma, la región queda pendiente y la CLI lo explica. Nunca se usa el de otro idioma. Si hay lector pero la configuración no tiene su identidad, la etapa rechaza la lectura en vez de guardarla con una huella incompleta.
+- `LowOcrConfidence` se calcula al consultar la región: una SFX con lectura de confianza menor que 0,85, o sin ella, mientras el editor no la confirme o la corrija. Despejar el texto no la confirma (decisión del usuario del 2026-12-24): como la confianza anterior no se conserva, toda SFX con el texto despejado sigue en la cola hasta que se escriba el texto o se apruebe con una traducción, o con la traducción despejada a propósito. La marca entra en la huella del guion. `is_unconfirmed_sfx` es la regla única para S5.4.
+- La CLI registra el proveedor de los modelos y no muestra lo leído ni con `RUST_LOG=trace`.
+
+**Medida.** Muestras dibujadas con varias fuentes, en vertical y en horizontal. Los conjuntos 1 y 2 tienen 282 con texto y 48 sin texto japonés cada uno. El CER iguala el ancho de los signos con NFKC en las dos partes y no cuenta los espacios (véase «Pendiente»). Las muestras y las herramientas no se guardan en el repositorio. Los valores conocidos de las pruebas se calculan con `scripts/reference-models.py`, con Pillow 13.0.0 y PyTorch 2.16.0.
+
+| Conjunto | CER | Lecturas exactas |
+|---|---|---|
+| 1, Musubi y PyTorch con la misma descodificación | 0,35 % | 275 de 282 |
+| 1, PyTorch con la configuración original | 1,11 % | 264 de 282 |
+| 2, Musubi | 0,56 % | 270 de 282 |
+| 2 degradado: letra de 5 a 14 px, desenfoque y JPEG | 10,45 % | 182 de 282 |
+
+- En el conjunto 1 las 330 lecturas son idénticas a las de PyTorch. En los demás no se comparó.
+- Con las cajas del detector, sobre 57 muestras: en 5 no hubo caja válida; de las otras 52, 45 lecturas exactas y un CER de 5,9 %. En los 7 fallos la caja incluía texto vecino y la confianza fue alta.
+- Margen: con cajas algo desajustadas, el CER es de 0,28, 0,41, 0,76 y 2,28 % con 0, 5, 10 y 20 %. Con cajas exactas, 0,83, 0,28, 0,28 y 1,31 %.
+- Lecturas que quedan por debajo de cada umbral. Los textos de 1 a 3 caracteres se miden aparte porque son los más parecidos a una onomatopeya:
+
+| Muestras | Lecturas | 0,75 | 0,80 | **0,85** | 0,90 |
+|---|---|---|---|---|---|
+| Conjuntos 1 y 2 | 88 sin ningún texto | 82 | 87 | 88 | 88 |
+| | 545 correctas | 2 | 2 | 2 | 4 |
+| | 19 erróneas | 0 | 2 | 3 | 6 |
+| 2 degradado | 182 correctas | 1 | 1 | 4 | 13 |
+| | 100 erróneas | 40 | 49 | 62 | 76 |
+| 1 a 3 caracteres | 140 correctas | 5 | 5 | 8 | 11 |
+| | 23 erróneas | 11 | 16 | 19 | 20 |
+| 1 a 3 caracteres, degradados | 89 correctas | 13 | 13 | 15 | 24 |
+| | 66 erróneas | 53 | 59 | 62 | 65 |
+
+- 0,85 es el menor de los cuatro que marca todos los recortes sin texto. Se eligió viendo todas las muestras, sin una evaluación aparte.
+- Tiempo por texto en CPU, con el equipo libre y 162 lecturas en tres rondas: mediana de 0,25 s, el 90 % por debajo de 0,3 s y un máximo de 2,9 s. La primera tarda entre 1,2 y 1,5 s porque carga los modelos. Agotar el límite cuesta unos 3 s, y con el equipo saturado se midieron 14 s.
+- Memoria: los modelos ocupan unos 480 MiB y cada lectura reserva 4 MiB, o unos 11 si el modelo se queda repitiendo, también con un recorte de 6500 × 6500.
+- Errores introducidos a propósito en copias: se detectan los 42 del lector y 35 de los 38 de la etapa y la CLI. Los otros tres son pasar otro umbral al calcular la huella del guion, que hoy es una constante, y dos segundas barreras que la ejecución ya cubre: la cancelación tras leer y liberar el texto antes de proponer.
+- Capítulo real `cap-01`, en inglés, en una copia y solo con recuentos: la orden termina con 0 y sin fallos, y los textos quedan a la espera de su lector.
+- Código final: 1457 pruebas correctas, 0 fallos y 15 omitidas. Formato, Clippy, documentación y Cargo Deny correctos. El grafo de `cargo metadata --locked` cumple §3.1 y `Cargo.lock` no cambia.
+
+**Revisiones.** `spec-conformance`, `rust-quality`, `test-qa` y `security-privacy`. En la primera ronda, la especificación no aprobó: despejar el texto de una SFX quitaba la duda. Calidad pidió rechazar un lector sin identidad en la configuración y no contar el token de inicio en la confianza, lo que obligó a medir de nuevo el umbral. Pruebas y seguridad aprobaron con mejoras menores: valores conocidos reproducibles, buscar también rutas en el registro y leer el vocabulario una sola vez y con límite. Tras corregirlo, las cuatro aprueban.
+
+**Pendiente.**
+- S3.6: medir el CER y calibrar el umbral con páginas japonesas reales, letra manuscrita y onomatopeyas dibujadas. No hay todavía un capítulo japonés anotado.
+- S3.6: el modelo escribe siempre `!?` y `...`, nunca `！？` ni `…`. Con la comparación actual, en NFC, el CER del conjunto 1 pasa de 0,35 a 4,69 % sin que haya leído nada peor. El usuario debe decidir si el ancho de los signos cuenta antes de medir.
+- La confianza no detecta un kanji cambiado por otro parecido, que es lo que ocurre con los que no están en el vocabulario, ni una caja que incluye texto vecino. A veces falla el número exacto de sílabas repetidas.
+- Una SFX en la que no se lee nada queda sin texto y sin incidencia propia. Su bloqueo al publicar se define en S6.4.
+- S5.3 y S5.4: qué recibe la pasada A de una SFX dudosa o de una región sin texto, si una SFX sugerida por el modelo de lenguaje cuenta como tal y si aprobar una SFX traducida a mano confirma su lectura en el guion.
+- Las lecturas se hacen de una en una y no se pueden cancelar a mitad.
+- Los 8 recortes con texto latino se leen con confianza alta: no se detectan como dudosos.
+- Un globo con confianza muy baja no genera incidencia, porque §6.4 solo la pide para las SFX. Decidirlo en S3.6 con datos.
+- S4.1: dar una sola vez la ruta de ONNX Runtime, que hoy va en los archivos del detector y en los del OCR.
+- Varias constantes públicas de `manga_ocr` no se usan fuera del crate. Reducirlas obliga a rehacer la documentación de S3.1.
+- S7.4: DirectML y CUDA. En S3.1 el descodificador tardaba el doble con DirectML.
 
 ## Velocidad: medida y apertura de proyectos
 

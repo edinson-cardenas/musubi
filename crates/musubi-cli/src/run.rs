@@ -286,8 +286,14 @@ impl Request {
             session.inform(format_args!("Borrador exportado a {}", saved.display()));
         }
         let mut lacks_requested = false;
-        for stage in without_model {
-            lacks_requested |= self.explain_model(session, stage);
+        if !without_model.is_empty() {
+            let language = project
+                .chapter()
+                .map_err(PipelineError::from)?
+                .source_language;
+            for stage in without_model {
+                lacks_requested |= self.explain_model(session, stage, language);
+            }
         }
         if !too_large.is_empty() {
             show_too_large(session, &too_large, progress.pages.as_deref());
@@ -306,14 +312,24 @@ impl Request {
     }
 
     /// Explica por qué no se ejecutó una etapa que necesita su modelo y dice si
-    /// es un error. Que falte por instalar o no exista para la plataforma no lo
-    /// es, como cualquier etapa no disponible, salvo que se pida un intervalo.
-    fn explain_model(&self, session: &mut Session<'_>, stage: StageKind) -> bool {
-        let failure = session.orchestrator.model_failure(stage);
+    /// es un error. Que falte por instalar o no exista para la plataforma o el
+    /// idioma no lo es, como cualquier etapa no disponible, salvo que se pida un
+    /// intervalo.
+    fn explain_model(
+        &self,
+        session: &mut Session<'_>,
+        stage: StageKind,
+        language: SourceLanguage,
+    ) -> bool {
+        let failure = session.orchestrator.model_failure(stage, language);
         let kind = failure.as_ref().map(ModelFailure::kind);
         let expected = matches!(
             kind,
-            Some(ModelFailureKind::NotInstalled | ModelFailureKind::UnsupportedPlatform)
+            Some(
+                ModelFailureKind::NotInstalled
+                    | ModelFailureKind::UnsupportedPlatform
+                    | ModelFailureKind::UnsupportedLanguage
+            )
         );
         let is_requested = self.options.from.is_some() || self.options.until.is_some();
         let cause = failure.map_or_else(
@@ -412,6 +428,7 @@ const fn model_advice(kind: Option<ModelFailureKind>) -> &'static str {
              ahí: seguirá donde se quedó."
         }
         Some(ModelFailureKind::UnsupportedPlatform) => "",
+        Some(ModelFailureKind::UnsupportedLanguage) => " Lo demás quedó guardado.",
         Some(ModelFailureKind::Other) | None => {
             " Lo demás quedó guardado. Cuando lo resuelvas, repite la orden: seguirá donde se quedó."
         }
