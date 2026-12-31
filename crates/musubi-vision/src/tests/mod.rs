@@ -11,6 +11,7 @@ mod files;
 mod known;
 mod lazy;
 mod models;
+mod ocr;
 mod outline;
 mod panels;
 mod resize;

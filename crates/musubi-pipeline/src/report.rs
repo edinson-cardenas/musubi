@@ -27,8 +27,8 @@ pub enum UnitOutcome {
     /// No se despachó: una dependencia no está vigente o, en una remota, sus
     /// entradas siguieron cambiando antes de cada envío.
     Blocked,
-    /// Falta el modelo de su etapa. La unidad queda como estaba y se ejecuta
-    /// cuando esté disponible.
+    /// Falta el modelo de su etapa o no hay ninguno para el idioma. La unidad queda como
+    /// estaba y se ejecuta cuando esté disponible.
     ModelUnavailable,
     /// Etapa remota sin consentimiento; queda pendiente.
     PendingConsent,

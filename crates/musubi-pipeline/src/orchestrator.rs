@@ -44,8 +44,8 @@ use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
-use musubi_domain::StageKind;
 use musubi_domain::stages::ingest::Ingestor;
+use musubi_domain::{SourceLanguage, StageKind};
 use musubi_store::Project;
 use musubi_vision::{ClassicBubbleSegmenter, ClassicPanelDetector, HeuristicClassifier};
 
@@ -60,7 +60,7 @@ use crate::effective_classification::EffectiveClassificationStage;
 use crate::fingerprint::{STAGE_ORDER, compute_plan};
 use crate::import::check_no_missing_pages;
 use crate::interval::check_options;
-use crate::models::{DetectorFiles, InstalledDetect, ModelFailure};
+use crate::models::{DetectorFiles, InstalledDetect, InstalledOcr, ModelFailure, OcrFiles};
 use crate::panels_order::PanelsOrderStage;
 use crate::progress::ProgressSink;
 use crate::report::RunReport;
@@ -249,9 +249,21 @@ impl Orchestrator {
             .register(EffectiveClassificationStage)
     }
 
-    /// Por qué no se puede usar el modelo de una etapa, si su ejecutor lo sabe.
-    pub fn model_failure(&self, stage: StageKind) -> Option<ModelFailure> {
-        self.registry.driver(stage)?.model_failure()
+    /// Registra `ocr` con los lectores instalados. Como [`Self::register_detector`], no
+    /// abre los archivos ni comprueba que estén. Un capítulo en un idioma sin lector se
+    /// queda con sus textos pendientes.
+    pub fn register_ocr(&mut self, files: OcrFiles) -> &mut Self {
+        self.register(InstalledOcr::new(files))
+    }
+
+    /// Por qué no se puede usar el modelo de una etapa en un capítulo de ese idioma, si
+    /// su ejecutor lo sabe.
+    pub fn model_failure(
+        &self,
+        stage: StageKind,
+        language: SourceLanguage,
+    ) -> Option<ModelFailure> {
+        self.registry.driver(stage)?.model_failure(language)
     }
 
     /// Planifica el proyecto sin ejecutar ninguna unidad.

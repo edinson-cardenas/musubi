@@ -5,6 +5,10 @@ mod support;
 use std::fs;
 use std::path::Path;
 
+use musubi_pipeline::{
+    EditorialCommand, FieldEdit, OptionalFieldEdit, Orchestrator, PipelineConfig, RegionEdit,
+    RegionKind,
+};
 use support::*;
 
 fn inspect(workspace: &Workspace, path: &Path, page: Option<&str>) -> Output {
@@ -54,6 +58,36 @@ fn it_shows_the_chapter_and_each_page_without_changing_them() {
 
     assert!(workspace.take_log().is_empty(), "no ejecuta etapas");
     assert_eq!(revisions(), before);
+}
+
+/// Una onomatopeya que nadie confirmó. Su texto no se muestra.
+#[test]
+fn a_doubtful_reading_is_shown_without_its_text() {
+    let workspace = Workspace::new();
+    let arguments = with(workspace.create(), &["--until", "ocr"]);
+    assert_eq!(workspace.musubi(&arguments).code, 0);
+    let shown = || inspect(&workspace, &workspace.project(), None).out;
+    let doubtful = "lectura dudosa";
+    assert!(!shown().contains(doubtful));
+    let edit = |edit| {
+        let mut project = musubi_pipeline::open_project(&workspace.project()).unwrap();
+        let region = project.load().unwrap().0.pages[0].regions[0].id();
+        let command = EditorialCommand::EditRegion { region, edit };
+        let seen = project.revisions().unwrap();
+        Orchestrator::new(PipelineConfig::default())
+            .edit(&mut project, &command, &seen)
+            .unwrap();
+    };
+    edit(RegionEdit::Kind(FieldEdit::Set(RegionKind::SfxFloating)));
+    let found = shown();
+    assert!(found.contains("lectura dudosa (1)"), "{found}");
+    assert!(
+        found.contains("página 1, región 1: pendiente, lectura dudosa"),
+        "{found}"
+    );
+    assert!(!found.contains(SCRIPT), "{found}");
+    edit(RegionEdit::SourceText(OptionalFieldEdit::Confirm));
+    assert!(!shown().contains(doubtful));
 }
 
 #[test]

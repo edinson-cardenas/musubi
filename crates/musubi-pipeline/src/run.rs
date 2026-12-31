@@ -107,6 +107,8 @@ struct Dependency {
 struct Candidate {
     plan: UnitPlan,
     blocked: bool,
+    /// Se puede despachar aunque falte el modelo de la etapa.
+    skips_model: bool,
     dependencies: Vec<Dependency>,
 }
 
@@ -158,8 +160,9 @@ pub(crate) struct Run<'a> {
     report: ReportBuilder,
     attempts: BTreeMap<UnitKey, Attempts>,
     /// Etapa y forma de alcance de las unidades a las que les falta el modelo.
-    /// Las que comparten ambas hacen el mismo trabajo y fallarían igual. Otra
-    /// forma puede no necesitarlo, como la máscara de texto en `detect`.
+    /// Las que comparten ambas hacen el mismo trabajo y fallarían igual, salvo las que
+    /// se omiten ([`Planner::skips_model`]). Otra forma puede no necesitarlo, como la
+    /// máscara de texto en `detect`.
     without_model: Vec<(StageKind, Discriminant<UnitScope>)>,
     images: Arc<PageImages>,
     stop: Option<Stop>,
@@ -422,6 +425,7 @@ impl<'a> Run<'a> {
             return Some(Candidate {
                 plan,
                 blocked: false,
+                skips_model: false,
                 dependencies: Vec::new(),
             });
         }
@@ -447,6 +451,7 @@ impl<'a> Run<'a> {
         Some(Candidate {
             plan,
             blocked,
+            skips_model: planner.skips_model(key),
             dependencies,
         })
     }
@@ -589,7 +594,7 @@ impl<'a> Run<'a> {
         }
         if candidate.blocked {
             Disposition::Blocked
-        } else if self.without_model.contains(&model_user(&unit.key)) {
+        } else if !candidate.skips_model && self.without_model.contains(&model_user(&unit.key)) {
             Disposition::Settled(UnitOutcome::ModelUnavailable)
         } else {
             Disposition::Ready
@@ -811,7 +816,8 @@ impl<'a> Run<'a> {
         Ok(Task {
             pages: unit_pages(key, &snapshot.content),
             // Las marcas de obsolescencia dependen del idioma y la guía del
-            // capítulo. Leerlo no impide ejecutar dos unidades a la vez.
+            // capítulo. Exigirlo aquí no cuenta como alcance compartido: solo los de
+            // `scopes` impiden ejecutar dos unidades a la vez.
             precondition: snapshot
                 .revisions
                 .expect_pipeline(scopes.iter().copied().chain([RevisionScope::Chapter]))?,
@@ -1276,7 +1282,9 @@ const fn reads_own_page(stage: StageKind) -> bool {
 /// obliga a recalcular la huella antes de confirmar.
 ///
 /// * `Detect`, `BubbleSeg`, `PanelsOrder` y `Classify` leen su página.
-/// * `Ocr` lee además el idioma de origen del capítulo.
+/// * `Ocr` lee además el idioma de origen del capítulo. Como comparten ese alcance, sus
+///   unidades van de una en una. Es intencional: cada modelo atiende sus ejecuciones de
+///   una en una, así que otro hilo esperaría casi siempre.
 /// * El resto lee el guion de todas las páginas, o depende de la biblia, que
 ///   lo lee: todas las páginas y el capítulo.
 fn unit_revision_scopes(key: &UnitKey, content: &ChapterContent) -> BTreeSet<RevisionScope> {

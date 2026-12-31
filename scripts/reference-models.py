@@ -10,10 +10,12 @@ No usa los archivos ONNX: sus resultados sirven para comprobarlos. Uso:
 
 <detector> contiene config.json, preprocessor_config.json y model.safetensors de ogkalu/comic-text-and-bubble-detector,
 <manga-ocr> contiene config.json, pytorch_model.bin y vocab.txt de kha-white/manga-ocr-base, en las
-revisiones de models/manifest.toml (comprueba la huella de los pesos), y <imágenes>, page.png, color.png y vertical.png. Escribe un JSON.
+revisiones de models/manifest.toml (comprueba la huella de los pesos), y <imágenes>, page.png, color.png y vertical.png. Escribe un JSON:
+lo que va en reference.json y, en ocr_crops, los valores que están en src/tests/ocr.rs de musubi-vision.
 """
 import hashlib
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -27,6 +29,10 @@ WEIGHTS = {
     "model.safetensors": "037930a861e67870eb345be01b28cc70d7e2b7956528e48ee0ebdb0c093df80d",
     "pytorch_model.bin": "c63e0bb5b3ff798c5991de18a8e0956c7ee6d1563aca6729029815eda6f5c2eb",
 }
+
+# Cajas de color.png, en x, y, ancho y alto: dos globos, una onomatopeya y un fondo sin texto.
+CROPS = [(255.5, 88.25, 105.25, 134.25), (88, 488, 72, 130), (250, 526, 144, 78), (170, 20, 55, 350)]
+MARGIN = 0.05
 
 
 def verify(directory: str, name: str) -> None:
@@ -120,11 +126,44 @@ def ocr(directory: str, image: Path) -> dict:
     }
 
 
+def ocr_crops(directory: str, path: Path) -> list[dict]:
+    """Recorte, preproceso, lectura voraz y confianza de cada caja."""
+    model = VisionEncoderDecoderModel.from_pretrained(directory).eval()
+    vocabulary = Path(directory, "vocab.txt").read_text(encoding="utf-8").split("\n")
+    image = Image.open(path)
+    assert image.mode == "RGB"
+    found = []
+    for x, y, width, height in CROPS:
+        margin = MARGIN * min(width, height)
+        left, top = max(0, math.floor(x - margin)), max(0, math.floor(y - margin))
+        right, bottom = min(image.width, math.ceil(x + width + margin)), min(image.height, math.ceil(y + height + margin))
+        gray = image.crop((left, top, right, bottom)).convert("L")
+        # Primero en horizontal, como Musubi (véase detector).
+        plane = np.asarray(gray.resize((224, gray.height), Image.Resampling.BILINEAR).resize((224, 224), Image.Resampling.BILINEAR))
+        pixels = torch.from_numpy((plane.astype(np.float32) / 255 - 0.5) / 0.5).expand(1, 3, -1, -1)
+        ids, logs = [2], []
+        with torch.no_grad():
+            encoded = model.encoder(pixels).last_hidden_state
+            while ids[-1] != 3 and len(ids) < 300:
+                logits = model.decoder(input_ids=torch.tensor([ids]), encoder_hidden_states=encoded).logits[0, -1]
+                ids.append(int(logits.argmax()))
+                logs.append(float(logits.double().log_softmax(-1)[ids[-1]]))
+        # El modelo repite al empezar el token de inicio, que no cuenta.
+        counted = logs[1:] if ids[1] == 2 else logs
+        found.append({
+            "box": [x, y, width, height],
+            "plane_sha256": hashlib.sha256(plane.tobytes()).hexdigest(),
+            "text": "".join(vocabulary[i] for i in ids if i >= 15),
+            "confidence": math.exp(sum(counted) / len(counted)) if ids[-1] == 3 else 0.0,
+        })
+    return found
+
+
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     images = Path(sys.argv[3])
     verify(sys.argv[1], "model.safetensors")
     verify(sys.argv[2], "pytorch_model.bin")
     with torch.no_grad():
-        result = {"detector": detector(sys.argv[1], images / "page.png", images / "color.png"), "ocr": ocr(sys.argv[2], images / "vertical.png")}
+        result = {"detector": detector(sys.argv[1], images / "page.png", images / "color.png"), "ocr": ocr(sys.argv[2], images / "vertical.png"), "ocr_crops": ocr_crops(sys.argv[2], images / "color.png")}
     print(json.dumps(result, ensure_ascii=False, indent=1))

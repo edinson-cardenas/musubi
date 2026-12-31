@@ -714,14 +714,14 @@ fn regions_created_by_detection_get_their_unit_in_the_same_run() {
 #[test]
 fn a_local_unit_has_a_bounded_number_of_attempts() {
     let mut fx = fixture();
-    let r1 = fx.region_ids[0];
+    let r2 = fx.region_ids[1];
     let root = fx.root.clone();
     let attempts = AtomicUsize::new(0);
     let ocr = TestDriver::new(StageKind::Ocr, move |input| {
-        if input.unit.scope == UnitScope::Region(r1) {
+        if input.unit.scope == UnitScope::Region(r2) {
             let attempt = attempts.fetch_add(1, Ordering::SeqCst);
             edit_from_another_opening(&root, |writer| {
-                writer.update_region(r1, |region| {
+                writer.update_region(r2, |region| {
                     region.geometry_mut().set_by_human(
                         RegionGeometry::from_bbox(rect(100.0 + attempt as f32, 90.0, 80.0, 70.0)),
                         None,
@@ -741,7 +741,7 @@ fn a_local_unit_has_a_bounded_number_of_attempts() {
     assert_eq!(ocr.calls(), 4, "tres intentos y la otra región");
     assert_eq!(report.discarded, 1);
     assert_eq!(report.units.len(), 2, "un resultado por unidad");
-    assert_eq!(fx.unit_status(StageKind::Ocr, UnitScope::Region(r1)), None);
+    assert_eq!(fx.unit_status(StageKind::Ocr, UnitScope::Region(r2)), None);
 }
 
 /// La detección de una página archiva una nota anclada en otra y avanza su

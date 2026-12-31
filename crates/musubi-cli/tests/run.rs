@@ -496,6 +496,7 @@ fn each_model_failure_has_its_code_and_its_advice() {
         (NotInstalled, 0, here),
         (Damaged, 1, here),
         (UnsupportedPlatform, 0, "\n"),
+        (UnsupportedLanguage, 0, " Lo demás quedó guardado.\n"),
         (NotLocal, 1, " Copia Musubi y su carpeta models a un disco"),
         (Other, 1, " Lo demás quedó guardado."),
     ] {

@@ -39,6 +39,25 @@ fn fingerprints_match_the_manifest() {
     }
 }
 
+/// Cambiar cualquier archivo cambia la huella de la etapa.
+#[test]
+fn the_ocr_identity_has_its_version_and_every_file() {
+    let manifest = manifest();
+    let models = manifest["model"].as_array().unwrap();
+    let ids = [
+        "manga-ocr-encoder",
+        "manga-ocr-cross-kv",
+        "manga-ocr-decoder-step",
+        "manga-ocr-vocabulary",
+    ];
+    let files = ids.map(|id| {
+        let entry = models.iter().find(|model| model["id"].as_str() == Some(id));
+        entry.unwrap()["sha256"].as_str().unwrap()
+    });
+    let expected = format!("{} {}", manga_ocr::MANGA_OCR_VERSION, files.join(" "));
+    assert_eq!(manga_ocr::identity(), expected);
+}
+
 #[test]
 #[cfg(all(windows, target_arch = "x86_64"))]
 fn library_fingerprint_matches_the_manifest() {
@@ -102,4 +121,10 @@ fn ocr_matches_its_configuration() {
     assert_eq!(tokens[manga_ocr::PADDING_TOKEN as usize], "[PAD]");
     assert_eq!(tokens[manga_ocr::START_TOKEN as usize], "[CLS]");
     assert_eq!(tokens[manga_ocr::END_TOKEN as usize], "[SEP]");
+    // Los demás son un carácter cada uno.
+    let (special, characters) = tokens.split_at(manga_ocr::FIRST_CHARACTER);
+    let is_special = |token: &&str| token.starts_with('[') || token.starts_with("<unused");
+    assert!(special.iter().all(is_special));
+    assert!(characters.iter().all(|token| token.chars().count() == 1));
+    assert_eq!(config["max_length"], crate::ocr::MAX_TOKENS + 1);
 }
