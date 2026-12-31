@@ -61,6 +61,7 @@ Bocetos del editor completo. La aplicación actual es el [anotador](#anotador).
 
 **Interfaz y privacidad**
 
+- **Inicio:** proyectos recientes, buscador y versión del programa.
 - **Tema claro u oscuro**, según Windows.
 - **Trabajo local:** Musubi importa y anota en tu equipo, sin enviar el capítulo a ningún servicio.
 - **Borrador en PDF** marcado como tal, por ahora con el arte original.
@@ -228,6 +229,7 @@ La evidencia de cada tarea está en los registros del [Sprint 0](docs/validacion
 
 - [Especificación técnica](contexto.md), versión 2.3: alcance, reglas editoriales, arquitectura y modelo de datos.
 - [Plan de trabajo](plan-de-trabajo.md): tareas por sprint, dependencias y criterios de cierre.
+- [Historial de cambios](CHANGELOG.md): qué trae cada versión. Musubi es una pre-alfa y usa [SemVer](docs/desarrollo.md#versiones).
 - [Desarrollo](docs/desarrollo.md): entorno de Windows, comprobaciones locales y flujo de ramas y pull requests.
 - [Protocolo de anotación](docs/anotacion.md): reglas para anotar y formato del corpus de prueba.
 - [Notas de interfaz](docs/diseno-interfaz.md): criterios, decisiones y bocetos del editor.

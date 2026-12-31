@@ -21,7 +21,7 @@ Los bocetos del 2026-12-23 quedaron aparcados porque les faltaba pulido (2026-12
 
 ## Estilo del editor completo (decisión del usuario del 2026-12-28)
 
-El editor completo del Sprint 7 usa un estilo inmersivo: el arte de cada obra da color a la interfaz. El anotador de S2.3 no cambia.
+El editor completo del Sprint 7 usa un estilo inmersivo: el arte de cada obra da color a la interfaz. Se integra [por partes](#integración-por-partes-decisión-del-usuario-del-2026-12-30).
 
 - **Color de la obra:** la ilustración del capítulo llena el fondo y tiñe la interfaz. Cada obra tiene su paleta.
 - **Paneles translúcidos**, pocos bordes, títulos grandes y formas redondeadas.
@@ -56,13 +56,26 @@ Es la ventana que aparece al entrar en la aplicación. Sigue una imagen de refer
 |---|---|
 | ![Boceto del inicio sin proyecto, con el logo de Musubi en el banner](imagenes/concepto-inicio.webp) | ![Boceto del inicio con un proyecto, su ilustración, sus capítulos y sus datos](imagenes/concepto-inicio-proyecto.webp) |
 
-El usuario aprobó esta base el 2026-12-29, con el paso intermedio de elegir capítulo. Son bocetos con obras de muestra; la pantalla real corresponde a S7.1.
+El usuario aprobó esta base el 2026-12-29, con el paso intermedio de elegir capítulo. Son bocetos con obras de muestra. Una parte ya está [integrada](#integración-por-partes-decisión-del-usuario-del-2026-12-30); el resto corresponde a S7.1.
 
 Al diseñarla hay que resolver:
 
 - Un proyecto de Musubi es hoy un capítulo, y la serie reúne varios. En esta pantalla, «proyecto» es la obra y contiene los capítulos.
 - De dónde sale la ilustración del banner: una portada elegida por el usuario o una página del capítulo.
 - Qué módulo ocupa el hueco. La versión pulida muestra el glosario y permite cambiarlo.
+
+## Integración por partes (decisión del usuario del 2026-12-30)
+
+La interfaz nueva se va integrando en la aplicación, sin esperar al Sprint 7. Criterio de implementación: cada pantalla entra cuando existe lo que necesita, y no se muestran botones ni datos de funciones que aún no están.
+
+| Parte | Estado | Qué le falta |
+|---|---|---|
+| Inicio: lista de proyectos, buscador, orden, logo y versión | Integrada | |
+| Inicio: «Nuevo proyecto», banner y capítulos de la obra, glosario, ajustes | Pendiente | Crear proyectos desde la aplicación, agrupar capítulos por obra, portada y preferencias (S7.1) |
+| Globos: es el anotador actual | Pendiente | Aplicar el estilo nuevo a lo que ya hace |
+| Los demás pasos y Personalizar | Pendiente | Su etapa en el pipeline (S3 a S7) |
+
+Hasta que se integre su pantalla, el anotador conserva el aspecto de S2.3. La lista muestra hoy capítulos sueltos, con el nombre de su carpeta, y el idioma en lugar de la portada. La versión va junto al nombre de Musubi.
 
 ## Ventana del proyecto (petición del usuario del 2026-12-29)
 

@@ -30,6 +30,29 @@ El pull request explica el objetivo, los cambios, las pruebas ejecutadas y los r
 
 Los revisores del repositorio realizan las revisiones indicadas en [CLAUDE.md](../CLAUDE.md). Actualmente GitHub no exige aprobaciones de otra cuenta para permitir el trabajo individual. Cuando haya revisores disponibles, el administrador puede exigir al menos una aprobación independiente en la protección de `main`. Utiliza squash merge para integrar una tarea en un commit. GitHub elimina automáticamente la rama remota tras la integración. Las ramas de trabajo se publican sin archivos generados ni recursos locales ignorados.
 
+## Versiones
+
+Musubi usa [Versionado Semántico 2.0.0](https://semver.org/lang/es/) (decisión del usuario del 2026-12-30): `MAYOR.MENOR.PARCHE`, por ejemplo `0.1.2`. El programa y todos los crates comparten número.
+
+En 0.x, el estándar permite que todo cambie entre versiones. Musubi sigue esta convención, que es la habitual. «Compatible» se refiere a las órdenes de la CLI y a poder abrir los proyectos ya creados.
+
+| Cambio | Mientras sea 0.x | Ejemplo |
+|--------|------------------|---------|
+| Solo correcciones | Sube el parche | 0.1.0 → 0.1.1 |
+| Funciones nuevas, o algo que deja de ser compatible | Sube el menor y el parche vuelve a 0 | 0.1.2 → 0.2.0 |
+
+- **Etapa:** Musubi es una pre-alfa y se queda en 0.x, que en el estándar significa desarrollo inicial. La interfaz añade «pre-alfa» al número. La etapa y el paso a 1.0.0 los decide el usuario.
+- **Un solo sitio:** el número se cambia en `[workspace.package]` de `Cargo.toml`. De ahí lo toman la CLI (`musubi --version`) y la aplicación, que lo muestra en el Inicio. No se repite en `package.json` ni en `tauri.conf.json`, y una prueba lo comprueba.
+- **Historial:** cada pull request que cambie lo que hace el programa lo explica en [CHANGELOG.md](../CHANGELOG.md), en la versión sin publicar. La documentación y los cambios internos no se anotan.
+- **Otros números:** los esquemas de la base, los formatos y los modelos llevan su propia versión. No cambian con la del programa.
+
+Para publicar una versión, cuando el usuario lo pida:
+
+1. En una rama, poner en el historial la fecha de esa versión.
+2. Integrarla en `main` con su pull request.
+3. Etiquetar ese commit con `v` y el número, por ejemplo `v0.1.0`. Una versión publicada no se cambia: lo siguiente va en otra.
+4. En el primer cambio posterior, subir el número en `Cargo.toml`, ejecutar `cargo check` para actualizar `Cargo.lock` y abrir su apartado en el historial. Si antes de publicarla llega un cambio mayor, el número se ajusta: de 0.1.1 a 0.2.0.
+
 ## Entorno de Windows
 
 Usar Windows x64 con PowerShell, Git, Rustup, Visual Studio Build Tools con las herramientas C++ MSVC x64 y un SDK de Windows. Desde la raíz del repositorio, `rustc -Vv` comprueba que Rustup seleccione el toolchain de `rust-toolchain.toml` y que el host sea `x86_64-pc-windows-msvc`.
@@ -136,7 +159,7 @@ npm run tauri -- dev
 
 ### Anotar una página
 
-1. Pulsa «Abrir un proyecto» y elige la carpeta que termina en `.musubi`. Una página que no se pudo importar aparece en la lista con su motivo.
+1. Pulsa «Abrir un proyecto» y elige la carpeta que termina en `.musubi`. La próxima vez aparecerá en la lista del Inicio. Quitarlo de ahí no borra el proyecto. Una página que no se pudo importar aparece en la lista con su motivo.
 2. Marca las viñetas con `K` y ordénalas en el panel derecho.
 3. Marca cada texto con una caja (`M`) ajustada a los caracteres, no al globo. Si está inclinado o curvado, usa un contorno punto a punto (`P`). El contorno se cierra en el primer punto o con Intro, y `Retroceso` quita el último. Si hay una región elegida sin contorno, `P` se lo añade.
 4. Elige el tipo con las teclas `1` a `6`: diálogo, pensamiento, narración, onomatopeya, texto de fondo o descartada. Sin nada elegido, fijan el tipo de las regiones nuevas.

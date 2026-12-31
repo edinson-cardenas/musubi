@@ -580,6 +580,19 @@ it("el aviso de OneDrive solo vuelve al abrir un proyecto", async () => {
   expect(state().synced).toBe(true);
 });
 
+it("abre un proyecto reciente y, si falla, conserva el que estaba abierto", async () => {
+  await session.close();
+  await session.open(4);
+  expect(backend.recentsOpened).toEqual([4]);
+  expect(state().project?.name).toBe("cap01");
+  expect(state().page).not.toBeNull();
+
+  backend.openErrors.push(error("open"));
+  await session.open(5);
+  expect(state().notice?.error.code).toBe("open");
+  expect(state()).toMatchObject({ opening: false, project: { name: "cap01" } });
+});
+
 /** Deja que terminen las promesas pendientes. */
 async function turns() {
   for (let turn = 0; turn < 60; turn++) await Promise.resolve();

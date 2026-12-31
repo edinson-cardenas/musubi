@@ -1,6 +1,5 @@
 {
   "name": "musubi-desktop",
-  "version": "0.1.0",
   "description": "Editor de escritorio de Musubi",
   "private": true,
   "license": "MIT OR Apache-2.0",

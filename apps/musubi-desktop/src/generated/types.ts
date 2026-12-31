@@ -102,3 +102,31 @@ export type CommandError = { code: ErrorCode, message: string,
 hint: string | null, };
 
 export type ErrorCode = "noProject" | "open" | "stale" | "missing" | "rejected" | "busy" | "storage" | "internal";
+
+export type HomeView = { 
+/**
+ * Versión de Musubi, según SemVer.
+ */
+version: string, 
+/**
+ * Del último que se abrió al más antiguo.
+ */
+recents: Array<RecentProject>, };
+
+export type RecentProject = { id: number, 
+/**
+ * Nombre de su carpeta, sin la extensión.
+ */
+name: string, 
+/**
+ * Nombre de la carpeta que lo contiene. Vacío en la raíz de un disco.
+ */
+folder: string, 
+/**
+ * Etiqueta del idioma de origen.
+ */
+sourceLanguage: string, 
+/**
+ * Páginas que tenía la última vez que se abrió.
+ */
+pages: number, };

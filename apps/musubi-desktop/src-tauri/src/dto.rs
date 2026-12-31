@@ -10,6 +10,30 @@ use musubi_pipeline::RegionKind as DomainKind;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+/// Lo que muestra la aplicación antes de abrir un proyecto.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct HomeView {
+    /// Versión de Musubi, según SemVer.
+    pub version: String,
+    /// Del último que se abrió al más antiguo.
+    pub recents: Vec<RecentProject>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentProject {
+    pub id: u32,
+    /// Nombre de su carpeta, sin la extensión.
+    pub name: String,
+    /// Nombre de la carpeta que lo contiene. Vacío en la raíz de un disco.
+    pub folder: String,
+    /// Etiqueta del idioma de origen.
+    pub source_language: String,
+    /// Páginas que tenía la última vez que se abrió.
+    pub pages: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectView {
@@ -316,6 +340,8 @@ mod tests {
             EditResult,
             CommandError,
             ErrorCode,
+            HomeView,
+            RecentProject,
         );
         text
     }

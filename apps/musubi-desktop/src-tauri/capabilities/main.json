@@ -4,6 +4,9 @@
   "description": "Lo único que puede pedir la ventana principal",
   "windows": ["main"],
   "permissions": [
+    "allow-read-home",
+    "allow-open-recent",
+    "allow-forget-recent",
     "allow-choose-project",
     "allow-close-project",
     "allow-read-page",

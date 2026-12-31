@@ -566,7 +566,7 @@ fn count(elements: usize) -> u32 {
     u32::try_from(elements).unwrap_or(u32::MAX)
 }
 
-fn project_name(directory: &Path) -> String {
+pub fn project_name(directory: &Path) -> String {
     let name = directory.file_name().unwrap_or_default().to_string_lossy();
     let split = name.len().saturating_sub(PROJECT_EXTENSION.len());
     match name.get(split..) {

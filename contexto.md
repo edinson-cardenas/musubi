@@ -709,6 +709,8 @@ musubi bench --dataset <dir_privado>               # métricas del §9
   * Deshacer y rehacer por comandos de edición persistidos en `project_events`.
   * Autoguardado continuo en SQLite.
   * Atajos de teclado para la revisión: siguiente pendiente, aprobar, cambiar `kind`.
+* **Versión y proyectos recientes.** El Inicio muestra la versión de Musubi, según SemVer 2.0.0 (decisión del usuario del 2026-12-30). También guarda los últimos 30 proyectos abiertos, con su ruta, su idioma y su número de páginas, en un archivo local del perfil del usuario. Muestra el nombre del proyecto y el de la carpeta que lo contiene. La lista no sale del equipo y no contiene texto ni imágenes de la obra. Quitar un proyecto de ella no lo borra.
+* **Integración por partes.** La interfaz del editor completo se va integrando, sin esperar al Sprint 7 (decisión del usuario del 2026-12-30). Como precisión de implementación, cada pantalla entra cuando existe lo que necesita y no muestra funciones que aún no están. La primera es el Inicio.
 * **Anotador (Sprint 2).** Primera versión del editor, para preparar las páginas de referencia. Decisiones del usuario del 2026-12-28.
   * Abre proyectos que ya existen. Edita cajas, contornos, `kind`, orden y texto fuente de las regiones, y las cajas y el orden de las viñetas.
   * Aspecto cuidado con una distribución fija: herramientas a la izquierda, página en el centro y propiedades a la derecha, en tema claro u oscuro según Windows. Mover paneles, elegir herramientas y guardar espacios de trabajo llegan con el editor completo.

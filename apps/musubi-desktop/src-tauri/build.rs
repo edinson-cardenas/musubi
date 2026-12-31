@@ -2,6 +2,9 @@
 
 /// Al declararlos, una ventana solo puede llamar a los que le da su capacidad.
 const COMMANDS: &[&str] = &[
+    "read_home",
+    "open_recent",
+    "forget_recent",
     "choose_project",
     "close_project",
     "read_page",

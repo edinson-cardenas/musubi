@@ -420,6 +420,27 @@ fn a_folder_that_is_not_a_project_keeps_the_open_one() {
 }
 
 #[test]
+fn a_recent_project_that_was_moved_is_explained() {
+    let folder = Folder::new();
+    let mut workspace = Workspace::default();
+    let path = folder.0.join("no-existe.musubi");
+    let error = workspace.open(&path).unwrap_err().recent();
+    assert_eq!(error.message, "El proyecto ya no está donde estaba.");
+    assert!(!format!("{error:?}").contains("no-existe"));
+
+    // Los demás motivos ya se entienden.
+    fs::create_dir(&path).unwrap();
+    fs::write(path.join("project.sqlite"), "esto no es una base").unwrap();
+    for error in [
+        workspace.open(&path).unwrap_err(),
+        CommandError::network(),
+        CommandError::busy(),
+    ] {
+        assert_eq!(error.clone().recent(), error);
+    }
+}
+
+#[test]
 fn the_image_protocol_only_serves_pages_of_the_open_project() {
     let folder = Folder::new();
     let project = folder.project("cap01", &[Some((40, 60))]);

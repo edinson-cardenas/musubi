@@ -64,6 +64,30 @@ impl CommandError {
         .with_hint("Cópialo a un disco de este equipo: en una red, su base puede dañarse.")
     }
 
+    /// Concreta por qué no se abrió un proyecto de la lista de recientes: el
+    /// usuario no eligió su carpeta, así que no hay que pedirle otra.
+    pub fn recent(self) -> Self {
+        if self != open_failure(OpenFailure::Missing) {
+            return self;
+        }
+        Self::new(ErrorCode::Open, "El proyecto ya no está donde estaba.").with_hint(
+            "Comprueba que el disco esté conectado. Si lo moviste, ábrelo desde su carpeta nueva.",
+        )
+    }
+
+    pub fn forgotten() -> Self {
+        Self::new(ErrorCode::Open, "Ese proyecto ya no está en la lista.")
+            .with_hint("Ábrelo desde su carpeta.")
+    }
+
+    pub fn recents() -> Self {
+        Self::new(
+            ErrorCode::Storage,
+            "La lista de proyectos recientes no está disponible.",
+        )
+        .with_hint("Inténtalo de nuevo. Tus proyectos no han cambiado.")
+    }
+
     pub fn stale() -> Self {
         Self::new(
             ErrorCode::Stale,
@@ -192,7 +216,11 @@ fn storage() -> CommandError {
 
 fn open_failure(failure: OpenFailure) -> CommandError {
     let (message, hint) = match failure {
-        OpenFailure::Missing | OpenFailure::NotMusubi => (
+        OpenFailure::Missing => (
+            "En esa carpeta no hay un proyecto de Musubi.",
+            "Elige la carpeta que termina en .musubi, no la que la contiene.",
+        ),
+        OpenFailure::NotMusubi => (
             "Esa carpeta no es un proyecto de Musubi.",
             "Elige la carpeta que termina en .musubi, no la que la contiene.",
         ),

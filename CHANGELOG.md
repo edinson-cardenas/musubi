@@ -1,0 +1,24 @@
+# Historial de cambios
+
+Lo que cambia en cada versión de Musubi, para quien lo usa. Sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y las versiones siguen [SemVer 2.0.0](https://semver.org/lang/es/). [Cómo se numera y se publica una versión](docs/desarrollo.md#versiones).
+
+Musubi es una pre-alfa: todavía no permite traducir un capítulo entero y todo puede cambiar.
+
+## [0.1.0] - Sin publicar
+
+Primera versión numerada. Reúne lo hecho hasta ahora.
+
+### Añadido
+
+Desde la consola:
+
+- Importar un capítulo desde una carpeta de imágenes o un PDF, y reanudar la importación tras una interrupción.
+- Detectar globos, textos y viñetas, y proponer el tipo y el orden de lectura.
+- Exportar un borrador en PDF, marcado como tal y todavía con el arte original, sin traducir.
+- Exportar las anotaciones de un capítulo.
+
+En la aplicación:
+
+- Marcar y corregir los textos, las viñetas, su orden y el texto original de un proyecto ya creado.
+- Deshacer y rehacer, también después de cerrar.
+- Inicio nuevo, con los proyectos recientes, buscador y la versión de Musubi.

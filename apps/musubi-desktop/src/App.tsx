@@ -7,7 +7,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { backend, finishClosing, keepOpen, onCloseRequested } from "./backend";
-import type { CommandError, Point, RegionKind, Shape } from "./generated/types";
+import type { CommandError, HomeView, Point, RegionKind, Shape } from "./generated/types";
 import { addPoint, draftProblem, PROBLEMS, removeLast, removeVertex } from "./lib/contour";
 import { contourShape } from "./lib/geometry";
 import { Leaving } from "./lib/leaving";
@@ -54,6 +54,8 @@ export function App({ session }: { session: Session }) {
   >(null);
   const [tip, setTip] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState("");
+  const [home, setHome] = useState<HomeView | null>(null);
+  const [homeError, setHomeError] = useState<CommandError | null>(null);
   const canvas = useRef<CanvasHandle>(null);
   const textField = useRef<TextFieldHandle>(null);
   /** Se está terminando de guardar para salir de la página. */
@@ -205,11 +207,38 @@ export function App({ session }: { session: Session }) {
   const show = async (id: string) => {
     if (id !== page?.id && (await leaving.leave())) await session.show(id);
   };
-  const open = async () => {
-    if (await leaving.leave()) await session.open();
+  const open = async (recent?: number) => {
+    if (await leaving.leave()) await session.open(recent);
   };
   const close = async () => {
     if (await leaving.leave()) await session.close();
+  };
+
+  // El Inicio se lee al entrar en él: al arrancar y al cerrar un proyecto.
+  const atHome = project === null;
+  useEffect(() => {
+    if (!atHome) return;
+    let current = true;
+    setHomeError(null);
+    backend.readHome().then(
+      (next) => current && setHome(next),
+      (error: unknown) => current && setHomeError(toCommandError(error)),
+    );
+    return () => {
+      current = false;
+    };
+  }, [atHome]);
+
+  const forget = async (recent: number) => {
+    setHomeError(null);
+    // Quizá se quita porque no se pudo abrir.
+    session.dismiss();
+    try {
+      const recents = await backend.forgetRecent(recent);
+      setHome((shown) => shown && { ...shown, recents });
+    } catch (error) {
+      setHomeError(toCommandError(error));
+    }
   };
 
   const available = project?.pages.filter((other) => other.unavailable === null) ?? [];
@@ -345,9 +374,15 @@ export function App({ session }: { session: Session }) {
     return (
       <>
         <Welcome
+          version={home?.version ?? null}
+          recents={home?.recents ?? null}
           opening={state.opening}
-          error={state.notice?.error ?? null}
-          onOpen={() => void open()}
+          error={homeError ?? state.notice?.error ?? null}
+          onOpen={(recent) => {
+            setHomeError(null);
+            void open(recent);
+          }}
+          onForget={(recent) => void forget(recent)}
         />
         {dialog}
       </>

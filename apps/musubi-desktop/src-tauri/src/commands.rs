@@ -11,8 +11,11 @@ use tauri_plugin_dialog::DialogExt;
 
 use crate::clipboard::Clipboard;
 use crate::closing::Closing;
-use crate::dto::{EditRequest, EditResult, HistoryStep, PageView, ProjectView};
+use crate::dto::{
+    EditRequest, EditResult, HistoryStep, HomeView, PageView, ProjectView, RecentProject,
+};
 use crate::error::{CommandError, ErrorCode};
+use crate::recents::Recents;
 use crate::workspace::{Travel, Workspace};
 
 type Result<T> = std::result::Result<T, CommandError>;
@@ -54,6 +57,34 @@ async fn blocking<T: Send + 'static>(
         .inspect_err(|error| tracing::warn!(operation, code = ?error.code, "falló una operación"))
 }
 
+/// Versión de Musubi y proyectos recientes, para el Inicio.
+#[tauri::command]
+pub async fn read_home(app: AppHandle) -> Result<HomeView> {
+    let version = app.package_info().version.to_string();
+    blocking("home", move || {
+        let recents = app.state::<Recents>().list();
+        Ok(HomeView { version, recents })
+    })
+    .await
+}
+
+/// Abre un proyecto de la lista de recientes.
+#[tauri::command]
+pub async fn open_recent(app: AppHandle, window: WebviewWindow, id: u32) -> Result<ProjectView> {
+    let recents = app.clone();
+    let directory = blocking("recent", move || recents.state::<Recents>().directory(id)).await?;
+    open(app, &window, directory)
+        .await
+        .map_err(CommandError::recent)
+}
+
+/// Quita un proyecto de la lista de recientes y devuelve los demás. No borra
+/// nada del proyecto.
+#[tauri::command]
+pub async fn forget_recent(app: AppHandle, id: u32) -> Result<Vec<RecentProject>> {
+    blocking("forget", move || app.state::<Recents>().forget(id)).await
+}
+
 /// Pregunta qué proyecto abrir y lo abre. `None` si se cancela.
 #[tauri::command]
 pub async fn choose_project(app: AppHandle, window: WebviewWindow) -> Result<Option<ProjectView>> {
@@ -66,10 +97,22 @@ pub async fn choose_project(app: AppHandle, window: WebviewWindow) -> Result<Opt
     let Some(directory) = chosen else {
         return Ok(None);
     };
-    let project = with_workspace(app, "open", move |workspace| workspace.open(&directory)).await?;
+    open(app, &window, directory).await.map(Some)
+}
+
+/// Abre el proyecto de `directory` y lo apunta como el más reciente.
+async fn open(app: AppHandle, window: &WebviewWindow, directory: PathBuf) -> Result<ProjectView> {
+    let recents = app.clone();
+    let chosen = directory.clone();
+    let project = with_workspace(app, "open", move |workspace| workspace.open(&chosen)).await?;
+    let project = blocking("remember", move || {
+        recents.state::<Recents>().remember(&directory, &project);
+        Ok(project)
+    })
+    .await?;
     // El título es informativo: si falla, el proyecto está abierto igual.
     let _ = window.set_title(&format!("{} — Musubi", project.name));
-    Ok(Some(project))
+    Ok(project)
 }
 
 fn ask_directory(window: &WebviewWindow) -> Result<Option<PathBuf>> {

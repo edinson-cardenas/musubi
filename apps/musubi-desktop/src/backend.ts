@@ -4,6 +4,9 @@ import type { Backend } from "./lib/session";
 
 /** Comandos de `src-tauri/src/commands.rs`. */
 export const backend: Backend = {
+  readHome: () => invoke("read_home"),
+  openRecent: (id) => invoke("open_recent", { id }),
+  forgetRecent: (id) => invoke("forget_recent", { id }),
   chooseProject: () => invoke("choose_project"),
   closeProject: () => invoke("close_project"),
   readPage: (page) => invoke("read_page", { page }),

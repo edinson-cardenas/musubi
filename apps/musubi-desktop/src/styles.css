@@ -233,41 +233,240 @@ kbd {
   color: var(--quiet);
 }
 
-/* Inicio */
+/* Inicio. Sus colores son fijos: los del editor son neutros para juzgar el
+   arte. */
 
 .welcome {
+  --panel: light-dark(#f8fafd, #0f141c);
+  --field: light-dark(#fff, #0a0e14);
+  --hover: light-dark(#e6ecf5, #1b2330);
+  --line: light-dark(#d6dce6, #222a37);
+  --edge: light-dark(#7f8a9c, #6f7b8f);
+  --ink: light-dark(#141e2e, #e4ecf8);
+  --quiet: light-dark(#4f5b6e, #a3aec0);
+  --blue: light-dark(#1f55b8, #7aa9ff);
+  --blue-soft: light-dark(#dbe6fa, #1c2c49);
+  --on-blue: light-dark(#fff, #081a3a);
+  --radius: 8px;
+  display: grid;
+  grid-template-columns: 268px minmax(0, 1fr);
+  height: 100%;
+  background: var(--panel);
+  color: var(--ink);
+}
+
+.projects {
   display: flex;
   flex-direction: column;
-  align-items: center;
-  height: 100%;
-  overflow: auto;
-  padding: max(32px, 14vh) 24px 32px;
-  text-align: center;
+  gap: 12px;
+  min-height: 0;
+  padding: 14px 12px;
+  border-right: 1px solid var(--line);
 
-  & .logo {
-    display: block;
-    width: 216px;
+  & .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 0 6px 4px;
+    font-size: 17px;
+    font-weight: 700;
   }
 
-  & .lead {
-    margin: 20px 0 26px;
+  & .version {
+    margin-left: auto;
     color: var(--quiet);
-    font-size: 16px;
+    font-size: 12px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    user-select: text;
+    cursor: text;
   }
 
-  & .outcome {
-    max-width: 540px;
+  & > .button {
+    justify-content: flex-start;
+    min-height: 38px;
+    font-weight: 600;
+
+    & .icon {
+      color: var(--blue);
+    }
+  }
+
+  & .search {
+    position: relative;
+
+    & .icon {
+      position: absolute;
+      top: 8px;
+      left: 10px;
+      width: 18px;
+      height: 18px;
+      color: var(--quiet);
+      pointer-events: none;
+    }
+
+    & input {
+      width: 100%;
+      min-height: 34px;
+      padding: 0 10px 0 34px;
+      border: 1px solid var(--edge);
+      border-radius: var(--radius);
+      background: var(--field);
+    }
+
+    & input::placeholder {
+      color: var(--quiet);
+    }
+  }
+
+  & .heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-left: 6px;
+  }
+
+  & h2 {
+    font-weight: 700;
+  }
+
+  & .empty {
+    padding: 6px;
+    color: var(--quiet);
+  }
+}
+
+.segmented {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--hover);
+
+  & button {
+    min-height: 28px;
+    padding: 0 10px;
+    border-radius: 7px;
+    color: var(--quiet);
+    font-weight: 600;
+
+    &:hover {
+      color: var(--ink);
+    }
+
+    &[aria-pressed="true"] {
+      background: var(--panel);
+      box-shadow: 0 0 0 1px var(--edge);
+      color: var(--ink);
+    }
+  }
+}
+
+.recents {
+  flex: 1;
+  min-height: 0;
+  margin: 0 -4px;
+  padding: 0 4px;
+  overflow-y: auto;
+
+  & li {
+    position: relative;
+  }
+
+  & .open {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    width: 100%;
     min-height: 58px;
-    padding: 14px 0;
+    padding: 6px 38px 6px 7px;
+    border-radius: 10px;
+    text-align: left;
+
+    &:hover:enabled {
+      background: var(--hover);
+    }
+
+    &:disabled {
+      opacity: 0.55;
+    }
+  }
+
+  & .language {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    border-radius: 8px;
+    background: var(--blue-soft);
+    color: var(--blue);
+    font-weight: 700;
+    text-transform: uppercase;
+  }
+
+  & .name,
+  & .detail {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  & .name {
+    font-weight: 600;
+  }
+
+  & .detail {
+    color: var(--quiet);
+    font-size: 13px;
+  }
+
+  & .tool {
+    position: absolute;
+    top: 15px;
+    right: 5px;
+    color: var(--quiet);
+    opacity: 0;
+  }
+
+  & li:hover .tool:enabled,
+  & .tool:focus-visible {
+    opacity: 1;
+  }
+}
+
+/* Con pantalla táctil no se puede pasar por encima. */
+@media (hover: none) {
+  .recents .tool:enabled {
+    opacity: 1;
+  }
+}
+
+.home {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-height: 0;
+  padding: 12px;
+  overflow-y: auto;
+
+  & h2 {
+    font-size: 15px;
+    font-weight: 700;
+  }
+
+  & > section {
+    padding: 0 12px;
   }
 
   & .problem {
     display: flex;
     gap: 10px;
+    margin: 0 12px;
     padding: 10px 14px;
     border-radius: var(--radius);
     background: var(--amber-soft);
-    text-align: left;
 
     & .icon {
       color: var(--amber);
@@ -275,16 +474,110 @@ kbd {
   }
 }
 
+/* Oscuro en los dos temas, como el logo. */
+.home .banner {
+  position: relative;
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 20px 40px;
+  min-height: clamp(230px, 37vh, 400px);
+  padding: 28px 40px;
+  overflow: hidden;
+  border-radius: 14px;
+  background: radial-gradient(120% 150% at 12% 40%, #33291a, #191a1f 58%, #12151b);
+  color: #fff;
+
+  & > :not(.weave) {
+    position: relative;
+  }
+
+  & .weave {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    color: #d4ac4e;
+    opacity: 0.08;
+  }
+
+  & .logo {
+    display: block;
+    width: clamp(190px, 27vh, 280px);
+  }
+
+  & .pitch {
+    flex: 1 1 300px;
+  }
+
+  & .lead {
+    max-width: 30ch;
+    margin-bottom: 20px;
+    font-size: 21px;
+    font-weight: 600;
+    line-height: 1.3;
+  }
+
+  & .primary {
+    background: #8db6ff;
+    color: #081a3a;
+
+    &:hover:enabled {
+      background: #a9c8ff;
+    }
+  }
+
+  & :focus-visible {
+    outline-color: #fff;
+  }
+}
+
+.steps {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 16px 12px;
+  margin-top: 14px;
+
+  & .number {
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    margin-bottom: 9px;
+    border: 2px solid var(--edge);
+    border-radius: 50%;
+    font-size: 12px;
+    font-weight: 700;
+  }
+
+  & strong,
+  & span {
+    display: block;
+  }
+
+  & li > span:last-child {
+    color: var(--quiet);
+    font-size: 13px;
+  }
+
+  & .ready .number {
+    border-color: var(--blue);
+    color: var(--blue);
+  }
+
+  & .later strong {
+    color: var(--quiet);
+  }
+}
+
 .create {
-  width: min(600px, 100%);
-  padding-top: 22px;
-  border-top: 1px solid var(--line);
+  max-width: 760px;
   color: var(--quiet);
 
   & h2 {
     margin-bottom: 4px;
     color: var(--ink);
-    font-weight: 600;
   }
 
   & code {
@@ -301,6 +594,12 @@ kbd {
 
   & var {
     color: var(--blue);
+  }
+}
+
+@media (max-width: 1100px) {
+  .steps {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
 

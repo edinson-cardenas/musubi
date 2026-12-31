@@ -38,6 +38,10 @@ const KEYS = {
   ArrowDown: { code: "ArrowDown", windowsVirtualKeyCode: 40 },
   Tab: { code: "Tab", windowsVirtualKeyCode: 9 },
 };
+/** La única versión que se escribe a mano. */
+const VERSION = readFileSync(new URL("../../../Cargo.toml", import.meta.url), "utf8").match(
+  /^version = "(.+)"$/m,
+)[1];
 /** Texto que se escribe en la aplicación y no puede quedar en su perfil. */
 const SECRET = "texto que no se debe perder";
 const CONTROL = 2;
@@ -45,11 +49,19 @@ const SHIFT = 8;
 
 /** Una ejecución de la aplicación. */
 class App {
-  static async start() {
+  /** `recents` es la lista de proyectos que ya había en el perfil. */
+  static async start(recents = []) {
     const app = new App();
     const port = await freePort();
     // Un perfil nuevo: nada depende de una caché anterior.
     app.profile = mkdtempSync(join(tmpdir(), "musubi-e2e-"));
+    if (recents.length > 0) {
+      const projects = recents.map(({ name, ...recent }) => ({
+        ...recent,
+        path: join(app.profile, `${name}.musubi`),
+      }));
+      writeFileSync(join(app.profile, "recientes.json"), JSON.stringify({ format: 1, projects }));
+    }
     app.process = spawn(resolve(executable), [], {
       env: {
         ...process.env,
@@ -364,6 +376,13 @@ const SMALL = { width: 900, height: 560, deviceScaleFactor: 1 };
 async function annotate(app) {
   await app.resize(LARGE);
   await app.theme("light");
+  const { version } = await app.evaluate(`window.__TAURI_INTERNALS__.invoke("read_home")`);
+  assert.equal(version, VERSION, "la aplicación no lleva la versión de Cargo.toml");
+  await app.until(
+    "la versión",
+    `document.querySelector(".version")?.textContent === ${JSON.stringify(`${VERSION} pre-alfa`)}`,
+  );
+  assert.equal(await app.evaluate(`document.querySelectorAll(".recents li").length`), 0);
   await app.capture("01-inicio-claro");
   await app.theme("dark");
   await app.capture("02-inicio-oscuro");
@@ -988,9 +1007,16 @@ try {
   ]);
 
   // Cerrar la ventana con un texto a medio escribir también lo guarda.
-  await first.evaluate(`location.reload()`).catch(() => {});
-  await first.until("el inicio", `!!document.querySelector(".welcome")`);
-  await first.button("Abrir un proyecto");
+  await first.button("Cerrar proyecto");
+  await first.until("el proyecto reciente", `!!document.querySelector(".recents .open:enabled")`);
+  assert.equal(await first.evaluate(`document.querySelectorAll(".recents li").length`), 1);
+  await first.capture("18-inicio-con-reciente");
+  await first.resize(SMALL);
+  await first.theme("dark");
+  await first.capture("19-inicio-pequeno-oscuro");
+  await first.theme("light");
+  await first.resize(LARGE);
+  await first.press(`document.querySelector(".recents .open")`);
   await first.ready();
 
   // Con una pregunta abierta, insistir en cerrar ni cierra ni la repite.
@@ -1021,7 +1047,9 @@ try {
   await first.stop();
 }
 
-const second = await App.start();
+// Un reciente que ya no existe, además del que se va a abrir.
+const MOVED = { id: 7, name: "cap99", language: "ja", pages: 3 };
+const second = await App.start([MOVED]);
 try {
   await second.resize(LARGE);
   await second.button("Abrir un proyecto");
@@ -1040,7 +1068,19 @@ try {
   assert.ok(near(globo.geometry.bbox, { x: 130, y: 150, width: 220, height: 280 }));
   // El último cambio se puede deshacer después de reabrir.
   await second.evaluate(`location.reload()`).catch(() => {});
-  await second.until("el inicio", `!!document.querySelector(".welcome")`);
+  const names = `[...document.querySelectorAll(".recents .name")].map((name) => name.textContent).join()`;
+  const name = basename(project, ".musubi");
+  await second.until("los dos recientes", `${names} === ${JSON.stringify(`${name},cap99`)}`);
+  // `MUSUBI_DESKTOP_PROJECT` solo responde al selector: aquí se abre el pulsado.
+  await second.press(`document.querySelectorAll(".recents .open")[1]`);
+  await second.until(
+    "el aviso de que se movió",
+    `document.querySelector("[role=alert]").textContent.includes("ya no está donde estaba")`,
+  );
+  await second.capture("20-inicio-reciente-movido");
+  await second.press(`document.querySelector('[aria-label="Quitar cap99 de la lista"]')`);
+  await second.until("un solo reciente", `${names} === ${JSON.stringify(name)}`);
+  assert.equal(await second.evaluate(`document.querySelector("[role=alert]").textContent`), "");
   await second.button("Abrir un proyecto");
   await second.ready();
   await second.key("z", CONTROL);

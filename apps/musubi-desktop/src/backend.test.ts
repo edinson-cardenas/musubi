@@ -10,6 +10,9 @@ const { backend } = await import("./backend");
 
 it("cada operación llama a su comando de Rust", async () => {
   const step = { target: "4", seen: "x", label: "" };
+  await backend.readHome();
+  await backend.openRecent(3);
+  await backend.forgetRecent(3);
   await backend.readPage("p");
   await backend.explainImage("p");
   await backend.pageImagePath("p");
@@ -17,6 +20,9 @@ it("cada operación llama a su comando de Rust", async () => {
   await backend.undoEdit(step, "p");
   await backend.redoEdit(step, "p");
   expect(calls).toEqual([
+    ["read_home", undefined],
+    ["open_recent", { id: 3 }],
+    ["forget_recent", { id: 3 }],
     ["read_page", { page: "p" }],
     ["explain_image", { page: "p" }],
     ["page_image_path", { page: "p" }],

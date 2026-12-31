@@ -531,6 +531,8 @@ Los estados de las tareas son **Pendiente**, **En curso**, **Bloqueada** y **Ver
 
 **Depende de** S0.2, S2.3, S4.6 y S6.4.
 
+**Adelanto.** La interfaz nueva se [integra por partes](docs/diseno-interfaz.md#integración-por-partes-decisión-del-usuario-del-2026-12-30) (decisión del usuario del 2026-12-30). Precisiones de implementación: cada parte entra cuando existe lo que necesita. El Inicio, con los proyectos recientes y la versión, solo depende de S2.3. Un adelanto no cierra esta tarea.
+
 1. Aplicar el estilo elegido para el editor completo en [las notas de interfaz](docs/diseno-interfaz.md#estilo-del-editor-completo-decisión-del-usuario-del-2026-12-28). Completar creación, apertura y reanudación de proyecto desde Desktop. Usar el instalador y verificador de modelos de S0.2 mediante el mismo servicio, con acción visible cuando falte un recurso. Antes de importar PDF desde Desktop, ejecutar PDFium en un proceso aparte con límite de memoria: un PDF malicioso no debe cerrar el editor (§6.3).
 2. Mostrar miniaturas, estado de páginas, avance, cancelación y contador de pendientes. Recuperar trabajos confirmados al reabrir. Cargar imágenes según navegación y conservar el límite de páginas en memoria de la ruta compartida.
 3. Mostrar capas de original, limpio, diálogos, SFX, notas y viñetas u orden. Enlazar la selección de canvas y guion en ambos sentidos. Consumir la escena de Rust mediante los recursos y tipos generados en S2.3.

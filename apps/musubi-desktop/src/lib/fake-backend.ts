@@ -5,10 +5,12 @@ import type {
   EditResult,
   Geometry,
   HistoryStep,
+  HomeView,
   PageEdit,
   PageView,
   PanelView,
   ProjectView,
+  RecentProject,
   RegionView,
   Shape,
 } from "../generated/types";
@@ -45,6 +47,10 @@ export class FakeBackend implements Backend {
   readErrors: CommandError[] = [];
   /** Ediciones guardadas, en orden. */
   accepted: PageEdit[] = [];
+  /** Proyectos recientes que se pidió abrir. */
+  recentsOpened: number[] = [];
+  /** Errores de las próximas aperturas desde la lista. */
+  openErrors: CommandError[] = [];
   /** El proyecto está en OneDrive. */
   synced = false;
   /** El selector de proyectos se cierra sin elegir ninguno. */
@@ -78,9 +84,28 @@ export class FakeBackend implements Backend {
     this.#apply(id, create(1));
   }
 
+  async readHome(): Promise<HomeView> {
+    return { version: "0.0.0", recents: [] };
+  }
+
+  async openRecent(id: number): Promise<ProjectView> {
+    this.recentsOpened.push(id);
+    await this.choosing;
+    const error = this.openErrors.shift();
+    if (error) throw error;
+    return this.#project();
+  }
+
+  async forgetRecent(): Promise<RecentProject[]> {
+    return [];
+  }
+
   async chooseProject(): Promise<ProjectView | null> {
     await this.choosing;
-    if (this.cancelled) return null;
+    return this.cancelled ? null : this.#project();
+  }
+
+  #project(): ProjectView {
     const pages = [...this.saved].map(([id, { number }]) => ({
       id,
       number,

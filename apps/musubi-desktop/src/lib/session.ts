@@ -23,14 +23,20 @@ import type {
   EditRequest,
   EditResult,
   HistoryStep,
+  HomeView,
   PageEdit,
   PageView,
   ProjectView,
+  RecentProject,
 } from "../generated/types";
 import type { ContourDraft } from "./contour";
 import { complete, elementOf, keyOf, mapIds, preview, rename, without } from "./edits";
 
 export interface Backend {
+  readHome(): Promise<HomeView>;
+  openRecent(id: number): Promise<ProjectView>;
+  /** Devuelve los que quedan. No borra nada del proyecto. */
+  forgetRecent(id: number): Promise<RecentProject[]>;
   chooseProject(): Promise<ProjectView | null>;
   closeProject(): Promise<void>;
   readPage(page: string): Promise<PageView>;
@@ -170,14 +176,19 @@ export class Session {
 
   // -- Proyecto y páginas ----------------------------------------------------
 
-  /** Pide un proyecto y muestra su primera página disponible. */
-  async open(): Promise<void> {
+  /**
+   * Abre un proyecto reciente o, sin `recent`, el que se elija. Muestra su
+   * primera página disponible.
+   */
+  async open(recent?: number): Promise<void> {
     if (this.#opening) return;
     this.#opening = true;
     this.#notice = null;
     this.#publish();
     try {
-      const project = await this.#backend.chooseProject();
+      const project = await (recent === undefined
+        ? this.#backend.chooseProject()
+        : this.#backend.openRecent(recent));
       if (project) {
         this.#reset(project);
         const first = project.pages.find((page) => page.unavailable === null);
