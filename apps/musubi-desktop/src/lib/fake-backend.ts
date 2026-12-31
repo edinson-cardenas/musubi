@@ -158,8 +158,12 @@ export class FakeBackend implements Backend {
     return { missing: [], megabytes: 0 };
   }
 
-  async installModels(): Promise<ModelsView> {
+  async planModels(): Promise<ModelsView | null> {
     return this.readModels();
+  }
+
+  async installModels(): Promise<boolean> {
+    return true;
   }
 
   async detect(): Promise<DetectView> {

@@ -7,8 +7,8 @@
 use std::io::Read;
 
 use musubi_pipeline::{
-    CancellationToken, Download, InstallError, InstallEvent, InstallFailure, ModelFolder,
-    https_source,
+    CancellationToken, Download, InstallError, InstallEvent, InstallFailure, MissingModel,
+    ModelFolder, https_source,
 };
 
 use crate::detecting::model_folder;
@@ -24,17 +24,21 @@ const MEGABYTE: u64 = 1_000_000;
 
 type Body = Box<dyn Read>;
 
-/// Qué falta por instalar. No comprueba las huellas.
+/// Qué falta por instalar. Es rápido, pero no nota un archivo dañado.
 pub fn read() -> Result<ModelsView, CommandError> {
-    missing(&folder()?)
+    view(folder()?.missing_models())
 }
 
-/// Instala lo que falte o esté dañado y devuelve lo que siga faltando, que es
-/// algo si se canceló.
+/// Lo que se descargará si el usuario acepta, también lo dañado. `None` si se canceló.
+pub fn plan(cancel: &CancellationToken) -> Result<Option<ModelsView>, CommandError> {
+    unless_cancelled(view(folder()?.models_to_install(cancel)), cancel)
+}
+
+/// Instala lo que falte o esté dañado. `None` si se canceló.
 pub fn install(
     cancel: &CancellationToken,
     on_progress: impl FnMut(InstallStep),
-) -> Result<ModelsView, CommandError> {
+) -> Result<Option<()>, CommandError> {
     let mut download = https_source();
     let source = |wanted: Download<'_>| -> Result<Body, InstallError> {
         #[cfg(debug_assertions)]
@@ -55,14 +59,14 @@ fn install_from(
     source: impl FnMut(Download<'_>) -> Result<Body, InstallError>,
     cancel: &CancellationToken,
     mut on_progress: impl FnMut(InstallStep),
-) -> Result<ModelsView, CommandError> {
+) -> Result<Option<()>, CommandError> {
     let mut last = None;
     let installed = folder.install_models(source, cancel, |event| {
         let InstallEvent::Received { bytes, total } = event else {
             return;
         };
         let step = InstallStep {
-            settled: megabytes(bytes.min(total)),
+            settled: megabytes(bytes),
             total: megabytes(total),
         };
         if last != Some(step) {
@@ -70,25 +74,29 @@ fn install_from(
             on_progress(step);
         }
     });
-    match installed {
-        Err(error) if error.failure() != InstallFailure::Cancelled => {
-            // Su texto no lleva rutas ni direcciones.
-            tracing::warn!("no se instalaron los modelos: {error:#}");
-            Err(CommandError::install(error.failure()))
-        }
-        _ => missing(folder),
+    unless_cancelled(installed.map_err(explain), cancel)
+}
+
+fn unless_cancelled<T>(
+    result: Result<T, CommandError>,
+    cancel: &CancellationToken,
+) -> Result<Option<T>, CommandError> {
+    match result {
+        Err(_) if cancel.is_cancelled() => Ok(None),
+        other => other.map(Some),
     }
 }
 
-fn folder() -> Result<ModelFolder, CommandError> {
-    model_folder().map_err(|_| CommandError::internal())
+fn explain(error: InstallError) -> CommandError {
+    if error.failure() != InstallFailure::Cancelled {
+        // Su texto no lleva rutas ni direcciones.
+        tracing::warn!("no se pudieron instalar los modelos: {error:#}");
+    }
+    CommandError::install(error.failure())
 }
 
-fn missing(folder: &ModelFolder) -> Result<ModelsView, CommandError> {
-    let missing = folder.missing_models().map_err(|error| {
-        tracing::warn!("no se pudo ver qué modelos faltan: {error:#}");
-        CommandError::install(error.failure())
-    })?;
+fn view(missing: Result<Vec<MissingModel>, InstallError>) -> Result<ModelsView, CommandError> {
+    let missing = missing.map_err(explain)?;
     let bytes = missing.iter().map(|model| model.bytes).sum();
     let items = missing.into_iter().map(|model| ModelItem {
         name: model.id,
@@ -99,6 +107,10 @@ fn missing(folder: &ModelFolder) -> Result<ModelsView, CommandError> {
         megabytes: megabytes(bytes),
         missing: items.collect(),
     })
+}
+
+fn folder() -> Result<ModelFolder, CommandError> {
+    model_folder().map_err(|_| CommandError::internal())
 }
 
 /// Redondea hacia arriba: un archivo pequeño no ocupa cero.

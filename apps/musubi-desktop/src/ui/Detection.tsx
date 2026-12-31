@@ -26,7 +26,7 @@ export function Detection({
 }: {
   pages: readonly PageItem[];
   detector: Pick<DetectorState, "busy" | "error" | "outcome">;
-  installer: Pick<InstallerState, "busy" | "error" | "outcome" | "models">;
+  installer: Pick<InstallerState, "busy" | "error" | "outcome" | "missing">;
   onDetect: () => void;
   onInstall: () => void;
 }) {
@@ -36,9 +36,8 @@ export function Detection({
   const problems = [error, installer.error, ...(outcome?.problems ?? [])].filter(
     (problem) => problem !== null,
   );
-  const absent = (installer.models?.missing.length ?? 0) > 0;
   // Un modelo dañado solo se nota al usarlo.
-  const installable = absent || problems.some(({ code }) => code === "install");
+  const installable = installer.missing || problems.some(({ code }) => code === "install");
   const working = busy || installer.busy;
   return (
     <section className="detection">
@@ -51,11 +50,11 @@ export function Detection({
         {installer.outcome === "cancelled" && (
           <p>Se canceló la instalación. Lo que se descargó entero se conserva.</p>
         )}
-        {absent && problems.length === 0 && installer.outcome === null && (
+        {installer.missing && problems.length === 0 && installer.outcome === null && (
           <Problem
             problem={{
-              message: "Faltan los modelos.",
-              hint: "Sin ellos no se encuentran los globos ni se leen los textos.",
+              message: "Faltan modelos por instalar.",
+              hint: "Sirven para encontrar los globos y leer los textos.",
             }}
           />
         )}

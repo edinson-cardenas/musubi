@@ -74,7 +74,7 @@ cargo run --locked -p musubi-cli -- init-models
 cargo run --locked -p musubi-cli -- init-models --verify
 ```
 
-El instalador, que está en `musubi-pipeline` y comparten la CLI y Desktop, lee [models/manifest.toml](../models/manifest.toml) y escribe los artefactos en `models/downloads/<id>`. Si el archivo local coincide con el SHA-256 del manifiesto, lo reutiliza. Una descarga se activa solo después de verificar su huella. Los recursos y temporales descargados quedan fuera del repositorio.
+El instalador, que está en `musubi-pipeline` y comparten la CLI y Desktop, lee [models/manifest.toml](../models/manifest.toml) y escribe los artefactos en `models/downloads/<id>`. Si el archivo local coincide con el SHA-256 del manifiesto, lo reutiliza. Primero comprueba todos los recursos y después descarga los que falten o estén alterados. Cada uno se activa solo después de verificar su huella. Los recursos y temporales descargados quedan fuera del repositorio.
 
 `--verify` comprueba los archivos locales sin descargar ni crear directorios. Un archivo requerido ausente o cualquier archivo alterado hace fallar la comprobación. Si solo faltan recursos opcionales, informa las ausencias y termina con éxito. El manifiesto contiene el detector de globos y textos, el OCR japonés con su vocabulario y sus configuraciones, el OCR inglés con su detector de líneas y su lista de caracteres, el modelo mínimo de la prueba de S0.4, PDFium y ONNX Runtime.
 
@@ -157,7 +157,7 @@ Para conservar el resultado sintético de la primera, define `MUSUBI_S0_DRAFT_AR
 
 ## Anotar páginas en Desktop
 
-La aplicación crea proyectos con una carpeta de imágenes, abre los que ya existen y marca regiones, viñetas y textos. También detecta los globos, los textos y las viñetas, y lee los textos en japonés. Los PDF se importan desde la consola. Traducir y aprobar todavía no se puede. Hace falta WebView2, que Windows 11 ya incluye, y Node 24. Las órdenes de desarrollo están en el [README de la aplicación](../apps/musubi-desktop/README.md).
+La aplicación crea proyectos con una carpeta de imágenes, abre los que ya existen y marca regiones, viñetas y textos. También detecta los globos, los textos y las viñetas, y lee los textos en japonés o en inglés, y puede instalar los modelos que hacen falta. Los PDF se importan desde la consola. Traducir y aprobar todavía no se puede. Hace falta WebView2, que Windows 11 ya incluye, y Node 24. Las órdenes de desarrollo están en el [README de la aplicación](../apps/musubi-desktop/README.md).
 
 ```powershell
 cd apps/musubi-desktop
@@ -186,7 +186,7 @@ En Páginas, con todas las páginas importadas, pulsa «Detectar globos». Hace 
 - Si borras una caja en la que el detector había encontrado varios textos, esos textos aparecen al detectar otra vez.
 - Si el detector no coincide con lo que habías marcado o corregido, no cambia lo que marcaste y te [pregunta](#decidir-lo-que-no-coincide).
 - La aplicación todavía no señala las lecturas dudosas. Las muestra `musubi inspect`.
-- Necesita los [modelos](#modelos-y-bibliotecas-locales). Si faltan, la aplicación lo dice y los instala con «Instalar los modelos», que antes enseña cuánto se descarga y con qué licencias. Se puede cancelar: lo que se descargó entero se conserva, pero un archivo a medias vuelve a empezar, y el mayor pasa de 300 MB. Los busca en la carpeta `models` que esté junto al programa o, si el programa está en la carpeta `target` del repositorio, en la del repositorio. Si compilas en otro sitio, copia `models` junto al programa.
+- Necesita los [modelos](#modelos-y-bibliotecas-locales). Si faltan, la aplicación lo dice y los instala con «Instalar los modelos», que antes comprueba lo que hay y enseña cuánto se descarga y con qué licencias. Un modelo dañado se repone igual. Si la red deja de contestar, cancelar puede tardar hasta 30 segundos. Se puede cancelar: lo que se descargó entero se conserva, pero un archivo a medias vuelve a empezar, y el mayor pasa de 300 MB. Los busca en la carpeta `models` que esté junto al programa o, si el programa está en la carpeta `target` del repositorio, en la del repositorio. Si compilas en otro sitio, copia `models` junto al programa.
 
 ### Decidir lo que no coincide
 

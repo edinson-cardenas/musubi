@@ -159,8 +159,9 @@ fn what_is_missing_is_known_before_downloading_and_counted_while_doing_it() {
     assert!(!downloads.exists());
 
     let mut received = Vec::new();
-    let source = |Download { id, url }: Download<'_>| {
-        assert_eq!((id, url), ("sample", "https://example.invalid/fixture"));
+    let source = |Download { id, url, bytes }: Download<'_>| {
+        let expected = ("sample", "https://example.invalid/fixture", 3);
+        assert_eq!((id, url, bytes), expected);
         Ok(Cursor::new(b"ab").chain(Cursor::new(b"c")))
     };
     let count = |event: InstallEvent<'_>| {
@@ -172,9 +173,14 @@ fn what_is_missing_is_known_before_downloading_and_counted_while_doing_it() {
     folder.install_models(source, &cancel, count).unwrap();
     assert_eq!(received, [(2, 3), (3, 3)]);
     assert_eq!(folder.missing_models().unwrap(), []);
-    // Del mismo tamaño no se nota: lo encuentran `--verify` y la instalación.
+    // Del mismo tamaño solo se nota al comprobar las huellas.
+    assert_eq!(folder.models_to_install(&cancel).unwrap(), []);
     fs::write(downloads.join("sample"), b"bad").unwrap();
     assert_eq!(folder.missing_models().unwrap(), []);
+    let [damaged] = &folder.models_to_install(&cancel).unwrap()[..] else {
+        panic!("hay uno dañado");
+    };
+    assert_eq!((damaged.id.as_str(), damaged.bytes), ("sample", 3));
     assert!(!folder.verify_models(|_| {}).unwrap());
     fs::write(downloads.join("sample"), b"corto").unwrap();
     assert_eq!(folder.missing_models().unwrap().len(), 1);
@@ -188,11 +194,12 @@ fn cancelling_stops_the_download_and_keeps_the_previous_resource() {
     fs::write(downloads.join("sample"), b"previous").unwrap();
     let cancel = CancellationToken::new();
     let source = |_: Download<'_>| {
-        // No termina nunca: solo se puede salir cancelando.
-        Ok(Cursor::new(b"ab").chain(io::repeat(0)))
+        Ok(Cursor::new(b"a")
+            .chain(Cursor::new(b"b"))
+            .chain(Cursor::new(b"c")))
     };
     let stop = |event: InstallEvent<'_>| {
-        if matches!(event, InstallEvent::Received { bytes, .. } if bytes > 2) {
+        if matches!(event, InstallEvent::Received { bytes: 2, .. }) {
             cancel.cancel();
         }
     };
@@ -218,7 +225,7 @@ fn only_old_leftovers_are_removed() {
     let workspace = tempfile::tempdir().unwrap();
     let (_, downloads) = sample_assets(workspace.path());
     fs::create_dir(&downloads).unwrap();
-    let old = SystemTime::now() - Duration::from_secs(25 * 60 * 60);
+    let old = SystemTime::now() - Duration::from_secs(2 * 60 * 60);
     for (name, is_old) in [
         (".musubi-model-a", true),
         (".musubi-model-b", false),
@@ -278,4 +285,105 @@ fn failures_are_told_apart() {
         .unwrap_err();
     assert_eq!(full.failure(), InstallFailure::Space);
     assert!(format!("{full:#}").starts_with("al instalar: al guardar: "));
+}
+
+fn entry(id: &str, optional: bool) -> String {
+    format!(
+        r#"
+[[model]]
+id = "{id}"
+role = "test"
+url = "https://example.invalid/{id}"
+sha256 = "{GOOD_SHA256}"
+bytes = 3
+version = "1"
+license = "MIT"
+license_url = "https://example.invalid/license"
+optional = {optional}
+"#
+    )
+}
+
+fn library_entry(platform: &str) -> String {
+    format!(
+        r#"
+[[library]]
+id = "library"
+platform = "{platform}"
+url = "https://example.invalid/library"
+sha256 = "{GOOD_SHA256}"
+bytes = 3
+entry = "bin/library.dll"
+entry_sha256 = "{GOOD_SHA256}"
+file = "library.dll"
+version = "1"
+license = "MIT"
+license_url = "https://example.invalid/license"
+"#
+    )
+}
+
+fn here() -> String {
+    format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
+}
+
+fn ids(missing: &[super::MissingModel]) -> Vec<(&str, u64)> {
+    missing
+        .iter()
+        .map(|it| (it.id.as_str(), it.bytes))
+        .collect()
+}
+
+/// Lo que se enseña antes de aceptar es lo mismo que se descarga.
+#[test]
+fn the_plan_counts_only_what_will_be_downloaded() {
+    let workspace = tempfile::tempdir().unwrap();
+    let models = entry("ready", false) + &entry("absent", false) + &entry("extra", true);
+    fs::write(
+        workspace.path().join("manifest.toml"),
+        models + &library_entry(&here()),
+    )
+    .unwrap();
+    let downloads = workspace.path().join("downloads");
+    fs::create_dir(&downloads).unwrap();
+    fs::write(downloads.join("ready"), b"abc").unwrap();
+    let folder = folder(workspace.path());
+    let cancel = CancellationToken::new();
+    // Que falte uno opcional no es motivo para ofrecer la instalación.
+    let missing = folder.missing_models().unwrap();
+    assert_eq!(ids(&missing), [("absent", 3), ("library", 3)]);
+    let planned = folder.models_to_install(&cancel).unwrap();
+    assert_eq!(ids(&planned), [("absent", 3), ("extra", 3), ("library", 3)]);
+
+    // La biblioteca no se puede extraer de `abc`: basta para ver la cuenta.
+    let mut received = Vec::new();
+    let count = |event: InstallEvent<'_>| {
+        if let InstallEvent::Received { bytes, total } = event {
+            received.push((bytes, total));
+        }
+    };
+    let source = |_: Download<'_>| Ok(Cursor::new(b"abc"));
+    let error = folder.install_models(source, &cancel, count).unwrap_err();
+    assert_eq!(error.failure(), InstallFailure::Mismatch);
+    assert_eq!(received, [(3, 9), (6, 9), (9, 9)]);
+    // Con el archivo comprimido, extraer la biblioteca no descarga nada.
+    fs::write(downloads.join("library"), b"abc").unwrap();
+    let planned = folder.models_to_install(&cancel).unwrap();
+    assert_eq!(ids(&planned), [("library", 0)]);
+}
+
+#[test]
+fn models_that_could_not_be_used_here_are_not_offered() {
+    let workspace = tempfile::tempdir().unwrap();
+    let write = |contents: String| {
+        fs::write(workspace.path().join("manifest.toml"), contents).unwrap();
+        folder(workspace.path()).missing_models().unwrap().len()
+    };
+    let other = if cfg!(windows) {
+        "linux-x86_64"
+    } else {
+        "windows-x86_64"
+    };
+    assert_eq!(write(entry("model", false) + &library_entry(other)), 0);
+    assert_eq!(write(entry("model", false) + &library_entry(&here())), 2);
 }

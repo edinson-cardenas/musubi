@@ -22,7 +22,7 @@ pub enum InstallFailure {
 }
 
 /// Con `{:#}` se escribe también la causa.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub struct InstallError {
     failure: InstallFailure,
     message: String,
@@ -62,20 +62,19 @@ impl fmt::Display for InstallError {
     }
 }
 
-impl Error for InstallError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        self.source.as_deref().map(|source| source as _)
-    }
-}
-
 /// Error que se puede explicar con lo que se intentaba hacer.
-pub(super) trait Cause: Error + Send + Sync + 'static {
+pub(super) trait Cause {
     fn failure(&self) -> InstallFailure;
+    fn into_source(self) -> Box<dyn Error + Send + Sync>;
 }
 
 impl Cause for InstallError {
     fn failure(&self) -> InstallFailure {
         self.failure
+    }
+
+    fn into_source(self) -> Box<dyn Error + Send + Sync> {
+        Box::new(self)
     }
 }
 
@@ -85,6 +84,11 @@ impl Cause for io::Error {
             io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => InstallFailure::Space,
             _ => InstallFailure::Folder,
         }
+    }
+
+    /// El texto original puede llevar una ruta o una dirección.
+    fn into_source(self) -> Box<dyn Error + Send + Sync> {
+        Box::new(Self::from(self.kind()))
     }
 }
 
@@ -97,7 +101,7 @@ impl<T, E: Cause> Context<T> for Result<T, E> {
         self.map_err(|error| InstallError {
             failure: error.failure(),
             message: message.into(),
-            source: Some(Box::new(error)),
+            source: Some(error.into_source()),
         })
     }
 }

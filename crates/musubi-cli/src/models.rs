@@ -12,10 +12,15 @@ pub(crate) fn run<R: Read, S: FnMut(Download<'_>) -> Result<R, InstallError>>(
     create_source: impl FnOnce() -> S,
 ) -> Result<()> {
     let folder = ModelFolder::new(models).context("No se pudo abrir el directorio models")?;
+    // Ctrl+C termina el proceso. Esto para la descarga si nadie lee la salida.
+    let cancel = CancellationToken::new();
     let mut written = Ok(());
     let tell = |event: InstallEvent<'_>| {
         if written.is_ok() && !matches!(event, InstallEvent::Received { .. }) {
             written = write_line(output, &event);
+            if written.is_err() {
+                cancel.cancel();
+            }
         }
     };
     if verify_only {
@@ -24,9 +29,9 @@ pub(crate) fn run<R: Read, S: FnMut(Download<'_>) -> Result<R, InstallError>>(
         ensure!(complete, "Hay recursos ausentes o alterados");
         return Ok(());
     }
-    // Ctrl+C termina el proceso.
-    folder.install_models(create_source(), &CancellationToken::new(), tell)?;
-    Ok(written?)
+    let installed = folder.install_models(create_source(), &cancel, tell);
+    written?;
+    Ok(installed?)
 }
 
 fn write_line(output: &mut impl Write, event: &InstallEvent<'_>) -> io::Result<()> {

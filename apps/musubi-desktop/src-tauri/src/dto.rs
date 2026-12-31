@@ -184,7 +184,7 @@ pub struct DetectView {
     pub problems: Vec<CommandError>,
 }
 
-/// Lo que falta para detectar y leer los textos.
+/// Modelos y bibliotecas que faltan o, si se han comprobado, que hay que reponer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelsView {

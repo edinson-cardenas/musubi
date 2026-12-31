@@ -26,7 +26,7 @@ use tempfile::NamedTempFile;
 use crate::cancel::CancellationToken;
 use crate::models::ModelFolder;
 use error::{Context, ensure};
-use manifest::{Library, Manifest};
+use manifest::{Library, Manifest, Model};
 use transfer::{LocalState, Watch};
 
 /// Recurso que hay que descargar.
@@ -34,6 +34,8 @@ use transfer::{LocalState, Watch};
 pub struct Download<'a> {
     pub id: &'a str,
     pub url: &'a str,
+    /// Tamaño que tiene que tener.
+    pub bytes: u64,
 }
 
 /// Recurso que falta por instalar.
@@ -125,44 +127,37 @@ impl fmt::Display for InstallEvent<'_> {
 }
 
 impl ModelFolder {
-    /// Recursos necesarios que no están o no tienen su tamaño. No comprueba las huellas:
-    /// se puede llamar al abrir un proyecto.
+    /// Recursos necesarios que no están o no tienen su tamaño. No lee los archivos, así
+    /// que uno dañado puede no notarse. Vacío si Musubi no tiene bibliotecas para esta
+    /// plataforma: los modelos no servirían de nada. También borra los temporales que
+    /// dejó una instalación interrumpida.
     pub fn missing_models(&self) -> Result<Vec<MissingModel>, InstallError> {
         let (manifest, downloads) = self.open()?;
-        let has_size = |file: &str, bytes: Option<u64>| -> Result<bool, InstallError> {
+        transfer::remove_leftovers(&downloads);
+        let libraries = &manifest.libraries;
+        if !libraries.is_empty() && !libraries.iter().any(Library::is_for_this_platform) {
+            return Ok(Vec::new());
+        }
+        let has_size = |file: &str, _: &str, bytes: Option<u64>| {
             let metadata = metadata_if_present(&downloads.join(file))
                 .context(format!("No se pudo comprobar {file}"))?;
             Ok(metadata.is_some_and(|metadata| {
                 metadata.is_file() && bytes.is_none_or(|bytes| metadata.len() == bytes)
             }))
         };
-        let mut missing = Vec::new();
-        for model in manifest.models.iter().filter(|model| !model.optional) {
-            if !has_size(&model.id, Some(model.bytes))? {
-                missing.push(MissingModel {
-                    id: model.id.clone(),
-                    license: model.license.clone(),
-                    license_url: model.license_url.clone(),
-                    bytes: model.bytes,
-                });
-            }
-        }
-        for library in manifest
-            .libraries
-            .iter()
-            .filter(|it| it.is_for_this_platform())
-        {
-            let has_archive = has_size(&library.id, Some(library.bytes))?;
-            if !has_archive || !has_size(&library.file, None)? {
-                missing.push(MissingModel {
-                    id: library.id.clone(),
-                    license: library.license.clone(),
-                    license_url: library.license_url.clone(),
-                    bytes: if has_archive { 0 } else { library.bytes },
-                });
-            }
-        }
-        Ok(missing)
+        let mut plan = Plan::new(&manifest, has_size)?;
+        plan.models.retain(|model| !model.optional);
+        Ok(plan.missing())
+    }
+
+    /// Lo que haría [`install_models`](Self::install_models): comprueba las huellas, así
+    /// que encuentra también lo dañado. Tarda lo que se tarda en leerlo todo.
+    pub fn models_to_install(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<MissingModel>, InstallError> {
+        let (manifest, downloads) = self.open()?;
+        Ok(Plan::verified(&manifest, &downloads, cancel)?.missing())
     }
 
     /// Comprueba la huella de todos los recursos sin descargar ni cambiar nada. `true`
@@ -245,6 +240,71 @@ fn check(events: Events<'_>, name: &str, path: &Path, sha256: &str, optional: bo
     matches!(state, ModelState::Verified | ModelState::MissingOptional)
 }
 
+/// Lo que hay que instalar. Se sabe todo antes de descargar.
+struct Plan<'a> {
+    models: Vec<&'a Model>,
+    /// Con lo que ya está bien: el archivo comprimido y la biblioteca.
+    libraries: Vec<(&'a Library, (bool, bool))>,
+}
+
+impl<'a> Plan<'a> {
+    /// `is_good` recibe el archivo, su huella y, si se conoce, su tamaño.
+    fn new(
+        manifest: &'a Manifest,
+        is_good: impl Fn(&str, &str, Option<u64>) -> Result<bool, InstallError>,
+    ) -> Result<Self, InstallError> {
+        let mut plan = Self {
+            models: Vec::new(),
+            libraries: Vec::new(),
+        };
+        for model in &manifest.models {
+            if !is_good(&model.id, &model.sha256, Some(model.bytes))? {
+                plan.models.push(model);
+            }
+        }
+        for library in &manifest.libraries {
+            if !library.is_for_this_platform() {
+                continue;
+            }
+            let has_archive = is_good(&library.id, &library.sha256, Some(library.bytes))?;
+            let has_library = is_good(&library.file, &library.entry_sha256, None)?;
+            if !(has_archive && has_library) {
+                plan.libraries.push((library, (has_archive, has_library)));
+            }
+        }
+        Ok(plan)
+    }
+
+    fn verified(
+        manifest: &'a Manifest,
+        downloads: &Path,
+        cancel: &CancellationToken,
+    ) -> Result<Self, InstallError> {
+        Self::new(manifest, |file, sha256, _| {
+            let state = transfer::inspect(&downloads.join(file), sha256, cancel)
+                .context(format!("No se pudo comprobar {file}"))?;
+            Ok(state == LocalState::Verified)
+        })
+    }
+
+    fn missing(&self) -> Vec<MissingModel> {
+        let models = self.models.iter().map(|model| MissingModel {
+            id: model.id.clone(),
+            license: model.license.clone(),
+            license_url: model.license_url.clone(),
+            bytes: model.bytes,
+        });
+        let libraries = self.libraries.iter();
+        let libraries = libraries.map(|(library, (has_archive, _))| MissingModel {
+            id: library.id.clone(),
+            license: library.license.clone(),
+            license_url: library.license_url.clone(),
+            bytes: if *has_archive { 0 } else { library.bytes },
+        });
+        models.chain(libraries).collect()
+    }
+}
+
 fn install<R: Read>(
     manifest: &Manifest,
     downloads: &Path,
@@ -252,39 +312,25 @@ fn install<R: Read>(
     cancel: &CancellationToken,
     events: Events<'_>,
 ) -> Result<(), InstallError> {
-    // Se comprueba todo antes de descargar para saber cuánto falta.
-    let mut models = Vec::new();
-    for model in &manifest.models {
-        let destination = downloads.join(&model.id);
-        if is_verified(&destination, &model.id, &model.sha256, cancel)? {
-            events(InstallEvent::AlreadyVerified { id: &model.id });
-        } else {
-            models.push((model, destination));
-        }
-    }
-    let mut libraries = Vec::new();
-    for library in &manifest.libraries {
-        let Library { id, file, .. } = library;
-        if !library.is_for_this_platform() {
-            let platform = &library.platform;
-            events(InstallEvent::OtherPlatform { id, platform });
-            continue;
-        }
-        let has_archive = is_verified(&downloads.join(id), id, &library.sha256, cancel)?;
-        let has_library = is_verified(&downloads.join(file), file, &library.entry_sha256, cancel)?;
-        if has_archive && has_library {
+    let plan = Plan::verified(manifest, downloads, cancel)?;
+    for Model { id, .. } in &manifest.models {
+        if !plan.models.iter().any(|model| model.id == *id) {
             events(InstallEvent::AlreadyVerified { id });
-        } else {
-            libraries.push((library, has_archive, has_library));
         }
     }
-    let archives = libraries.iter().filter(|(_, has_archive, _)| !has_archive);
-    let total = models.iter().map(|(model, _)| model.bytes).sum::<u64>()
-        + archives.map(|(library, ..)| library.bytes).sum::<u64>();
+    for library in &manifest.libraries {
+        let Library { id, platform, .. } = library;
+        if !library.is_for_this_platform() {
+            events(InstallEvent::OtherPlatform { id, platform });
+        } else if !plan.libraries.iter().any(|(planned, _)| planned.id == *id) {
+            events(InstallEvent::AlreadyVerified { id });
+        }
+    }
 
     transfer::remove_leftovers(downloads);
+    let total = plan.missing().iter().map(|missing| missing.bytes).sum();
     let mut watch = Watch::new(cancel, events, total);
-    for (model, destination) in models {
+    for model in plan.models {
         let id = &model.id;
         ensure_download_directory(downloads)?;
         let license = &model.license;
@@ -292,14 +338,14 @@ fn install<R: Read>(
         let source = Download {
             id,
             url: &model.url,
+            bytes: model.bytes,
         };
         download(&mut open, source, downloads, &model.sha256, &mut watch)
-            .and_then(|verified| transfer::activate(verified, downloads, &destination))
+            .and_then(|verified| transfer::activate(verified, downloads, &downloads.join(id)))
             .context(format!("No se pudo instalar {id}"))?;
         watch.tell(InstallEvent::Installed { id });
     }
-    for (library, has_archive, has_library) in libraries {
-        let has = (has_archive, has_library);
+    for (library, has) in plan.libraries {
         install_library(library, has, downloads, &mut open, &mut watch)?;
     }
     Ok(())
@@ -326,6 +372,7 @@ fn install_library<R: Read>(
         let source = Download {
             id,
             url: &library.url,
+            bytes: library.bytes,
         };
         let verified = download(open, source, downloads, &library.sha256, watch)
             .context(format!("No se pudo instalar {id}"))?;
@@ -341,7 +388,14 @@ fn install_library<R: Read>(
         .context("No se pudo abrir el archivo comprimido")
         .and_then(|compressed| archive::extract(compressed, &library.entry))
         .and_then(|contents| {
-            transfer::stage(contents.as_slice(), downloads, &library.entry_sha256, None)
+            let size = contents.len() as u64;
+            transfer::stage(
+                contents.as_slice(),
+                downloads,
+                &library.entry_sha256,
+                size,
+                None,
+            )
         })
         .context(format!("No se pudo extraer {file} de {id}"))?;
         Some(verified)
@@ -370,17 +424,6 @@ fn install_library<R: Read>(
     Ok(())
 }
 
-fn is_verified(
-    path: &Path,
-    name: &str,
-    sha256: &str,
-    cancel: &CancellationToken,
-) -> Result<bool, InstallError> {
-    let state =
-        transfer::inspect(path, sha256, cancel).context(format!("No se pudo comprobar {name}"))?;
-    Ok(state == LocalState::Verified)
-}
-
 fn download<R: Read>(
     mut open: impl FnMut(Download<'_>) -> Result<R, InstallError>,
     source: Download<'_>,
@@ -390,7 +433,7 @@ fn download<R: Read>(
 ) -> Result<NamedTempFile, InstallError> {
     watch.check()?;
     let body = open(source).context("No se pudo descargar")?;
-    transfer::stage(body, downloads, sha256, Some(watch))
+    transfer::stage(body, downloads, sha256, source.bytes, Some(watch))
 }
 
 fn ensure_download_directory(downloads: &Path) -> Result<(), InstallError> {

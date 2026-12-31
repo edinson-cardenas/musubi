@@ -48,7 +48,7 @@ export function Pages({
   current: string | null;
   importer: Pick<ImporterState, "busy" | "error" | "outcome">;
   detector: Pick<DetectorState, "busy" | "error" | "outcome">;
-  installer: Pick<InstallerState, "busy" | "error" | "outcome" | "models">;
+  installer: Pick<InstallerState, "busy" | "error" | "outcome" | "missing">;
   /** Avisos sobre el proyecto. */
   children: ReactNode;
   onOpen: (page: string) => void;

@@ -13,13 +13,16 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  closeSync,
   copyFileSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  openSync,
   readFileSync,
   rmSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
@@ -1410,7 +1413,7 @@ const told = (app, what, words) =>
 const someOf = (count) => `/: [1-9]\\d* de ${count}$/.test(${DETECTING})`;
 
 /** Instala los modelos en un capítulo nuevo y detecta, cancelando y cerrando a mitad. */
-async function stopDetecting(app, { count }) {
+async function stopDetecting(app, { count, models }) {
   await app.resize(LARGE);
   await app.button("Nuevo proyecto");
   await app.until("el formulario", `!!document.querySelector(".new-project")`);
@@ -1429,10 +1432,29 @@ async function stopDetecting(app, { count }) {
   await app.until("que se cierre la pregunta", `!document.querySelector("dialog")`);
   assert.ok((await detection(app)).includes("Faltan los modelos."));
   await app.button("Instalar los modelos");
+  await app.until("la pregunta", `!!document.querySelector("dialog .licenses")`, 60_000);
+  await app.press(`document.querySelector("dialog .button.primary")`);
+  await app.until("cuánto se ha descargado", `/[1-9]\\d* de \\d+ MB/.test(${DETECTING})`, 60_000);
+  await app.key("Escape");
+  await told(app, "que se canceló la instalación", "Se canceló la instalación.");
+  await app.button("Instalar los modelos");
+  await app.until("la pregunta", `!!document.querySelector("dialog .licenses")`, 60_000);
   await app.press(`document.querySelector("dialog .button.primary")`);
   await told(app, "que se instalaron", "Los modelos están instalados.");
   assert.equal((await detection(app)).includes("Faltan los modelos."), false);
   await app.capture("31-modelos-instalados");
+
+  // Uno dañado conserva su tamaño: solo se nota al usarlo, y se repone ese.
+  const damaged = openSync(join(models, "downloads/comic-detector"), "r+");
+  writeSync(damaged, "daño", 1000);
+  closeSync(damaged);
+  await app.button("Detectar globos");
+  await told(app, "el aviso del modelo dañado", "está dañado");
+  await app.button("Instalar los modelos");
+  await app.until("la pregunta", `!!document.querySelector("dialog .licenses")`, 60_000);
+  assert.equal(await app.evaluate(`document.querySelectorAll("dialog .licenses li").length`), 1);
+  await app.press(`document.querySelector("dialog .button.primary")`);
+  await told(app, "que se repuso", "Los modelos están instalados.");
   await app.button("Detectar globos");
   await app.until("la primera página", someOf(count), 120_000);
   await app.capture("32-detectando");

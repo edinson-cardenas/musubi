@@ -96,3 +96,24 @@ fn install_dispatch_rejects_junction_without_writing_to_its_target() {
     assert_eq!(fs::read(&sentinel).unwrap(), b"outside resource");
     assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
 }
+
+/// Con la salida cerrada no se siguen descargando cientos de megabytes.
+#[test]
+fn a_closed_output_stops_the_installation() {
+    struct Closed;
+    impl std::io::Write for Closed {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let workspace = tempfile::tempdir().unwrap();
+    let downloads = sample_assets(workspace.path());
+    let source = || |_: Download<'_>| -> Result<Cursor<&[u8]>, _> { panic!("se descarga") };
+    let error = super::run(workspace.path(), false, &mut Closed, source).unwrap_err();
+    let error = error.downcast_ref::<std::io::Error>().unwrap();
+    assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+    assert_eq!(fs::read_dir(downloads).unwrap().count(), 0);
+}

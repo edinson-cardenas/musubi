@@ -14,11 +14,11 @@ use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
 /// Lo que puede ocupar un recurso, para que un servidor no llene el disco.
 pub(super) const MAX_RESOURCE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
-const TOO_LARGE: &str = "El recurso supera el máximo de 4 GiB";
+const WRONG_SIZE: &str = "El recurso no tiene el tamaño que dice el manifiesto";
 const BUFFER: usize = 64 * 1024;
 const TEMPORARY: &str = ".musubi-model-";
-/// Un temporal más antiguo no es de una instalación en marcha.
-const ABANDONED: Duration = Duration::from_secs(24 * 60 * 60);
+/// Un temporal que lleva más sin cambiar no es de una instalación en marcha.
+const ABANDONED: Duration = Duration::from_secs(60 * 60);
 
 #[derive(PartialEq, Eq)]
 pub(super) enum LocalState {
@@ -111,7 +111,9 @@ pub(super) fn remove_leftovers(downloads: &Path) {
     };
     for entry in entries.flatten() {
         let is_ours = entry.file_name().to_string_lossy().starts_with(TEMPORARY);
-        let is_abandoned = entry.metadata().is_ok_and(|metadata| {
+        // La fecha del listado puede estar atrasada en Windows.
+        let metadata = fs::symlink_metadata(entry.path());
+        let is_abandoned = metadata.is_ok_and(|metadata| {
             let age = metadata.modified().ok().and_then(|at| at.elapsed().ok());
             metadata.is_file() && age.is_some_and(|age| age >= ABANDONED)
         });
@@ -121,43 +123,46 @@ pub(super) fn remove_leftovers(downloads: &Path) {
     }
 }
 
-/// Escribe el recurso, de 4 GiB como máximo, en un temporal de `downloads` y
-/// verifica su huella. Se borra solo si no llega a [`activate`]. `watch` es de
-/// quien lo descarga.
+/// Escribe el recurso, que tiene `bytes`, en un temporal de `downloads` y verifica su
+/// huella. Se borra solo si no llega a [`activate`]. `watch` es de quien lo descarga.
 pub(super) fn stage(
     body: impl Read,
     downloads: &Path,
     expected: &str,
+    bytes: u64,
     watch: Option<&mut Watch<'_>>,
-) -> Result<NamedTempFile, InstallError> {
-    stage_up_to(MAX_RESOURCE_BYTES, body, downloads, expected, watch)
-}
-
-fn stage_up_to(
-    limit: u64,
-    body: impl Read,
-    downloads: &Path,
-    expected: &str,
-    mut watch: Option<&mut Watch<'_>>,
 ) -> Result<NamedTempFile, InstallError> {
     let mut temporary = Builder::new()
         .prefix(TEMPORARY)
         .tempfile_in(downloads)
         .context("No se pudo crear el archivo temporal en models/downloads")?;
+    copy(body, &mut temporary, expected, bytes, watch)?;
+    temporary
+        .as_file()
+        .sync_all()
+        .context("No se pudo sincronizar el recurso temporal")?;
+    Ok(temporary)
+}
+
+fn copy(
+    body: impl Read,
+    destination: &mut impl Write,
+    expected: &str,
+    bytes: u64,
+    mut watch: Option<&mut Watch<'_>>,
+) -> Result<(), InstallError> {
     // Un byte más, para saber si se pasa.
-    let mut body = body.take(limit + 1);
+    let mut body = body.take(bytes + 1);
     let mut sha256 = Sha256::new();
     let mut buffer = vec![0; BUFFER];
     loop {
-        // El error original puede llevar la dirección.
         let size = read(&mut body, &mut buffer)
-            .map_err(|error| io::Error::from(error.kind()))
             .context("La transferencia del recurso no se completó")
             .map_err(|error| error.with(InstallFailure::Connection))?;
         if size == 0 {
             break;
         }
-        temporary
+        destination
             .write_all(&buffer[..size])
             .context("No se pudo guardar el recurso en models/downloads")?;
         sha256.update(&buffer[..size]);
@@ -165,17 +170,14 @@ fn stage_up_to(
             watch.receive(size)?;
         }
     }
-    ensure!(body.limit() > 0, Mismatch, "{TOO_LARGE}");
     ensure!(
         is_digest(sha256, expected),
         Mismatch,
         "SHA-256 distinto al manifiesto"
     );
-    temporary
-        .as_file()
-        .sync_all()
-        .context("No se pudo sincronizar el recurso temporal")?;
-    Ok(temporary)
+    // Con la huella buena, el que está mal es el tamaño del manifiesto.
+    ensure!(body.limit() == 1, Mismatch, "{WRONG_SIZE}");
+    Ok(())
 }
 
 /// Sustituye `destination` por un recurso ya verificado, de forma atómica.
@@ -226,10 +228,10 @@ pub fn https_source() -> impl FnMut(Download<'_>) -> Result<ureq::BodyReader<'st
         .timeout_per_read(Some(Duration::from_secs(30)))
         .build()
         .new_agent();
-    move |Download { url, .. }| open(&agent, url)
+    move |Download { url, bytes, .. }| open(&agent, url, bytes)
 }
 
-fn open(agent: &Agent, url: &str) -> Result<ureq::BodyReader<'static>, InstallError> {
+fn open(agent: &Agent, url: &str, bytes: u64) -> Result<ureq::BodyReader<'static>, InstallError> {
     // Solo el código de estado: ni la petición, ni la dirección a la que redirige, ni la
     // respuesta.
     let rejected = |status: u16| {
@@ -248,10 +250,9 @@ fn open(agent: &Agent, url: &str) -> Result<ureq::BodyReader<'static>, InstallEr
     }
     let body = response.into_body();
     ensure!(
-        body.content_length()
-            .is_none_or(|length| length <= MAX_RESOURCE_BYTES),
+        body.content_length().is_none_or(|length| length == bytes),
         Mismatch,
-        "{TOO_LARGE}"
+        "{WRONG_SIZE}"
     );
     Ok(body.into_reader())
 }
@@ -281,37 +282,78 @@ mod tests {
             .unwrap();
         });
         let agent = Agent::config_builder().proxy(None).build().new_agent();
-        let opened = open(&agent, &url);
+        let opened = open(&agent, &url, 3);
         answer.join().unwrap();
         opened
     }
 
-    /// Sin declararlo: se deja de leer nada más pasar del límite.
+    const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+    /// Se deja de leer nada más pasar del tamaño del manifiesto.
     #[test]
-    fn a_resource_that_never_ends_is_cut_at_the_limit() {
-        let downloads = tempfile::tempdir().unwrap();
-        let sha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-        let stage = |body: &mut dyn Read, limit| {
-            let staged = stage_up_to(limit, body, downloads.path(), sha256, None);
-            staged.map(|file| file.as_file().metadata().unwrap().len())
+    fn a_resource_has_the_size_of_the_manifest() {
+        let copy = |body: &mut dyn Read, bytes| {
+            let mut written = Vec::new();
+            let copied = copy(body, &mut written, ABC, bytes, None);
+            copied.map_err(|error| (error.failure(), error.to_string(), written.len()))
         };
-        assert_eq!(stage(&mut b"abc".as_slice(), 3).unwrap(), 3);
-        for body in [&mut b"abc".as_slice() as &mut dyn Read, &mut io::repeat(0)] {
-            let error = stage(body, 2).unwrap_err().to_string();
-            assert!(error.contains("supera el máximo"), "{error}");
+        copy(&mut b"abc".as_slice(), 3).unwrap();
+        let endless = copy(&mut io::repeat(0), 2).unwrap_err();
+        assert_eq!((endless.0, endless.2), (InstallFailure::Mismatch, 3));
+        for bytes in [2, 4] {
+            let (failure, message, _) = copy(&mut b"abc".as_slice(), bytes).unwrap_err();
+            assert_eq!(failure, InstallFailure::Mismatch);
+            assert_eq!(message, WRONG_SIZE);
         }
-        assert_eq!(downloads.path().read_dir().unwrap().count(), 0);
     }
 
     #[test]
-    fn a_resource_that_declares_too_many_bytes_is_not_read() {
-        let limit = 4 * 1024 * 1024 * 1024;
+    fn a_full_disk_is_not_a_connection_problem() {
+        struct Full;
+        impl Write for Full {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::StorageFull.into())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let error = copy(b"abc".as_slice(), &mut Full, ABC, 3, None).unwrap_err();
+        assert_eq!(error.failure(), InstallFailure::Space);
+    }
+
+    /// Los errores de `tempfile` llevan la ruta, y estos acaban en los registros.
+    #[test]
+    fn a_disk_failure_does_not_tell_the_path() {
+        let folder = tempfile::tempdir().unwrap();
+        let absent = folder.path().join("carpeta-privada");
+        let error = stage(b"abc".as_slice(), &absent, ABC, 3, None).unwrap_err();
+        assert_eq!(error.failure(), InstallFailure::Folder);
+        let text = format!("{error:#} {error:?}");
+        assert!(!text.contains("privada"), "{text}");
+        assert!(text.contains("archivo temporal en models/downloads: "));
+    }
+
+    #[test]
+    fn a_resource_that_declares_another_size_is_not_read() {
         assert!(declaring(3).is_ok());
-        assert!(declaring(limit).is_ok());
-        let error = declaring(limit + 1).err().expect("se acepta").to_string();
-        assert!(
-            error.contains("4 GiB") && !error.contains("127.0.0.1"),
-            "{error}"
-        );
+        for length in [2, 4] {
+            let error = declaring(length).err().expect("se acepta");
+            assert_eq!(error.failure(), InstallFailure::Mismatch);
+            assert_eq!(error.to_string(), WRONG_SIZE);
+        }
+    }
+
+    /// Se nota sin acabar de leer cientos de megabytes.
+    #[test]
+    fn checking_a_digest_can_be_cancelled() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("recurso");
+        fs::write(&path, b"abc").unwrap();
+        let cancel = CancellationToken::new();
+        assert!(inspect(&path, ABC, &cancel).unwrap() == LocalState::Verified);
+        cancel.cancel();
+        let error = inspect(&path, ABC, &cancel).err().expect("no se cancela");
+        assert_eq!(error.failure(), InstallFailure::Cancelled);
     }
 }

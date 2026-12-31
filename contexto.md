@@ -122,7 +122,7 @@ musubi/
 ├── plan-de-trabajo.md
 ├── models/
 │   ├── manifest.toml          # versionado: URL, SHA-256 y versión de cada artefacto
-│   └── downloads/             # ignorado por Git; lo administra `musubi init-models`
+│   └── downloads/             # ignorado por Git; lo administran `musubi init-models` y Desktop
 ├── prompts/                   # versionados con semver; la versión queda guardada en cada traducción
 │   ├── bible_v1.md            # pasada A (biblia del capítulo)
 │   ├── translate_es_419_v1.md
@@ -136,7 +136,7 @@ musubi/
 │   ├── musubi-vision/         # ONNX (ort): detección, globos, clasificación, viñetas, OCR, limpieza, sfx_anchor
 │   ├── musubi-agents/         # proveedores LLM, biblia del capítulo, traducción, glosario
 │   ├── musubi-typeset/        # shaping (cosmic-text), cortador de líneas, etiquetas SFX, cintillo de notas, exportación
-│   ├── musubi-pipeline/       # orquestación de etapas, caché, reanudación, progreso, cancelación
+│   ├── musubi-pipeline/       # orquestación de etapas, caché, reanudación, progreso, cancelación e instalación de modelos
 │   └── musubi-cli/            # clap: pruebas end-to-end y benchmarking
 └── apps/
     └── musubi-desktop/        # Tauri v2 + React + TypeScript + react-konva
@@ -672,6 +672,7 @@ Cada rasgo lleva su confianza. Si falta la máscara o la confianza es baja, el r
 ### 6.7 `musubi-pipeline`
 * Orquesta las etapas del §5 y gestiona la caché, la reanudación, los eventos de progreso y la cancelación.
 * Expone la misma API de procesamiento, revisión y exportación a la CLI y al Desktop. Aprobar requiere una acción editorial sobre la revisión vista. El pipeline valida el comando y el estado de exportación.
+* Contiene el instalador de modelos y bibliotecas del Apéndice B, que usan `init-models` y Desktop.
 * No contiene lógica de visión, traducción ni layout.
 
 ### 6.8 `musubi-cli` (`clap`)
@@ -723,7 +724,7 @@ musubi bench --dataset <dir_privado> --project <proyecto> [--project ...] [--rep
 * **Integración por partes.** La interfaz del editor completo se va integrando, sin esperar al Sprint 7 (decisión del usuario del 2026-12-30). Como precisión de implementación, cada pantalla entra cuando existe lo que necesita y no muestra funciones que aún no están. Ya está una primera parte del Inicio, de Páginas y de Globos, que es el anotador.
 * **Crear proyectos.** Desktop crea un proyecto con una carpeta de imágenes y completa el que tenga páginas sin importar, con las reglas de §6.3 y §6.8. Muestra el avance y se puede cancelar sin perder lo importado. No ejecuta las demás etapas: eso es otra acción. Nunca completa un proyecto que otro programa acaba de crear con ese nombre. No admite PDF hasta que PDFium esté en un proceso aparte (§6.3). Tampoco permite todavía elegir la serie, que es la del nombre del proyecto, ni evita la suspensión del equipo mientras importa. La interfaz recibe el nombre de las carpetas y de los archivos que hay que revisar, nunca su ruta. De la raíz de un recurso compartido recibe el nombre del recurso, sin el servidor. Adelanto de S7.1 pedido por el usuario; los detalles son precisiones de implementación.
 * **Detectar.** Con todas las páginas importadas, Desktop ejecuta las mismas etapas locales que `musubi run --local-only`: `detect`, `bubble_seg`, `panels_order`, `classify` y `ocr`. Muestra el avance, se puede cancelar sin perder lo confirmado y no repite lo vigente. Detectar no descarga nada: si faltan los modelos o están dañados, lo dice y ofrece instalarlos. Los busca en la carpeta `models` con `manifest.toml` que esté junto al ejecutable o, si se compiló en el repositorio, en su raíz, y solo abre los que tienen la huella fijada en el programa, como PDFium (§6.3). Mientras detecta no se puede editar, y una importación y una detección no coinciden. Todavía no evita la suspensión del equipo ni muestra las lecturas dudosas que sí indica `inspect`. Adelanto de S7.1 pedido por el usuario; los detalles son precisiones de implementación.
-* **Instalar los modelos.** Desktop usa el mismo instalador que `musubi init-models`, que está en `musubi-pipeline`. Es lo único que descarga, y solo después de que el usuario lo acepte. Antes muestra cuánto se descarga y la licencia de cada recurso, con su dirección. Se ve el avance en megabytes y se puede cancelar: los recursos completos se conservan y el que estaba a medias se descarta. Que falta un modelo se sabe por el tamaño de los archivos; la huella se comprueba al instalar y al abrirlos. No coincide con una importación ni con una detección. Adelanto de S7.1 pedido por el usuario el 2026-12-31; los detalles son precisiones de implementación.
+* **Instalar los modelos.** Desktop usa el mismo instalador que `musubi init-models`, que está en `musubi-pipeline`. Es lo único que descarga, y solo después de que el usuario lo acepte. Antes comprueba las huellas y muestra cuánto se va a descargar y la licencia de cada recurso, con su dirección; también si lo que hay está dañado. Se ve el avance en megabytes y se puede cancelar: los recursos completos se conservan y el que estaba a medias se descarta. Que falta un recurso se avisa al abrir un proyecto, sin leer los archivos; uno dañado se nota al detectar. En una plataforma sin bibliotecas en el manifiesto no se ofrece. No coincide con una importación ni con una detección. Adelanto de S7.1 pedido por el usuario el 2026-12-31; los detalles son precisiones de implementación.
 * **Decidir los conflictos.** Desktop señala las páginas con conflictos de reconciliación de regiones o viñetas (§4.4). En Globos los lista, dibuja sobre la página lo que propone el detector y permite dejar lo que ya estaba o usar lo detectado, con los comandos editoriales de §4.4. Se puede deshacer. Adelanto de S7.2 pedido por el usuario el 2026-12-31; los detalles son precisiones de implementación.
 * **Anotador (Sprint 2).** Primera versión del editor, para preparar las páginas de referencia. Decisiones del usuario del 2026-12-28.
   * Abre proyectos que ya existen. Edita cajas, contornos, `kind`, orden y texto fuente de las regiones, y las cajas y el orden de las viñetas.
@@ -925,7 +926,7 @@ Cada pasada tiene un esquema versionado de entrada y salida. El esquema valida l
 
 ## Apéndice B — Manifiesto de modelos (ejemplo)
 
-El ejemplo muestra la estructura. Cada entrada instalable requiere una URL inmutable, un SHA-256 real y el enlace a la licencia de la revisión exacta. `bytes` es el tamaño de la descarga: sirve para decir cuánto falta y por dónde va (precisión de implementación).
+El ejemplo muestra la estructura. Cada entrada instalable requiere una URL inmutable, un SHA-256 real y el enlace a la licencia de la revisión exacta. `bytes` es el tamaño de la descarga: sirve para decir cuánto falta y por dónde va, y una descarga de otro tamaño se rechaza (precisión de implementación).
 
 ```toml
 [[model]]

@@ -83,6 +83,7 @@ fn main() -> tauri::Result<()> {
             commands::create_project,
             commands::complete_import,
             commands::read_models,
+            commands::plan_models,
             commands::install_models,
             commands::detect,
             commands::cancel_work,

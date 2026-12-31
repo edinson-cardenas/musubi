@@ -27,6 +27,7 @@ it("cada operación llama a su comando de Rust", async () => {
   await backend.createProject(request);
   await backend.completeImport();
   await backend.readModels();
+  await backend.planModels();
   await backend.installModels();
   await backend.detect();
   await backend.cancelWork();
@@ -45,6 +46,7 @@ it("cada operación llama a su comando de Rust", async () => {
     ["create_project", { request }],
     ["complete_import", undefined],
     ["read_models", undefined],
+    ["plan_models", undefined],
     ["install_models", undefined],
     ["detect", undefined],
     ["cancel_work", undefined],

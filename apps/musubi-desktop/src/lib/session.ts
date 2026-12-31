@@ -54,8 +54,10 @@ export interface Backend {
   completeImport(): Promise<ImportView | null>;
   /** Qué modelos faltan. Es rápido: no descarga nada. */
   readModels(): Promise<ModelsView>;
-  /** Descarga los que faltan. Contesta con lo que siga faltando si se cancela. */
-  installModels(): Promise<ModelsView>;
+  /** Lo que se descargará, también lo dañado. Tarda en comprobarlo. `null` si se canceló. */
+  planModels(): Promise<ModelsView | null>;
+  /** Lo descarga. `false` si se canceló. */
+  installModels(): Promise<boolean>;
   /** Detecta en el proyecto abierto lo que falte. Conserva lo que marcó el usuario. */
   detect(): Promise<DetectView>;
   /** Lo que esté en marcha termina en cuanto puede y contesta como siempre. */

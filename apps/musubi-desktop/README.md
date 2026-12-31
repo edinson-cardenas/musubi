@@ -1,8 +1,8 @@
 # Musubi Desktop
 
 Aplicación de escritorio con Tauri 2 y React. Por ahora crea proyectos con una
-carpeta de imágenes, abre los que ya existen y marca sus regiones, viñetas y
-textos.
+carpeta de imágenes, abre los que ya existen, instala los modelos, detecta
+regiones, viñetas y textos y permite corregirlos.
 
 Hace falta Windows con WebView2, Node 24 o posterior y el Rust que fija
 `rust-toolchain.toml`. Las órdenes se ejecutan en esta carpeta.

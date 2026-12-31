@@ -69,8 +69,7 @@ impl Fixture {
     fn declaring(archive: Vec<u8>, archive_sha256: &str, sha256: &str, platform: &str) -> Self {
         let workspace = tempfile::tempdir().unwrap();
         let path = workspace.path().join("manifest.toml");
-        // Truncado del todo, el manifiesto no lo admitiría.
-        let bytes = archive.len().max(1);
+        let bytes = archive.len();
         let data = format!(
             r#"
 model = []
@@ -314,7 +313,8 @@ fn a_library_that_is_a_link_or_a_directory_is_rejected() {
 fn a_truncated_archive_is_rejected_at_any_point() {
     let complete = good_archive();
     // El último corte solo quita parte de la suma final de gzip.
-    for length in [0, 5, complete.len() / 2, complete.len() - 1] {
+    // Uno vacío no lo admite el manifiesto.
+    for length in [1, 5, complete.len() / 2, complete.len() - 1] {
         assert_rejected(complete[..length].to_vec(), "dañado o incompleto");
     }
 }
@@ -431,7 +431,9 @@ fn a_library_in_use_keeps_the_previous_files() {
         .share_mode(FILE_SHARE_READ)
         .open(fixture.library_path())
         .unwrap();
-    let error = format!("{:#}", fixture.install().unwrap_err());
+    let error = fixture.install().unwrap_err();
+    assert_eq!(error.failure(), InstallFailure::InUse);
+    let error = format!("{error:#}");
     assert!(error.contains("Si Musubi está abierto"), "{error}");
     fixture.assert_previous_kept();
 

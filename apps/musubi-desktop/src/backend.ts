@@ -14,6 +14,7 @@ export const backend: Backend = {
   createProject: (request) => invoke("create_project", { request }),
   completeImport: () => invoke("complete_import"),
   readModels: () => invoke("read_models"),
+  planModels: () => invoke("plan_models"),
   installModels: () => invoke("install_models"),
   detect: () => invoke("detect"),
   cancelWork: () => invoke("cancel_work"),

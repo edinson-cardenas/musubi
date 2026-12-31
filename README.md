@@ -245,7 +245,7 @@ La evidencia de cada tarea está en los registros del [Sprint 0](docs/validacion
 |------|-----------|
 | `crates/` | Workspace de Rust. Sus miembros incluyen `musubi-cli`, `musubi-domain`, `musubi-store`, `musubi-ingest`, `musubi-vision`, `musubi-typeset` y `musubi-pipeline`. `musubi-agents` está reservado para el Sprint 5 |
 | `apps/musubi-desktop/` | Editor de escritorio con Tauri, React y TypeScript |
-| `models/` | Manifiesto de modelos y bibliotecas nativas. Se descargan con `musubi init-models` y no se versionan |
+| `models/` | Manifiesto de modelos y bibliotecas nativas. Se descargan con `musubi init-models` o desde la aplicación y no se versionan |
 | `experiments/` | Ensayos y scripts de evidencia del Sprint 0 |
 | `docs/` | Guía de desarrollo, registros de validación e imágenes |
 

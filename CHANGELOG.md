@@ -13,7 +13,7 @@ Primera versión numerada. Reúne lo hecho hasta ahora.
 Desde la consola:
 
 - Importar un capítulo desde una carpeta de imágenes o un PDF, y reanudar la importación tras una interrupción.
-- Detectar globos, textos y viñetas, proponer el tipo y el orden de lectura y leer los textos en japonés.
+- Detectar globos, textos y viñetas, proponer el tipo y el orden de lectura y leer los textos en japonés o en inglés.
 - Exportar un borrador en PDF, marcado como tal y todavía con el arte original, sin traducir.
 - Exportar las anotaciones de un capítulo.
 

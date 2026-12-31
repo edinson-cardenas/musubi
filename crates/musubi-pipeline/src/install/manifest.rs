@@ -23,14 +23,14 @@ const PLATFORMS: [&str; 6] = [
 #[serde(deny_unknown_fields)]
 pub(super) struct Manifest {
     #[serde(rename = "model")]
-    pub(super) models: Vec<Artifact>,
+    pub(super) models: Vec<Model>,
     #[serde(rename = "library", default)]
     pub(super) libraries: Vec<Library>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Artifact {
+pub(super) struct Model {
     pub(super) id: String,
     role: String,
     pub(super) url: String,

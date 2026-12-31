@@ -119,7 +119,7 @@ it("la barra inferior dice cuántos textos faltan", () => {
 });
 
 const idle = { busy: false, error: null, outcome: null };
-const ready: InstallerState = { ...idle, progress: null, models: { missing: [], megabytes: 0 } };
+const ready: InstallerState = { ...idle, progress: null, missing: false, offer: null };
 const overview = (pages: PageItem[], current: string | null) =>
   renderToStaticMarkup(
     createElement(Pages, {
@@ -231,14 +231,13 @@ const absent: ModelsView = {
 const INSTALL = "Instalar los modelos</button>";
 
 it("si faltan los modelos, lo primero es instalarlos", () => {
-  const html = detection([page(1)], {}, { models: absent });
-  expect(html).toContain("<strong>Faltan los modelos.</strong>");
+  const html = detection([page(1)], {}, { missing: true });
+  expect(html).toContain("<strong>Faltan modelos por instalar.</strong>");
   expect(html).toContain(`class="button primary">${INSTALL}`);
   // Se puede detectar igual: las viñetas no los necesitan.
   expect(html).toContain('class="button">Detectar globos');
   expect(detection([page(1)])).not.toContain(INSTALL);
-  expect(detection([page(1)], {}, { models: null })).not.toContain(INSTALL);
-  expect(detection([page(1)], { busy: true }, { models: absent })).toMatch(
+  expect(detection([page(1)], { busy: true }, { missing: true })).toMatch(
     /disabled="">Instalar.*disabled="">Detectar/,
   );
 });
@@ -247,15 +246,25 @@ it("un modelo dañado también se ofrece instalar, y lo que no se arregla así, 
   const problem = (code: "install" | "model") => ({ code, message: "No se abre.", hint: null });
   expect(detection([page(1)], { error: problem("install") })).toContain(INSTALL);
   expect(detection([page(1)], { error: problem("model") })).not.toContain(INSTALL);
-  const failed = detection([page(1)], {}, { models: absent, error: problem("install") });
+  // Así llega cuando se nota al detectar.
+  const outcome = (code: "install" | "model"): Detected => ({
+    cancelled: false,
+    changed: true,
+    failed: [],
+    tooLarge: [],
+    problems: [problem(code)],
+  });
+  expect(detection([page(1)], { outcome: outcome("install") })).toContain(INSTALL);
+  expect(detection([page(1)], { outcome: outcome("model") })).not.toContain(INSTALL);
+  const failed = detection([page(1)], {}, { missing: true, error: problem("install") });
   expect(failed).toContain("No se abre.");
   // Basta con un aviso.
-  expect(failed).not.toContain("Faltan los modelos.");
+  expect(failed).not.toContain("Faltan modelos");
 });
 
 it("después de instalar se dice qué hacer", () => {
   expect(detection([page(1)], {}, { outcome: "installed" })).toContain("Ya puedes detectar");
-  const cancelled = detection([page(1)], {}, { outcome: "cancelled", models: absent });
+  const cancelled = detection([page(1)], {}, { outcome: "cancelled", missing: true });
   expect(cancelled).toContain("Se canceló la instalación.");
   expect(cancelled).toContain(INSTALL);
 });
@@ -269,8 +278,6 @@ it("antes de descargar se sabe cuánto ocupa y con qué licencias", () => {
   expect(html).toContain("<strong>detector</strong> · Apache-2.0");
   expect(html).toContain("https://example.invalid/l");
   expect(ask({ ...absent, megabytes: 0 })).toContain("solo falta prepararlos");
-  // No falta ninguno: hay uno dañado, y no se sabe cuál hasta comprobarlos.
-  expect(ask({ missing: [], megabytes: 0 })).toContain("se descarga otra vez lo que esté dañado");
 });
 
 it("al instalar se ve cuánto se ha descargado", () => {

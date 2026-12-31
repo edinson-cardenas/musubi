@@ -215,9 +215,21 @@ pub async fn read_models() -> Result<ModelsView> {
     blocking("read_models", installing::read).await
 }
 
-/// Descarga los modelos que faltan. La interfaz pregunta antes.
+/// Lo que se descargará si el usuario acepta. `null` si se canceló.
 #[tauri::command]
-pub async fn install_models(app: AppHandle) -> Result<ModelsView> {
+pub async fn plan_models(app: AppHandle) -> Result<Option<ModelsView>> {
+    blocking("plan_models", move || {
+        let jobs = app.state::<Arc<Jobs>>();
+        let job = jobs.start()?;
+        installing::plan(&job.cancel)
+    })
+    .await
+}
+
+/// Descarga los modelos que faltan y los dañados. La interfaz pregunta antes.
+/// `false` si se canceló.
+#[tauri::command]
+pub async fn install_models(app: AppHandle) -> Result<bool> {
     blocking("install_models", move || {
         let jobs = app.state::<Arc<Jobs>>();
         let job = jobs.start()?;
@@ -225,6 +237,7 @@ pub async fn install_models(app: AppHandle) -> Result<ModelsView> {
             // Sin este aviso, la instalación termina igual.
             let _ = app.emit(INSTALL_PROGRESS, step);
         })
+        .map(|installed| installed.is_some())
     })
     .await
 }

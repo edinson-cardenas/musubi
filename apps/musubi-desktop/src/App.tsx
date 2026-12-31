@@ -92,8 +92,6 @@ export function App({ session }: { session: Session }) {
   const detecting = useSyncExternalStore(detector.subscribe, detector.snapshot);
   const [installer] = useState(() => new Installer(backend));
   const installing = useSyncExternalStore(installer.subscribe, installer.snapshot);
-  /** Se está preguntando si instalar los modelos. */
-  const [offering, setOffering] = useState(false);
   /** Pantalla a la que se ha ido. Sin ella, la de entrada del proyecto. */
   const [visited, setVisited] = useState<Screen | null>(null);
   const screen = visited ?? state.entry;
@@ -297,9 +295,7 @@ export function App({ session }: { session: Session }) {
     await installer.check();
   };
   const install = async (accepted: boolean) => {
-    setOffering(false);
-    if (!accepted) return;
-    await installer.install();
+    await installer.answer(accepted);
     // Lo que se contó por faltar los modelos ya no vale.
     if (installer.snapshot().outcome === "installed") detector.dismiss();
   };
@@ -497,11 +493,8 @@ export function App({ session }: { session: Session }) {
     <DetectProgress progress={detecting.progress} onCancel={() => detector.cancel()} />
   ) : installing.progress ? (
     <InstallProgress progress={installing.progress} onCancel={() => installer.cancel()} />
-  ) : offering ? (
-    <InstallDialog
-      models={installing.models ?? { missing: [], megabytes: 0 }}
-      onAnswer={(accepted) => void install(accepted)}
-    />
+  ) : installing.offer ? (
+    <InstallDialog models={installing.offer} onAnswer={(accepted) => void install(accepted)} />
   ) : null;
   if (!project) {
     return (
@@ -595,7 +588,7 @@ export function App({ session }: { session: Session }) {
           installer={installing}
           onOpen={(id) => void openPage(id)}
           onDetect={() => void detect()}
-          onInstall={() => setOffering(true)}
+          onInstall={() => void installer.prepare()}
           onComplete={() => void complete()}
           onDismiss={() => importer.dismiss()}
         >
