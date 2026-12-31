@@ -44,6 +44,7 @@ mod issues;
 mod location;
 mod mask;
 mod models;
+mod ocr;
 pub mod orchestrator;
 mod page_image;
 mod panels_order;
@@ -88,9 +89,11 @@ pub use import::{
 pub use interval::{MissingInputs, MissingStage};
 pub use location::{Location, Locations, is_device_path};
 pub use mask::{BalloonMask, MaskError, MaskStats, validate_mask_png};
-pub use models::{DetectorFiles, ModelFailure, ModelFailureKind};
+pub use models::{DetectorFiles, ModelFailure, ModelFailureKind, OcrFiles};
 pub use musubi_typeset::DraftLabel;
+pub use musubi_vision::MangaOcrFiles;
 pub use musubi_vision::detector::DetectionSettings;
+pub use ocr::OcrStage;
 pub use orchestrator::{Orchestrator, RunOptions, plan_project};
 pub use page_image::{locate_page_image, read_page_image};
 pub use panels_order::PanelsOrderStage;
@@ -114,7 +117,8 @@ pub use musubi_domain::stages::ingest::{
     SourceLocator, SourcePage, UnsupportedVariant,
 };
 pub use musubi_domain::stages::vision::{
-    BubbleSegmenter, Detection, DetectionClass, Detector, PanelDetector, RegionClassifier,
+    BubbleSegmenter, Detection, DetectionClass, Detector, OcrEngine, PanelDetector,
+    RegionClassifier,
 };
 pub use musubi_domain::{
     AssetRole, AutomaticProvenance, BackgroundTreatment, ChapterId, CulturalNote, EditorialText,

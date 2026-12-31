@@ -15,8 +15,8 @@ use musubi_pipeline::{
     AutomaticProvenance, CancellationToken, ChapterWriter, ConcurrencyLimits, CulturalNote,
     DraftLabel, EditorialText, Ingestor, ModelFailure, NoteAnchor, NoteDisposition, NoteId,
     Orchestrator, PageContent, PageId, PipelineConfig, Proposal, PublishedAsset, Rect,
-    RegionDetection, RegionGeometry, RegionId, RegionKind, StageDriver, StageError, StageInput,
-    StageKind, StageOutcome, StoreError, SystemIdGenerator, Tracked, UnitScope,
+    RegionDetection, RegionGeometry, RegionId, RegionKind, SourceLanguage, StageDriver, StageError,
+    StageInput, StageKind, StageOutcome, StoreError, SystemIdGenerator, Tracked, UnitScope,
 };
 
 /// Textos y nombres que ningún mensaje, informe ni resumen puede mostrar.
@@ -70,7 +70,7 @@ impl StageDriver for SyntheticStage {
         }))
     }
 
-    fn model_failure(&self) -> Option<ModelFailure> {
+    fn model_failure(&self, _: SourceLanguage) -> Option<ModelFailure> {
         self.model_failure.clone()
     }
 }

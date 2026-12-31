@@ -2,8 +2,8 @@
 //!
 //! Están conectadas `detect` ([`crate::DetectStage`]), `bubble_seg`
 //! ([`crate::BubbleSegStage`]), `panels_order` ([`crate::PanelsOrderStage`]),
-//! `classify` ([`crate::ClassifyStage`]) y la clasificación efectiva
-//! ([`crate::EffectiveClassificationStage`]). Las demás se conectan entre S3 y
+//! `classify` ([`crate::ClassifyStage`]), `ocr` ([`crate::OcrStage`]) y la clasificación
+//! efectiva ([`crate::EffectiveClassificationStage`]). Las demás se conectan entre S3 y
 //! S5. El pipeline les pasa datos del dominio, coordina la ejecución fuera de
 //! transacción y confirma su resultado en una transacción corta. Los ejecutores
 //! no acceden al [`musubi_store::Project`]: solo calculan y devuelven propuestas
@@ -33,7 +33,8 @@ use musubi_domain::stages::AdapterFailure;
 use musubi_domain::stages::ingest::Ingestor;
 use musubi_domain::stages::translation::RemoteAuthorization;
 use musubi_domain::{
-    AssetRef, AssetRole, ChapterContent, Fingerprint, OwnedImage, PageId, StageKind, UnitResult,
+    AssetRef, AssetRole, ChapterContent, Fingerprint, OwnedImage, PageId, SourceLanguage,
+    StageKind, UnitResult,
 };
 use musubi_ingest::LocalIngestor;
 use musubi_store::{ChapterWriter, PageConflicts, PublishedAsset, SeriesSnapshot, StoreError};
@@ -93,10 +94,10 @@ pub enum StageError {
     /// La unidad no se marca como fallida.
     #[error("interrupción controlada de la ejecución")]
     Interrupted,
-    /// Falta el modelo de la etapa o no se pudo cargar. No es un fallo de la
-    /// unidad: no se guarda como `Failed` y queda como estaba. El pipeline no
-    /// despacha en esta ejecución más unidades de la etapa con la misma forma de
-    /// alcance ([`crate::UnitOutcome::ModelUnavailable`]).
+    /// Falta el modelo de la etapa, no se pudo cargar o no hay ninguno para el idioma
+    /// del capítulo. No es un fallo de la unidad: no se guarda como `Failed` y queda
+    /// como estaba. El pipeline no despacha en esta ejecución más unidades de la etapa
+    /// con la misma forma de alcance ([`crate::UnitOutcome::ModelUnavailable`]).
     #[error("el modelo de la etapa no está disponible")]
     ModelUnavailable,
     /// No se puede usar la imagen de la página.
@@ -336,9 +337,9 @@ pub trait StageDriver: Send + Sync {
     /// la ejecución.
     fn execute(&self, input: &StageInput<'_>) -> Result<Box<dyn StageOutcome>, StageError>;
 
-    /// Por qué no se puede usar el modelo de la etapa, para explicar un
-    /// [`StageError::ModelUnavailable`]. No carga nada.
-    fn model_failure(&self) -> Option<ModelFailure> {
+    /// Por qué no se puede usar el modelo de la etapa en un capítulo de ese idioma, para
+    /// explicar un [`StageError::ModelUnavailable`]. No carga nada.
+    fn model_failure(&self, _language: SourceLanguage) -> Option<ModelFailure> {
         None
     }
 }

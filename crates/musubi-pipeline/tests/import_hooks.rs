@@ -1,5 +1,5 @@
-//! Cancelaciones y errores de Musubi en puntos exactos de una importación
-//! (§5, §6.3).
+//! Cancelaciones y errores de Musubi en puntos exactos de una importación o de una
+//! lectura (§5, §6.3).
 //!
 //! Los tramos de traza señalan esos puntos. El suscriptor es de todo el
 //! proceso, porque también cuentan los hilos que leen las páginas, así que las
@@ -10,7 +10,8 @@ mod support;
 use std::fs;
 use std::sync::{MutexGuard, OnceLock, PoisonError};
 
-use musubi_pipeline::{ImportState, open_project};
+use musubi_domain::stages::vision::{OcrEngine, OcrInput, OcrOutput, VisionError};
+use musubi_pipeline::{EditorialCommand, ImportState, OcrStage, open_project};
 use support::*;
 
 /// Recibe el nombre de cada tramo y si empieza o termina.
@@ -199,4 +200,63 @@ fn a_panic_outside_the_decoder_stops_the_import_without_blaming_the_page() {
     let completed = import(&request, &CancellationToken::new()).unwrap();
     assert!(completed.failed.is_empty());
     assert_eq!(confirmed(&request), [true; 3]);
+}
+
+/// Cancelar mientras se decodifica la página no llega a llamar al lector.
+#[test]
+fn cancelling_while_the_image_is_decoded_reads_nothing() {
+    struct Reader(AtomicUsize);
+    impl OcrEngine for Reader {
+        fn recognize(&self, _: &OcrInput<'_>) -> Result<OcrOutput, VisionError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(OcrOutput {
+                text: EditorialText::new("leído"),
+                confidence: None,
+                raw_text: None,
+            })
+        }
+    }
+
+    let hooks = Hooks::turn();
+    let folder = tempfile::tempdir().unwrap();
+    let request = request(folder.path());
+    let mut project = import(&request, &CancellationToken::new()).unwrap().project;
+    let reader = Arc::new(Reader(AtomicUsize::new(0)));
+    let engine: Arc<dyn OcrEngine> = reader.clone();
+    let mut orchestrator =
+        Orchestrator::new(PipelineConfig::new(ConcurrencyLimits::new(1, 1).unwrap()));
+    orchestrator.register(OcrStage::new([(SourceLanguage::Japanese, engine)]));
+    let region = EditorialCommand::CreateRegion {
+        page: project.load().unwrap().0.pages[0].page.id(),
+        geometry: RegionGeometry::from_bbox(rect(5.0, 5.0, 20.0, 20.0)),
+        kind: RegionKind::DialogueBubble,
+    };
+    let seen = project.revisions().unwrap();
+    orchestrator.edit(&mut project, &region, &seen).unwrap();
+
+    let options = RunOptions::default();
+    let decoded = Arc::new(AtomicUsize::new(0));
+    hooks.set({
+        let (cancel, decoded) = (options.cancellation(), decoded.clone());
+        move |span, starts| {
+            if span == "pipeline.page_image" && !starts {
+                decoded.fetch_add(1, Ordering::SeqCst);
+                cancel.cancel();
+            }
+        }
+    });
+    let report = orchestrator
+        .run_blocking(&mut project, &options, None)
+        .unwrap();
+    hooks.clear();
+    assert!(report.cancelled);
+    assert_eq!((report.executed, report.failed), (0, 0));
+    assert_eq!(decoded.load(Ordering::SeqCst), 1);
+    assert_eq!(reader.0.load(Ordering::SeqCst), 0);
+
+    let report = orchestrator
+        .run_blocking(&mut project, &RunOptions::default(), None)
+        .unwrap();
+    assert_eq!(report.executed, 1);
+    assert_eq!(reader.0.load(Ordering::SeqCst), 1);
 }

@@ -1,5 +1,5 @@
-//! `musubi run` con las etapas de visión de verdad, y con los archivos del detector
-//! ausentes o dañados (S3.2–S3.4; §6.4, §6.8).
+//! `musubi run` con las etapas de visión de verdad, y con los archivos de los
+//! modelos ausentes o dañados (S3.2–S3.5; §6.4, §6.8).
 //!
 //! Las pruebas con el modelo ejecutan el binario en la raíz del repositorio, que
 //! es donde `init-models` lo instala, y no escriben allí.
@@ -28,6 +28,14 @@ const PAGE_SIZE: (u32, u32) = (440, 760);
 const PAGE_FILE: &str = "pagina-privada.png";
 const LIBRARY: &str = "models/downloads/onnxruntime.dll";
 const MODEL: &str = "models/downloads/comic-detector";
+const OCR_FILES: [&str; 4] = [
+    "models/downloads/manga-ocr-encoder",
+    "models/downloads/manga-ocr-cross-kv",
+    "models/downloads/manga-ocr-decoder-step",
+    "models/downloads/manga-ocr-vocabulary",
+];
+/// Trozos de los textos de los globos. Ningún mensaje puede mostrarlos.
+const READINGS: [&str; 2] = ["天気", "どこ"];
 
 /// Proyecto en una carpeta temporal.
 struct Desk {
@@ -58,8 +66,12 @@ impl Desk {
     }
 
     fn create(&self) -> Vec<OsString> {
+        self.create_in("ja")
+    }
+
+    fn create_in(&self, language: &str) -> Vec<OsString> {
         let arguments = with_path(self.resume(), "--input", self.path("paginas"));
-        with(arguments, &["--lang", "ja", "--target", "es-419"])
+        with(arguments, &["--lang", language, "--target", "es-419"])
     }
 
     fn project(&self) -> Project {
@@ -95,7 +107,7 @@ fn top(region: &TextRegion) -> f32 {
 /// Raíz del repositorio, con los recursos instalados.
 fn repository() -> PathBuf {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    for file in [LIBRARY, MODEL] {
+    for file in [LIBRARY, MODEL].into_iter().chain(OCR_FILES) {
         assert!(
             root.join(file).is_file(),
             "falta {file}: ejecuta `musubi init-models` en la raíz del repositorio"
@@ -168,7 +180,8 @@ fn a_chapter_is_detected_once_and_a_moved_box_only_repeats_its_mask() {
     let first = musubi(&root, &desk.create(), Some("info"));
     assert_eq!(first.code, 0, "{}", first.err);
     assert!(first.out.contains("detect: 4 procesadas"), "{}", first.out);
-    assert!(first.out.contains("versión: ocr, "), "{}", first.out);
+    assert!(first.out.contains("ocr: 2 procesadas"), "{}", first.out);
+    assert!(first.out.contains("versión: bible, "), "{}", first.out);
     // El registro dice con qué proveedor se ejecuta, y nada privado.
     assert!(first.err.contains("modelo cargado"), "{}", first.err);
     assert!(first.err.contains("active=cpu"), "{}", first.err);
@@ -241,7 +254,7 @@ fn a_chapter_is_detected_once_and_a_moved_box_only_repeats_its_mask() {
     let without_models = musubi(desk.folder.path(), &requested, Some("info"));
     assert_eq!((without_models.code, without_models.err.as_str()), (0, ""));
 
-    // La máscara de una caja movida tampoco lo usa.
+    // La máscara de una caja movida tampoco lo usa; leer su texto, sí.
     let bbox = before[0].geometry().value().bbox();
     let moved = Rect::new(
         bbox.x() + 10.0,
@@ -260,9 +273,11 @@ fn a_chapter_is_detected_once_and_a_moved_box_only_repeats_its_mask() {
         .edit(&mut project, &command, &seen)
         .unwrap();
     drop(project);
-    let third = musubi(desk.folder.path(), &desk.resume(), Some("info"));
+    let third = musubi(desk.folder.path(), &desk.resume(), None);
     assert_eq!((third.code, third.err.as_str()), (0, ""));
     let expected = "detect: 1 procesada, 3 vigentes";
+    assert!(third.out.contains(expected), "{}", third.out);
+    let expected = "ocr: 1 vigente, 1 a la espera de su modelo";
     assert!(third.out.contains(expected), "{}", third.out);
     let after = desk.regions();
     assert_eq!(after.len(), 2);
@@ -487,11 +502,8 @@ fn panels_are_ordered_and_bubbles_are_classified() {
         "{shown}"
     );
     run(
-        with(desk.resume(), &["--from", "classify"]),
-        &[
-            "classify: 2 vigentes\n",
-            "effective_classification: 2 procesadas\n",
-        ],
+        with(desk.resume(), &["--from", "effective_classification"]),
+        &["effective_classification: 2 procesadas\n"],
     );
     let shown = inspect(&desk);
     for expected in [
@@ -633,7 +645,7 @@ fn without_the_model_the_chapter_is_imported_and_the_message_says_how_to_install
                      no en la del capítulo, y repite la orden desde ahí: seguirá donde se \
                      quedó.\n";
     assert!(output.out.contains(explained), "{}", output.out);
-    let unavailable = "Etapas no disponibles en esta versión: ocr, ";
+    let unavailable = "Etapas no disponibles en esta versión: bible, ";
     assert!(output.out.contains(unavailable), "{}", output.out);
     // Las viñetas no necesitan el modelo; se repiten cuando haya regiones.
     let ordered = "panels_order: 1 procesada\n";
@@ -698,5 +710,108 @@ fn a_damaged_file_is_an_error_that_says_how_to_replace_it() {
     check(
         "el recurso comic-detector no es el esperado: su SHA-256 no coincide. Ejecuta \
          `musubi init-models` para reponerlo",
+    );
+}
+
+/// Los textos se guardan en el proyecto, y ningún mensaje los muestra.
+#[test]
+fn the_texts_are_read_and_never_shown() {
+    let root = repository();
+    let desk = Desk::new();
+    let until = |arguments| {
+        let arguments = with(arguments, &["--until", "ocr"]);
+        with_path(arguments, "--report", desk.path("informe.json"))
+    };
+    let output = musubi(&root, &until(desk.create()), Some("trace"));
+    assert_eq!(output.code, 0, "{}", output.err);
+    assert!(output.out.contains("ocr: 2 procesadas"), "{}", output.out);
+    for model in ["encoder", "cross-kv", "decoder-step"] {
+        let model = format!("model=\"manga-ocr-{model}\"");
+        let loaded = |line: &str| line.contains(&model) && line.contains("active=cpu");
+        assert!(output.err.lines().any(loaded), "{model}");
+    }
+    let regions = desk.regions();
+    let texts = regions.iter().map(|region| {
+        let text = region.source_text().value().expect("se leyó");
+        text.as_str().to_owned()
+    });
+    for (text, reading) in texts.zip(READINGS) {
+        assert!(text.contains(reading));
+    }
+    let shown = inspect(&desk);
+    assert!(shown.contains("ocr: 2 vigentes"), "{shown}");
+    let report = fs::read_to_string(desk.path("informe.json")).unwrap();
+    assert!(report.contains(r#""ocr""#), "{report}");
+    for shown in [&output.out, &output.err, &shown, &report] {
+        for reading in READINGS {
+            assert!(!shown.contains(reading), "{shown}");
+        }
+    }
+    // Ni el registro más detallado ni el informe dicen de qué archivos salen.
+    let folder = desk.folder.path().file_name().unwrap().to_str().unwrap();
+    for private in [folder, "pagina-privada", "cap.musubi", "models", "\\", ":/"] {
+        for shown in [&output.out, &output.err, &report] {
+            assert!(!shown.contains(private), "{private}: {shown}");
+        }
+    }
+
+    // Repetirla no necesita los modelos.
+    let folder = desk.folder.path();
+    let again = musubi(folder, &until(desk.resume()), Some("info"));
+    assert_eq!((again.code, again.err.as_str()), (0, ""));
+    assert!(again.out.contains("ocr: 2 vigentes"), "{}", again.out);
+}
+
+/// No hay nada que instalar: solo es un error si se pide la etapa.
+#[test]
+fn a_chapter_in_another_language_ends_well_and_is_never_read_as_japanese() {
+    // El coreano no se puede pedir todavía (§6.8).
+    let root = repository();
+    let desk = Desk::new();
+    let explained = "La etapa ocr no está disponible: Musubi todavía no lee textos en inglés. \
+                     Lo demás quedó guardado.\n";
+    let output = musubi(&root, &desk.create_in("en"), None);
+    assert_eq!((output.code, output.err.as_str()), (0, ""));
+    assert!(output.out.contains(explained), "{}", output.out);
+    assert!(!output.out.contains("init-models"), "{}", output.out);
+    let waiting = "ocr: 2 a la espera de su modelo\n";
+    assert!(output.out.contains(waiting), "{}", output.out);
+
+    let requested = with(desk.resume(), &["--until", "ocr"]);
+    let output = musubi(&root, &requested, None);
+    assert_eq!((output.code, output.err.as_str()), (1, explained));
+    for region in desk.regions() {
+        assert!(region.source_text().is_unset());
+    }
+    let shown = inspect(&desk);
+    assert!(shown.contains("ocr: 2 pendientes"), "{shown}");
+}
+
+#[test]
+fn a_missing_or_damaged_reader_is_explained_like_the_detector() {
+    let desk = Desk::new();
+    let folder = desk.folder.path();
+    let detected = with(desk.create(), &["--until", "classify"]);
+    assert_eq!(musubi(&repository(), &detected, None).code, 0);
+    desk.write(LIBRARY, &fs::read(repository().join(LIBRARY)).unwrap());
+    // Falta cada archivo, uno detrás de otro.
+    for file in OCR_FILES {
+        let output = musubi(folder, &desk.resume(), None);
+        assert_eq!((output.code, output.err.as_str()), (0, ""));
+        let id = file.rsplit('/').next().unwrap();
+        let missing = format!(
+            "La etapa ocr no está disponible: falta el recurso {id}. Ejecuta `musubi init-models`"
+        );
+        assert!(output.out.contains(&missing), "{}", output.out);
+        desk.write(file, b"no es el esperado");
+    }
+    let output = musubi(folder, &desk.resume(), Some("off"));
+    assert_eq!(output.code, 1);
+    let damaged = "La etapa ocr no está disponible: el recurso manga-ocr-";
+    assert!(output.err.starts_with(damaged), "{}", output.err);
+    assert!(
+        output.err.contains("su SHA-256 no coincide"),
+        "{}",
+        output.err
     );
 }

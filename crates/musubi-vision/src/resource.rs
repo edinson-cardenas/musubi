@@ -5,7 +5,7 @@
 //! seguridad hay que hacerla en las dos.
 
 use std::fs::{self, File};
-use std::io::{self, BufReader};
+use std::io::{self, BufReader, Read};
 use std::path::{Component, Path, PathBuf, Prefix};
 
 use sha2::{Digest, Sha256};
@@ -64,6 +64,13 @@ impl LocalFile {
             &mut hasher,
         )?;
         Ok(format!("{:x}", hasher.finalize()))
+    }
+
+    /// Los primeros `limit` bytes, o todos si hay menos.
+    pub(crate) fn read(&self, limit: u64) -> Result<Vec<u8>, FileFailure> {
+        let mut bytes = Vec::new();
+        (&self.file).take(limit).read_to_end(&mut bytes)?;
+        Ok(bytes)
     }
 }
 

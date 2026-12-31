@@ -263,7 +263,7 @@ Los estados de las tareas son **Pendiente**, **En curso**, **Bloqueada** y **Ver
 **Depende de** S3.1, S3.2 y S3.4.
 
 1. Ejecutar `manga-ocr` sobre recortes con margen en la imagen de origen. Validar procesador, encoder, decoder, tokenizador y fin de decodificación frente a ejemplos de referencia anotados. Probar texto vertical y horizontal.
-2. Calcular la confianza a partir de las probabilidades de tokens y calibrarla con la parte asignada del corpus. Conservar el reconocimiento bruto y aplicar correcciones de furigana solamente cuando sean fiables. Mantener el texto efectivo fijado por el editor.
+2. Calcular la confianza a partir de las probabilidades de tokens y calibrarla con la parte asignada del corpus. La calibración con el corpus se hace en S3.6, porque todavía no hay un capítulo japonés anotado; hasta entonces el umbral es provisional. Conservar el reconocimiento bruto y aplicar correcciones de furigana solamente cuando sean fiables. Mantener el texto efectivo fijado por el editor.
 3. Marcar las SFX dudosas con `LowOcrConfidence`. En la salida de la etapa, identificar esas lecturas como pendientes de confirmación para que S5.4 pueda excluirlas del lote.
 
 **Se cierra cuando** OCR entrega texto, origen y confianza reproducibles, conserva el valor humano al repetirse y el benchmark puede medir CER japonés sobre la referencia.
@@ -273,8 +273,9 @@ Los estados de las tareas son **Pendiente**, **En curso**, **Bloqueada** y **Ver
 **Depende de** S2.4, S3.2, S3.3, S3.4 y S3.5.
 
 1. Implementar `musubi bench --dataset <directorio>` con lectura del formato de S2.4 y configuración del corpus local. Validar esquema de anotaciones, cantidad de páginas y separación por capítulo. El benchmark usa la ruta local. El corpus no contiene las imágenes: localizarlas por su huella en los proyectos que se indiquen, ampliar para ello la orden en §6.8, e incluir en el informe la huella de la muestra que calcula el lector. Acotar los píxeles de máscara de un capítulo o permitir cancelar entre páginas.
+   Antes de medir el CER, decidir con el usuario si el ancho de los signos cuenta como error: `manga-ocr` escribe siempre `!?` y `...` donde la referencia lleva `！？` y `…`. Recogerlo en §9 y en [docs/anotacion.md](docs/anotacion.md).
 2. Medir detección con emparejamiento por IoU, clasificación por grupo limpiable o protegido, IoU de globo sobre la máscara de globos con faltantes en cero y contando una vez el que comparten varios textos, orden de pares consecutivos y CER japonés. Medir precisión y cobertura de máscara de texto sobre recortes anotados antes de dilatar, con el tipo de fondo calculado, siguiendo las reglas de §9 y de [docs/anotacion.md](docs/anotacion.md). Medir también el efecto del orden de la codificación de posición del detector y de las versiones de 8 bits de los modelos, según [S3.1](docs/validacion/sprint-3.md).
-3. Ajustar los umbrales en calibración y ejecutar la evaluación sobre la muestra ya separada. Informar numeradores, denominadores, configuración, versiones, errores por grupo y falsos positivos sobre arte.
+3. Ajustar los umbrales en calibración, incluido el de lectura dudosa de las SFX, y ejecutar la evaluación sobre la muestra ya separada. Informar numeradores, denominadores, configuración, versiones, errores por grupo y falsos positivos sobre arte.
 4. Comparar máscara de texto con cobertura ≥ 95 % y precisión ≥ 90 %. Si alcanza ambos objetivos, registrar la resolución de D7. Si falla, identificar qué fondos requieren ajuste o máscara revisada, dejar constancia del trabajo correctivo y medirlo con una evaluación separada. Incorporar otro artefacto requiere revisar su licencia y la decisión del contexto.
 
 **Se cierra cuando** el informe reproduce las métricas de visión y deja una conclusión y una ruta para los casos que no alcanzan los objetivos. Los resultados con muestras sintéticas se distinguen de los medidos en capítulos reales.
@@ -289,7 +290,7 @@ Los estados de las tareas son **Pendiente**, **En curso**, **Bloqueada** y **Ver
 
 ### S4.1 OCR inglés
 
-**Depende de** S3.5 y S3.6.
+**Depende de** S3.5 y S3.6. Por decisión del usuario del 2026-12-30, la elección del reconocedor y su conexión (pasos 1, 2 y 4) se adelantan y se hacen justo después de S3.5. El paso 3 y la elección definitiva esperan al benchmark de S3.6.
 
 1. Evaluar el reconocedor inglés candidato de PaddleOCR sobre regiones ya detectadas y documentar si la integración `oar-ocr` resulta adecuada. Medir un detector auxiliar únicamente si resuelve fallos observados. Comparar también Hayai OCR sobre los mismos recortes, con su tiempo en CPU y el origen de sus pesos y datos: lee inglés y japonés, pero su inglés se entrenó sobre todo con texto sintético. Fijar versión y licencia de los artefactos elegidos.
 2. Conectar el reconocedor a la misma etapa `ocr`, con recorte, confianza y procedencia. Seleccionar motor por idioma y mantener la protección de las correcciones humanas.
@@ -378,7 +379,7 @@ Los estados de las tareas son **Pendiente**, **En curso**, **Bloqueada** y **Ver
 
 **Depende de** S3.4, S3.5 y S5.2.
 
-1. Construir la entrada desde una instantánea ordenada de capítulo y serie. Enviar `kind_candidate_ids` para los tipos dudosos según `classify`, con su duda en la huella de `bible`. Validar unicidad de alias, referencias de relaciones, IDs conocidos, confianza y tipos devueltos. Aceptar cero o una sugerencia por ID candidato.
+1. Construir la entrada desde una instantánea ordenada de capítulo y serie. Enviar `kind_candidate_ids` para los tipos dudosos según `classify`, con su duda en la huella de `bible`. Definir antes qué se envía de una SFX con la lectura sin confirmar y de una región sin texto, si cuenta como SFX una sugerida por el LLM y si aprobar una SFX traducida a mano confirma también su lectura en el guion (§4.4). Validar unicidad de alias, referencias de relaciones, IDs conocidos, confianza y tipos devueltos. Aceptar cero o una sugerencia por ID candidato.
 2. Publicar la biblia del capítulo con IDs estables para personajes conocidos y nuevos. Guardar términos y personajes propuestos solo en el proyecto. Si A falla para la revisión vigente, dejar B pendiente y conservar salidas confirmadas de otras revisiones como referencia.
 3. Incorporar la sugerencia vigente a la clasificación efectiva. Subir la versión de la clasificación efectiva y adaptar `can_clean`, que hoy no limpia ninguna región con una sugerencia guardada. Mantener prioridad humana y protección de píxeles si el tipo dudoso puede ser arte protegido. La entrada de A se mantiene separada de su clasificación derivada, evitando que el resultado vuelva a disparar A.
 
@@ -388,7 +389,7 @@ Los estados de las tareas son **Pendiente**, **En curso**, **Bloqueada** y **Ver
 
 **Depende de** S1.4, S4.6, S5.1, S5.2 y S5.3.
 
-1. Formar lotes de unas cinco páginas, con región elegible una sola vez. Mantener el prefijo idéntico dentro de la ejecución. Usar guion ordenado, biblia vigente, guía y glosario. Marcar como pendientes las lecturas de SFX por confirmar y omitir ese texto provisional. Poner las regiones e imágenes de cada lote después del prefijo.
+1. Formar lotes de unas cinco páginas, con región elegible una sola vez. Mantener el prefijo idéntico dentro de la ejecución. Usar guion ordenado, biblia vigente, guía y glosario. Marcar como pendientes las lecturas de SFX por confirmar, con la regla única `is_unconfirmed_sfx` del pipeline, y omitir ese texto provisional. Poner las regiones e imágenes de cada lote después del prefijo.
 2. Proveer `max_chars` provisional a partir del área del globo hasta S6.2. Usar `null` cuando el presupuesto no aplique. Guardar qué versión produjo la propuesta y recomputar la validez al incorporar el presupuesto definitivo.
 3. Validar exactamente los IDs de B, sin duplicados ni omisiones. Aceptar un hablante de la biblia o `null`. Un ID bien formado pero desconocido devuelve `null` con `ambiguo`. Comprobar ocurrencias, rango UTF-8, prefijo y longitud de notas y flags admitidos. Confirmar el lote solo después de validarlo y comprobar vigencia y procedencia.
 4. Reintentar salidas vacías, inválidas o errores recuperables hasta dos veces por petición, con espera y concurrencia configurables. Ante truncado, subdividir solo B si hay más de una región y el límite total lo permite. Ante A truncada o B indivisible, registrar el fallo. Si una petición pudo enviarse y su resultado quedó sin confirmar, marcar intento incierto y esperar relanzamiento explícito de esa unidad. Ante un rechazo por contenido, aplicar §6.5: subdividir B con límite propio, parar si se rechaza toda una división y registrar un código.

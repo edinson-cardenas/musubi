@@ -351,8 +351,8 @@ fn an_input_edited_after_the_start_discards_the_late_result() {
     );
 }
 
-/// Corregir el texto fuente no cambia lo que lee el OCR: el resultado se
-/// confirma sobre la edición sin repetir la lectura y sin pisarla.
+/// Traducir a mano no cambia lo que lee el OCR: el resultado se confirma sobre
+/// la edición sin repetir la lectura y sin pisarla.
 #[test]
 fn an_edit_outside_the_inputs_keeps_the_result_and_the_human_text() {
     let mut fx = fixture();
@@ -367,7 +367,7 @@ fn an_edit_outside_the_inputs_keeps_the_result_and_the_human_text() {
         edit_from_another_opening(&root, |writer| {
             writer.update_region(r2, |region| {
                 region
-                    .source_text_mut()
+                    .translation_mut()
                     .set_by_human(EditorialText::new("edición humana concurrente"), None);
                 Ok(())
             })
@@ -390,9 +390,13 @@ fn an_edit_outside_the_inputs_keeps_the_result_and_the_human_text() {
     let region = fx.region(p2, r2);
     assert_eq!(
         region.source_text().value().unwrap().as_str(),
+        "propuesta de la máquina"
+    );
+    assert_eq!(
+        region.translation().value().unwrap().as_str(),
         "edición humana concurrente"
     );
-    assert!(region.source_text().is_human_decision());
+    assert!(region.translation().is_human_decision());
     let plan = plan_project(fx.project(), &config).unwrap();
     assert_eq!(
         plan_entry(&plan, StageKind::Ocr, UnitScope::Region(r2)).state,
@@ -1410,6 +1414,13 @@ fn an_edit_between_plan_and_dispatch_is_never_confirmed_with_old_inputs() {
     let mut fx = fixture();
     let r1 = fx.region_ids[0];
     let root = fx.root.clone();
+    // Su texto es del editor: sin liberarlo, el OCR la omitiría.
+    edit_from_another_opening(&root, |writer| {
+        writer.update_region(r1, |region| {
+            let _ = region.source_text_mut().reenable_proposals();
+            Ok(())
+        })
+    });
     let key = unit_key(StageKind::Ocr, UnitScope::Region(r1));
     let edited = AtomicBool::new(false);
     let log = EventLog::default();
@@ -1719,8 +1730,8 @@ fn typeset_page_discards_result_after_edit_on_other_page() {
 #[test]
 fn ocr_discards_result_after_chapter_source_language_change() {
     let mut fx = fixture();
-    let p1 = fx.page_ids[0];
-    let r1 = fx.region_ids[0];
+    let p2 = fx.page_ids[1];
+    let r2 = fx.region_ids[1];
     let root = fx.root.clone();
     let config = PipelineConfig::new(ConcurrencyLimits::new(1, 1).unwrap());
     let attempts = AtomicUsize::new(0);
@@ -1731,7 +1742,7 @@ fn ocr_discards_result_after_chapter_source_language_change() {
     let driver = TestDriver::new(
         StageKind::Ocr,
         move |input| -> Result<Box<dyn StageOutcome>, StageError> {
-            if input.unit.scope == UnitScope::Region(r1)
+            if input.unit.scope == UnitScope::Region(r2)
                 && attempts.fetch_add(1, Ordering::SeqCst) == 0
             {
                 handler_started.release();
@@ -1740,7 +1751,7 @@ fn ocr_discards_result_after_chapter_source_language_change() {
                     "la prueba debe liberar la compuerta de Ocr"
                 );
                 Ok(Box::new(ProposeKindOutcome {
-                    region_id: r1,
+                    region_id: r2,
                     kind: RegionKind::NarrationBox,
                 }))
             } else {
@@ -1748,8 +1759,8 @@ fn ocr_discards_result_after_chapter_source_language_change() {
             }
         },
     );
-    let p1_revision_before = fx.page_revision(p1);
-    let kind_before = *fx.region(p1, r1).kind().value();
+    let p2_revision_before = fx.page_revision(p2);
+    let kind_before = *fx.region(p2, r2).kind().value();
     let mut orchestrator = Orchestrator::new(config.clone());
     orchestrator.register_shared(driver.clone());
     let events = EventLog::default();
@@ -1764,7 +1775,7 @@ fn ocr_discards_result_after_chapter_source_language_change() {
     });
     assert!(
         started.wait(Duration::from_secs(5)),
-        "Ocr de r1 debe comenzar"
+        "Ocr de r2 debe comenzar"
     );
 
     let (mut other, _) = Project::open(&root).unwrap();
@@ -1782,7 +1793,7 @@ fn ocr_discards_result_after_chapter_source_language_change() {
     release.release();
 
     let (project, report, _) = run_thread.join().unwrap();
-    let key = unit_key(StageKind::Ocr, UnitScope::Region(r1));
+    let key = unit_key(StageKind::Ocr, UnitScope::Region(r2));
     assert!(
         events.of(&key).contains(&UnitProgress::Discarded),
         "Ocr debe descartarse si cambia el idioma de origen del capítulo"
@@ -1791,26 +1802,26 @@ fn ocr_discards_result_after_chapter_source_language_change() {
     let plan = plan_project(&project, &config).unwrap();
     assert_eq!(
         report.unit(&key).unwrap().input_key,
-        fingerprint_of(&plan, StageKind::Ocr, UnitScope::Region(r1)),
+        fingerprint_of(&plan, StageKind::Ocr, UnitScope::Region(r2)),
         "solo se confirma la lectura hecha con el idioma nuevo"
     );
-    let (page_1, _) = project.page(p1).unwrap();
-    let region_1 = page_1
+    let (page_2, _) = project.page(p2).unwrap();
+    let region_2 = page_2
         .regions
         .iter()
-        .find(|region| region.id() == r1)
-        .expect("r1 debe existir");
+        .find(|region| region.id() == r2)
+        .expect("r2 debe existir");
     assert_eq!(
-        region_1.kind().value(),
+        region_2.kind().value(),
         &kind_before,
         "el resultado atrasado no aplica propuestas"
     );
     let (content, _) = project.load().unwrap();
     assert_eq!(content.chapter.source_language, SourceLanguage::English);
     assert_eq!(
-        project.page(p1).unwrap().1.page(p1),
-        Some(p1_revision_before),
-        "Ocr no avanza la revisión de p1"
+        project.page(p2).unwrap().1.page(p2),
+        Some(p2_revision_before),
+        "Ocr no avanza la revisión de p2"
     );
 }
 

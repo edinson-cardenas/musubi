@@ -41,6 +41,8 @@
 //! * `classify` depende de la detección entera de su página: lee la clase del
 //!   texto, si es dudosa y el globo que contiene la región. Otras confianzas la
 //!   repiten. Con un tipo del editor se omite.
+//! * `ocr` no lee el tipo ni las máscaras. Se omite si el texto lo decidió el editor o
+//!   si descartó la región.
 //! * La clasificación efectiva no escribe `region.kind`: su resultado es
 //!   `UnitResult::CleaningDoubt`, que confirma el tipo guardado en la región y dice
 //!   si hay duda sobre su limpieza. Así `bible`, que lee `region.kind`, nunca
@@ -85,6 +87,7 @@ use crate::canonical::{
 };
 use crate::config::PipelineConfig;
 use crate::editorial::inputs::{RegionSite, Settings, has_stale_cleaning_decision, unit_content};
+use crate::issues::{MIN_SFX_CONFIDENCE, is_unconfirmed_sfx};
 use crate::unit::{PlanState, PlannedUnit, UnitKey, UnitPlan, UnitStates};
 
 /// Etapas planificables, en el orden de §5.
@@ -173,6 +176,14 @@ pub(crate) fn skips_bubble_mask(region: &TextRegion) -> bool {
 /// El tipo lo decidió el editor: no se propone ninguno.
 pub(crate) fn skips_classify(region: &TextRegion) -> bool {
     region.kind().is_protected()
+}
+
+/// El texto lo decidió el editor, o descartó la región: no se lee. El descarte es
+/// siempre suyo, nunca una sugerencia del LLM. A diferencia de las máscaras, que
+/// `classify` necesita para proponer otro tipo, sigue mientras el tipo visible sea
+/// `Ignore`, aunque se haya liberado (§4.4).
+pub(crate) fn skips_ocr(region: &TextRegion) -> bool {
+    *region.kind().value() == RegionKind::Ignore || region.source_text().is_human_decision()
 }
 
 /// La etapa lee las detecciones de la página para esta región.
@@ -342,6 +353,17 @@ impl<'a> Planner<'a> {
             state: self.states.classify(key, input_key),
             stored: self.states.get(key).cloned(),
         })
+    }
+
+    /// La unidad se omitirá sin usar el modelo de su etapa, así que no lo espera. En
+    /// `detect`, las que se omiten son de región y tampoco lo usan.
+    pub(crate) fn skips_model(&self, key: &UnitKey) -> bool {
+        match (key.stage, &key.scope) {
+            (StageKind::Ocr, UnitScope::Region(id)) => self
+                .region(*id)
+                .is_some_and(|(_, region)| skips_ocr(region)),
+            _ => false,
+        }
     }
 
     pub(crate) fn state(&self, key: &UnitKey) -> PlanState {
@@ -810,20 +832,7 @@ impl<'a> Planner<'a> {
                             h.text("no-panel");
                         }
                     }
-                    // La petición lleva la confianza del tipo y del texto, y
-                    // la procedencia decide qué tipos se pueden sugerir.
-                    hash_tracked(&mut h, region.kind(), |h, kind| {
-                        h.text(kind.wire_name());
-                    });
-                    hash_value(&mut h, region.background(), |h, background| {
-                        h.text(background.wire_name());
-                    });
-                    // Una lectura dudosa de SFX va marcada como pendiente, sin
-                    // su texto (§6.5). La marca se deduce de la confianza del
-                    // OCR y de la decisión del editor. No se lee la incidencia
-                    // `LowOcrConfidence`: `translate` también la escribe (A.2)
-                    // y dejaría obsoleto lo que acaba de producir.
-                    hash_optional(&mut h, region.source_text(), hash_text_value);
+                    hash_script_fields(&mut h, region, MIN_SFX_CONFIDENCE);
                 }
             }
             h.finish()
@@ -1026,10 +1035,18 @@ impl<'a> Planner<'a> {
         self.hash_dependency(h, &page_detection_key(page));
     }
 
+    /// El texto, que esta etapa escribe, solo entra si se omite por ser del editor.
     fn hash_ocr(&self, h: &mut FingerprintHasher, page: &PageContent, region: &TextRegion) {
+        if skips_ocr(region) {
+            h.text("skipped");
+            return;
+        }
         hash_page_image(h, page);
         hash_geometry(h, region.geometry().value());
-        h.text(self.content.chapter.source_language.tag());
+        let language = self.content.chapter.source_language;
+        h.text(language.tag());
+        // Solo el lector de este idioma: el de otro no cambia la lectura.
+        h.text(self.config.ocr_reader(language).unwrap_or("no-reader"));
     }
 
     /// Prefijo común de las pasadas remotas: destino, idioma, serie y guion.
@@ -1358,6 +1375,24 @@ impl<'a> Planner<'a> {
     }
 }
 
+/// Campos de una región que lleva el guion. El umbral de las lecturas dudosas es un
+/// parámetro para comprobar que cuenta.
+fn hash_script_fields(h: &mut FingerprintHasher, region: &TextRegion, min_sfx_confidence: f32) {
+    // La petición lleva la confianza del tipo y del texto, y la procedencia decide qué
+    // tipos se pueden sugerir.
+    hash_tracked(h, region.kind(), |h, kind| {
+        h.text(kind.wire_name());
+    });
+    hash_value(h, region.background(), |h, background| {
+        h.text(background.wire_name());
+    });
+    hash_optional(h, region.source_text(), hash_text_value);
+    // Una lectura dudosa de SFX va marcada como pendiente, sin su texto (§6.5). Entra la
+    // marca, que depende también del umbral, y no la incidencia `LowOcrConfidence`:
+    // `translate` también la escribe (A.2) y dejaría obsoleto lo que acaba de producir.
+    hash_bool(h, is_unconfirmed_sfx(region, min_sfx_confidence));
+}
+
 /// Imagen de origen y sistema de coordenadas de una página.
 fn hash_page_image(h: &mut FingerprintHasher, page: &PageContent) {
     hash_page_source(h, &page.page);
@@ -1435,4 +1470,45 @@ pub fn compute_plan(
         .flat_map(|stage| planner.units(stage))
         .filter_map(|key| planner.plan(&key))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use musubi_domain::{
+        AutomaticProvenance, Confidence, EditorialText, Proposal, RawUlid, Rect, RegionGeometry,
+        Tracked,
+    };
+
+    use super::*;
+
+    /// Subir el umbral deja obsoleto el guion solo si alguna lectura pasa a ser dudosa.
+    #[test]
+    fn the_script_reads_the_threshold_of_a_doubtful_reading() {
+        let automatic = AutomaticProvenance::Model;
+        let bbox = Rect::new(0.0, 0.0, 10.0, 10.0).unwrap();
+        let region = |kind| {
+            let mut region = TextRegion::new(
+                RegionId::from_raw(RawUlid::from_u128(1)),
+                PageId::from_raw(RawUlid::from_u128(2)),
+                Tracked::from_proposal(Proposal::new(RegionGeometry::from_bbox(bbox), automatic)),
+                Tracked::from_proposal(Proposal::new(kind, automatic)),
+                0,
+            )
+            .unwrap();
+            let reading = Proposal::new(EditorialText::new("ドン"), automatic)
+                .with_confidence(Confidence::new(0.8).unwrap());
+            let _ = region.source_text_mut().propose(reading);
+            region
+        };
+        let hash = |region: &TextRegion, threshold| {
+            let mut h = FingerprintHasher::new("prueba");
+            hash_script_fields(&mut h, region, threshold);
+            h.finish()
+        };
+        let sound = region(RegionKind::SfxFloating);
+        assert_ne!(hash(&sound, 0.7), hash(&sound, 0.9));
+        assert_eq!(hash(&sound, 0.7), hash(&sound, 0.8));
+        let speech = region(RegionKind::DialogueBubble);
+        assert_eq!(hash(&speech, 0.7), hash(&speech, 0.9));
+    }
 }

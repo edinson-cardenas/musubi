@@ -173,7 +173,7 @@ fn binary_exports_only_art_and_watermark_without_local_proposals() {
     assert!(shown.contains(DRAFT_NAME));
     // El binario no simula las etapas que todavía no tiene, ni `detect` sin su
     // modelo, que en esta carpeta no está instalado.
-    assert!(shown.contains("Etapas no disponibles en esta versión: ocr, bible"));
+    assert!(shown.contains("Etapas no disponibles en esta versión: bible"));
     assert!(shown.contains("panels_order: 1 procesada"));
     assert!(shown.contains("La etapa detect no está disponible: falta"));
     let inspected = Command::new(env!("CARGO_BIN_EXE_musubi"))
