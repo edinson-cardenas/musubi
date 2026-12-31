@@ -48,8 +48,11 @@ export function StatusBar({
   hasNext,
   zoom,
   fitted,
+  texts,
+  bare,
   onStep,
   onZoom,
+  onPanels,
   ...input
 }: HintInput & {
   number: number | null;
@@ -58,13 +61,17 @@ export function StatusBar({
   hasNext: boolean;
   zoom: number | null;
   fitted: boolean;
+  /** Textos de la página que hay que escribir. */
+  texts: { total: number; missing: number } | null;
+  /** Los paneles están ocultos. */
+  bare: boolean;
   onStep: (step: 1 | -1) => void;
   onZoom: (to: "fit" | "actual" | "in" | "out") => void;
+  onPanels: () => void;
 }) {
   const disabled = zoom === null;
   return (
     <footer className="statusbar">
-      <p className="hint">{number !== null && hint(input)}</p>
       <div className="stepper">
         <button
           type="button"
@@ -131,7 +138,33 @@ export function StatusBar({
         >
           <Icon name="fit" />
         </button>
+        <button
+          type="button"
+          className="tool small"
+          title={`${bare ? "Mostrar" : "Ocultar"} los paneles (F)`}
+          aria-label="Ocultar los paneles"
+          aria-keyshortcuts="F"
+          aria-pressed={bare}
+          onClick={onPanels}
+        >
+          <Icon name="sides" />
+        </button>
       </div>
+      <p className="hint">{number !== null && hint(input)}</p>
+      {texts !== null && texts.total > 0 && (
+        <div className="texts">
+          <span>
+            {texts.missing === 0
+              ? "Textos completos"
+              : `${texts.missing === 1 ? "Falta" : "Faltan"} ${texts.missing} de ${texts.total} ${texts.total === 1 ? "texto" : "textos"}`}
+          </span>
+          <progress
+            aria-label="Textos escritos en esta página"
+            max={texts.total}
+            value={texts.total - texts.missing}
+          />
+        </div>
+      )}
     </footer>
   );
 }

@@ -24,7 +24,8 @@ export function Toolbar({
         <button
           key={name}
           type="button"
-          className="tool labelled"
+          className="tool"
+          aria-label={label}
           title={name === "pan" ? `${label} (${key}, o barra espaciadora)` : `${label} (${key})`}
           aria-pressed={name === tool}
           aria-keyshortcuts={key}
@@ -32,7 +33,6 @@ export function Toolbar({
           onClick={() => onTool(name)}
         >
           <Icon name={name} />
-          <span>{label}</span>
         </button>
       ))}
     </div>

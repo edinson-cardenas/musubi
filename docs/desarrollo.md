@@ -159,12 +159,14 @@ npm run tauri -- dev
 
 ### Anotar una página
 
-1. Pulsa «Abrir un proyecto» y elige la carpeta que termina en `.musubi`. La próxima vez aparecerá en la lista del Inicio. Quitarlo de ahí no borra el proyecto. Una página que no se pudo importar aparece en la lista con su motivo.
+1. Pulsa «Abrir un proyecto» y elige la carpeta que termina en `.musubi`. La próxima vez aparecerá en la lista del Inicio. Quitarlo de ahí no borra el proyecto. Una página que no se pudo importar aparece entre las miniaturas con su motivo. La flecha de arriba a la izquierda vuelve al Inicio.
 2. Marca las viñetas con `K` y ordénalas en el panel derecho.
 3. Marca cada texto con una caja (`M`) ajustada a los caracteres, no al globo. Si está inclinado o curvado, usa un contorno punto a punto (`P`). El contorno se cierra en el primer punto o con Intro, y `Retroceso` quita el último. Si hay una región elegida sin contorno, `P` se lo añade.
 4. Elige el tipo con las teclas `1` a `6`: diálogo, pensamiento, narración, onomatopeya, texto de fondo o descartada. Sin nada elegido, fijan el tipo de las regiones nuevas.
 5. Pulsa Intro y escribe el texto original. Se guarda al salir del campo o con Ctrl+Intro. «No tiene texto» registra que falta a propósito, que no es lo mismo que dejarlo sin escribir.
-6. Comprueba el orden de lectura. Los números del lienzo son los de la lista, que se reordena arrastrando o con el teclado.
+6. Comprueba el orden de lectura. Los números de la página son los de la lista, y una línea roja los une. La lista se reordena arrastrando o con el teclado.
+
+Encima de la página se elige qué se ve: cajas, orden y viñetas. Lo oculto no se puede pulsar en la página, pero sigue en el panel derecho. `F` oculta los paneles y deja todo el ancho a la página.
 
 Con `V` se eligen, mueven y redimensionan los elementos. En un contorno se arrastran los puntos, se añade uno desde el centro de un lado y se quita con `Supr`. Para dibujarlo de nuevo, «Quitar contorno» lo deja en su caja. `RePág` y `AvPág` cambian de página. `H` o la barra espaciadora desplazan la página, Ctrl y la rueda cambian el zoom, `Ctrl+0` la ajusta y `Ctrl+1` la muestra al 100 %.
 
@@ -179,7 +181,7 @@ Con `V` se eligen, mueven y redimensionan los elementos. En un contorno se arras
 
 ### Máscaras de texto y de globos
 
-El anotador no pinta máscaras. Se preparan con otro programa sobre la imagen exacta que usa Musubi, y «Copiar ruta de la imagen» dice cuál es. Los pasos y el formato están en [docs/anotacion.md](anotacion.md#máscaras).
+El anotador no pinta máscaras. Se preparan con otro programa sobre la imagen exacta que usa Musubi, y «Copiar ruta de la imagen», el icono que está abajo a la derecha junto al ID de la página, dice cuál es. Los pasos y el formato están en [docs/anotacion.md](anotacion.md#máscaras).
 
 ## Comprobaciones locales
 

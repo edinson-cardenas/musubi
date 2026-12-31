@@ -214,6 +214,7 @@ impl OpenProject {
                 number: page.page.number().get(),
                 regions: count(page.regions.len()),
                 panels: count(page.panels.len()),
+                image: Some(images::url(self.session, page.page.id())),
                 unavailable: None,
             })
             .collect();
@@ -227,6 +228,7 @@ impl OpenProject {
                 number: slot.number.get(),
                 regions: 0,
                 panels: 0,
+                image: None,
                 unavailable: Some(match slot.state {
                     ImportState::Failed(failure) => Unavailable {
                         reason: format!("No se pudo importar: {failure}."),

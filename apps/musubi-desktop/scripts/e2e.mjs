@@ -18,6 +18,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import { png } from "./synthetic-pages.mjs";
 
 const [executable, project, output] = process.argv.slice(2);
@@ -225,6 +226,26 @@ class App {
 
   ready() {
     return this.until("la imagen", `!!document.querySelector(".canvas img.ready")`);
+  }
+
+  thumbnails() {
+    return this.until(
+      "las miniaturas de las dos páginas que hay",
+      `document.querySelectorAll(".pages .thumbnail.ready").length === 2`,
+    );
+  }
+
+  /** Hay algo dibujado sobre la página cerca de uno de sus puntos. */
+  async painted(x, y) {
+    const at = await this.at(x, y);
+    return this.evaluate(`[...document.querySelectorAll(".overlay canvas")].some((canvas) => {
+      const box = canvas.getBoundingClientRect();
+      const scale = canvas.width / box.width;
+      const [left, top] = [${at.x} - box.x - 6, ${at.y} - box.y - 6].map((side) => side * scale);
+      const { data } = canvas.getContext("2d").getImageData(left, top, 12 * scale, 12 * scale);
+      // El relleno de una caja es casi transparente. Un trazo, no.
+      return data.some((value, index) => index % 4 === 3 && value > 150);
+    })`);
   }
 
   saved() {
@@ -679,6 +700,104 @@ async function adjust(app) {
   await app.key("Escape");
 }
 
+/** Elige qué se ve de la página, sin cambiar nada en ella. */
+async function look(app) {
+  const initial = shapes(await app.current());
+  await app.thumbnails();
+  const { regions } = await app.current();
+  const read = regions.filter(({ kind }) => kind !== "ignore");
+  const missing = read.filter(({ sourceText }) => sourceText.state === "unset").length;
+  assert.equal(
+    await app.evaluate(`document.querySelector(".texts").textContent`),
+    `Faltan ${missing} de ${read.length} textos`,
+  );
+  assert.deepEqual(
+    await app.evaluate(`[...document.querySelectorAll(".pages .state")].map((state) => state.textContent)`),
+    [`${regions.length} regiones`, "sin marcar"],
+  );
+  const inside = await app.evaluate(`[...document.querySelectorAll(".pages .thumbnail")].map((canvas) => {
+    // Su contenido no se puede leer: es de otro origen. Su tamaño dice si se dibujó.
+    return [canvas.width, canvas.height];
+  })`);
+  assert.deepEqual(inside, [
+    [208, 297],
+    [208, 297],
+  ]);
+
+  const toggle = (name) => app.press(
+    `[...document.querySelectorAll(".layers button")].find((b) => b.textContent === ${JSON.stringify(name)})`,
+  );
+  const region = `document.querySelector(".order:not(.square) [data-selected]")`;
+  const panel = `document.querySelector(".order.square [data-selected]")`;
+  const balloon = await app.at(1260, 300);
+  await app.key("v");
+  await app.click(balloon);
+  await app.until("el globo elegido", `!!${region}`);
+  // Sin cajas, en el mismo sitio se elige la viñeta. Sin viñetas, nada.
+  await app.key("Escape");
+  await toggle("Cajas");
+  await app.click(balloon);
+  await app.until("la viñeta elegida", `!!${panel} && !${region}`);
+  await app.key("Escape");
+  await toggle("Viñetas");
+  await app.click(balloon);
+  assert.equal(await app.evaluate(`!!${panel} || !!${region}`), false);
+  await app.capture("21-solo-el-orden");
+  // Para marcar otra hay que ver las que ya están.
+  await app.key("m");
+  await app.key("v");
+  await app.click(balloon);
+  await app.until("el globo elegido", `!!${region}`);
+  await toggle("Viñetas");
+
+  // Lo que se dibuja con cada capa: el borde del globo 2, el de la viñeta 1 y
+  // el centro entre los globos 1 y 2, por donde pasa el recorrido.
+  await app.key("Escape");
+  const drawn = async () => {
+    const [box, panel, path] = [
+      await app.painted(1150, 300),
+      await app.painted(700, 90),
+      await app.painted(700, 295),
+    ];
+    return { box, panel, path };
+  };
+  const seen = (what, expected) =>
+    until(what, async () => isDeepStrictEqual(await drawn(), expected));
+  await seen("todas las capas", { box: true, panel: true, path: true });
+  await toggle("Orden");
+  await seen("cajas y viñetas", { box: true, panel: true, path: false });
+  await toggle("Cajas");
+  await seen("solo las viñetas", { box: false, panel: true, path: false });
+  await toggle("Viñetas");
+  await seen("ninguna capa", { box: false, panel: false, path: false });
+  await toggle("Cajas");
+  await seen("solo las cajas", { box: true, panel: false, path: false });
+  await toggle("Orden");
+  await toggle("Viñetas");
+  await app.click(balloon);
+
+  // Sin paneles queda todo el ancho, y escribir los devuelve.
+  const width = `document.querySelector(".canvas").getBoundingClientRect().width`;
+  const before = await app.evaluate(width);
+  await app.key("f");
+  await app.until("la página a lo ancho", `${width} > ${before + 400}`);
+  await app.capture("22-sin-paneles");
+  await app.key("Enter");
+  await app.until("el texto", `document.activeElement === document.querySelector("textarea")`);
+  assert.equal(await app.evaluate(width), before);
+  // El foco no se queda en un panel que ya no se ve.
+  await app.key("Escape");
+  await app.evaluate(`document.querySelector(".pages button").focus()`);
+  await app.key("f");
+  await app.until("el foco en la página", `document.activeElement.matches(".canvas")`);
+  await app.key("f");
+  await app.until("los paneles", `${width} === ${before}`);
+  await app.key("Escape");
+  await app.key("Escape");
+  await app.saved();
+  assert.deepEqual(shapes(await app.current()), initial);
+}
+
 /** La ruta copiada lleva a la imagen exacta de la página que se ve. */
 async function copyPath(app) {
   const { id, number } = await app.current();
@@ -864,6 +983,12 @@ async function conflict(app) {
   await app.until("la pregunta", `!!document.querySelector("dialog[open]")`);
   await app.capture("15-cambio-sin-guardar");
   await app.button("Volver");
+  // Volver al Inicio también pregunta antes de perderlo.
+  await app.press(`document.querySelector('[aria-label="Volver al Inicio"]')`);
+  await app.until("la pregunta", `!!document.querySelector("dialog[open]")`);
+  await app.button("Volver");
+  await app.until("el editor", `!document.querySelector("dialog[open]")`);
+  assert.equal(await app.evaluate(`!!document.querySelector(".editor .saving.failed")`), true);
   await app.theme("light");
   await app.button("Guardar mi cambio");
   await app.saved();
@@ -977,6 +1102,7 @@ try {
   const texts = await annotate(first);
   console.log(`Anotada: ${texts.join(" | ")}`);
   await adjust(first);
+  await look(first);
   await copyPath(first);
   await unreadable(first);
   await conflict(first);
@@ -1007,7 +1133,7 @@ try {
   ]);
 
   // Cerrar la ventana con un texto a medio escribir también lo guarda.
-  await first.button("Cerrar proyecto");
+  await first.press(`document.querySelector('[aria-label="Volver al Inicio"]')`);
   await first.until("el proyecto reciente", `!!document.querySelector(".recents .open:enabled")`);
   assert.equal(await first.evaluate(`document.querySelectorAll(".recents li").length`), 1);
   await first.capture("18-inicio-con-reciente");
@@ -1018,6 +1144,7 @@ try {
   await first.resize(LARGE);
   await first.press(`document.querySelector(".recents .open")`);
   await first.ready();
+  await first.thumbnails();
 
   // Con una pregunta abierta, insistir en cerrar ni cierra ni la repite.
   await first.key("p");

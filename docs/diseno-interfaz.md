@@ -72,10 +72,22 @@ La interfaz nueva se va integrando en la aplicación, sin esperar al Sprint 7. C
 |---|---|---|
 | Inicio: lista de proyectos, buscador, orden, logo y versión | Integrada | |
 | Inicio: «Nuevo proyecto», banner y capítulos de la obra, glosario, ajustes | Pendiente | Crear proyectos desde la aplicación, agrupar capítulos por obra, portada y preferencias (S7.1) |
-| Globos: es el anotador actual | Pendiente | Aplicar el estilo nuevo a lo que ya hace |
+| Globos: pasos, miniaturas, orden de lectura, capas y ocultar paneles | Integrada | |
+| Globos: color de la obra, mover y plegar paneles, agentes y «Pasar a Guion» | Pendiente | Portada, Personalizar y los pasos siguientes (S7) |
+| Páginas | Pendiente | Importar desde la aplicación (S7.1) |
 | Los demás pasos y Personalizar | Pendiente | Su etapa en el pipeline (S3 a S7) |
 
-Hasta que se integre su pantalla, el anotador conserva el aspecto de S2.3. La lista muestra hoy capítulos sueltos, con el nombre de su carpeta, y el idioma en lugar de la portada. La versión va junto al nombre de Musubi.
+Globos sustituye al aspecto que tenía el anotador de S2.3 y conserva sus funciones. Para abrir otro proyecto se vuelve al Inicio. Se aparta del boceto en esto:
+
+- **Pasos:** indican dónde está el capítulo, sin poder pulsarse, porque Globos es la única pantalla que existe. El texto original se escribe aquí hasta que llegue Guion.
+- **Color:** usa el azul del Inicio. El de la obra necesita una portada.
+- **Viñetas:** se ven de partida, porque también se marcan en este paso.
+- **Miniaturas:** debajo dicen cuántas regiones tiene la página o si está sin marcar.
+- **Panel derecho:** añade las viñetas, los seis tipos de región y la ruta de la imagen, que hacen falta para anotar.
+
+**Medida de Globos** (2026-12-30, 60 páginas sintéticas de 2150 × 3035, compilación de depuración, memoria privada de la aplicación y WebView2). La página se ve a los 222 ms de abrir el proyecto. Recorrer la lista y hacer las 60 miniaturas tarda 5 s, sin tareas de más de 50 ms en la interfaz, y la memoria pasa de 268 a 302 MB. Es una sola ejecución.
+
+En el Inicio, la lista muestra hoy capítulos sueltos, con el nombre de su carpeta, y el idioma en lugar de la portada. La versión va junto al nombre de Musubi.
 
 ## Ventana del proyecto (petición del usuario del 2026-12-29)
 

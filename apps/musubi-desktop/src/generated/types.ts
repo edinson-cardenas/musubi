@@ -20,6 +20,10 @@ synced: boolean, };
 
 export type PageItem = { id: string, number: number, regions: number, panels: number, 
 /**
+ * Dirección de su imagen, para la miniatura. `null` si no está disponible.
+ */
+image: string | null, 
+/**
  * Por qué no se puede abrir. `null` si está disponible.
  */
 unavailable: Unavailable | null, };

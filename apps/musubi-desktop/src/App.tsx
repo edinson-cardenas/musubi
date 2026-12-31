@@ -6,10 +6,12 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { flushSync } from "react-dom";
 import { backend, finishClosing, keepOpen, onCloseRequested } from "./backend";
 import type { CommandError, HomeView, Point, RegionKind, Shape } from "./generated/types";
 import { addPoint, draftProblem, PROBLEMS, removeLast, removeVertex } from "./lib/contour";
 import { contourShape } from "./lib/geometry";
+import { ALL_LAYERS, layersFor, textProgress } from "./lib/layers";
 import { Leaving } from "./lib/leaving";
 import { type Session, toCommandError } from "./lib/session";
 import { type Action, actionFor, isControl, isTyping, type Tool } from "./lib/shortcuts";
@@ -18,6 +20,7 @@ import { Canvas, type CanvasHandle } from "./ui/Canvas";
 import { Dialog, type Question } from "./ui/Dialog";
 import type { TextFieldHandle } from "./ui/Fields";
 import { Inspector } from "./ui/Inspector";
+import { LayerPicker } from "./ui/Layers";
 import { Messages } from "./ui/Messages";
 import { PageList } from "./ui/PageList";
 import { StatusBar } from "./ui/StatusBar";
@@ -43,6 +46,9 @@ export function App({ session }: { session: Session }) {
   const [chosenTool, setTool] = useState<Tool>("select");
   const [panning, setPanning] = useState(false);
   const [newKind, setNewKind] = useState<RegionKind>("dialogueBubble");
+  const [layers, setLayers] = useState(ALL_LAYERS);
+  /** Paneles ocultos, para dejar todo el ancho a la página. */
+  const [bare, setBare] = useState(false);
   const [area, setArea] = useState<Size>({ width: 0, height: 0 });
   /** Píxeles de pantalla por píxel de CSS. */
   const [ratio, setRatio] = useState(window.devicePixelRatio);
@@ -307,11 +313,23 @@ export function App({ session }: { session: Session }) {
         return;
       case "removeLast":
         return draft ? session.setDraft(removeLast(draft)) : undefined;
+      case "panels":
+        return togglePanels();
       case "confirm":
-        return draft ? closeDraft() : textField.current?.focus();
+        if (draft) return closeDraft();
+        // El texto se escribe en un panel.
+        if (region) flushSync(() => setBare(false));
+        return textField.current?.focus();
       case "cancel":
         return cancel();
     }
+  };
+
+  const togglePanels = () => {
+    // El foco no puede quedar en algo que se oculta.
+    const inside = document.activeElement?.closest(".pages, .inspector");
+    if (!bare && inside) canvas.current?.focus();
+    setBare(!bare);
   };
 
   const changeTool = (next: Tool) => {
@@ -319,6 +337,7 @@ export function App({ session }: { session: Session }) {
       setTip("Termina el contorno con Intro o descártalo con Esc.");
     } else {
       setTool(next);
+      setLayers(layersFor(next, layers));
     }
   };
 
@@ -389,11 +408,11 @@ export function App({ session }: { session: Session }) {
     );
   }
   return (
-    <div className="editor">
+    <div className={bare ? "editor bare" : "editor"}>
       <TopBar
         name={project.name}
+        pages={project.pages}
         saving={state.saving}
-        opening={state.opening}
         undo={
           noHistory
             ? null
@@ -410,66 +429,70 @@ export function App({ session }: { session: Session }) {
         }
         onUndo={() => travel("undo")}
         onRedo={() => travel("redo")}
-        onOpen={() => void open()}
-        onClose={() => void close()}
+        onHome={() => void close()}
       />
       <Toolbar tool={chosenTool} disabled={!page || locked} onTool={changeTool} />
       <PageList
         pages={project.pages}
         current={page?.id ?? null}
         loading={state.loading}
+        hidden={bare}
         onShow={(id) => void show(id)}
       />
       <main className="stage">
-        {page && view ? (
-          <Canvas
-            // El arrastre en curso no puede seguir en otra página.
-            key={page.id}
-            ref={canvas}
-            locked={locked}
-            page={page}
-            view={view}
-            area={area}
-            ratio={ratio}
-            tool={tool}
-            selected={selected}
-            vertex={vertex}
-            draft={draft}
-            currentId={session.currentId}
-            explainImage={() => explainImage(page.id)}
-            onArea={measure}
-            onView={setView}
-            onSelect={(id) => session.select(id)}
-            onVertex={(index) =>
-              setActiveVertex(index === null || !selected ? null : { item: selected, index })
-            }
-            onDraw={draw}
-            onShape={setShape}
-            onRemoveVertex={dropVertex}
-            onPoint={addDraftPoint}
-            onCloseDraft={closeDraft}
+        <LayerPicker layers={layers} disabled={!page} onChange={setLayers} />
+        <div className="board">
+          {page && view ? (
+            <Canvas
+              // El arrastre en curso no puede seguir en otra página.
+              key={page.id}
+              ref={canvas}
+              locked={locked}
+              page={page}
+              view={view}
+              area={area}
+              ratio={ratio}
+              tool={tool}
+              selected={selected}
+              vertex={vertex}
+              draft={draft}
+              layers={layers}
+              currentId={session.currentId}
+              explainImage={() => explainImage(page.id)}
+              onArea={measure}
+              onView={setView}
+              onSelect={(id) => session.select(id)}
+              onVertex={(index) =>
+                setActiveVertex(index === null || !selected ? null : { item: selected, index })
+              }
+              onDraw={draw}
+              onShape={setShape}
+              onRemoveVertex={dropVertex}
+              onPoint={addDraftPoint}
+              onCloseDraft={closeDraft}
+            />
+          ) : (
+            !state.notice && (
+              <p className="floating" role="status">
+                {state.loading ? "Cargando la página…" : "Este proyecto no tiene páginas disponibles."}
+              </p>
+            )
+          )}
+          <Messages
+            failure={state.failure}
+            notice={state.notice}
+            unread={state.unread}
+            synced={state.synced}
+            tip={tip}
+            onCopy={(text) => backend.copyText(text)}
+            onRetry={() => session.retry()}
+            onDiscard={() => session.discard()}
+            onDismiss={() => session.dismiss()}
+            onOpenPage={(id) => void show(id)}
+            onReload={() => session.reload()}
+            onSyncedSeen={() => session.acknowledgeSync()}
           />
-        ) : (
-          !state.notice && (
-            <p className="floating" role="status">
-              {state.loading ? "Cargando la página…" : "Este proyecto no tiene páginas disponibles."}
-            </p>
-          )
-        )}
-        <Messages
-          failure={state.failure}
-          notice={state.notice}
-          unread={state.unread}
-          synced={state.synced}
-          tip={tip}
-          onCopy={(text) => backend.copyText(text)}
-          onRetry={() => session.retry()}
-          onDiscard={() => session.discard()}
-          onDismiss={() => session.dismiss()}
-          onOpenPage={(id) => void show(id)}
-          onReload={() => session.reload()}
-          onSyncedSeen={() => session.acknowledgeSync()}
-        />
+        </div>
       </main>
       {page ? (
         <Inspector
@@ -508,8 +531,11 @@ export function App({ session }: { session: Session }) {
         hasNext={position >= 0 && position < available.length - 1}
         zoom={view ? zoomLevel(view, ratio) : null}
         fitted={view !== null && chosenView?.page !== page?.id}
+        texts={page && textProgress(page.regions)}
+        bare={bare}
         onStep={step}
         onZoom={zoom}
+        onPanels={togglePanels}
       />
       <p className="hidden" role="status">
         {announcement}

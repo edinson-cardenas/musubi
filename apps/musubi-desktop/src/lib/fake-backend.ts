@@ -111,10 +111,11 @@ export class FakeBackend implements Backend {
       number,
       regions: 0,
       panels: 0,
+      image: `imagen-${number}`,
       unavailable: null,
     }));
     const unavailable = { reason: "Falta", recovery: "repeat" as const };
-    const missing = { id: "falta", number: 3, regions: 0, panels: 0, unavailable };
+    const missing = { id: "falta", number: 3, regions: 0, panels: 0, image: null, unavailable };
     return { name: "cap01", sourceLanguage: "ja", pages: [...pages, missing], synced: this.synced };
   }
 

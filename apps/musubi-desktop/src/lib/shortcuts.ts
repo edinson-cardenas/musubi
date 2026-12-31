@@ -8,6 +8,8 @@ export type Action =
   | { type: "kind"; kind: RegionKind }
   | { type: "page"; step: 1 | -1 }
   | { type: "zoom"; to: "fit" | "actual" | "in" | "out" }
+  /** Muestra u oculta los paneles. */
+  | { type: "panels" }
   | { type: "undo" | "redo" | "remove" | "removeLast" | "confirm" | "cancel" };
 
 /** Lo que se lee de un `KeyboardEvent`. */
@@ -60,6 +62,7 @@ export function actionFor(press: KeyPress): Action | null {
   if (press.shiftKey) return null;
   const tool = TOOL_KEYS[key];
   if (tool) return { type: "tool", tool };
+  if (key === "f") return { type: "panels" };
   const kind = KINDS.find((info) => info.key === key || press.code === `Digit${info.key}`);
   return kind ? { type: "kind", kind: kind.kind } : null;
 }

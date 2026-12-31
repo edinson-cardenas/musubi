@@ -393,6 +393,10 @@ fn a_project_with_missing_pages_opens_and_explains_them() {
     let (workspace, view) = open(&project);
     let available: Vec<bool> = view.pages.iter().map(|p| p.unavailable.is_none()).collect();
     assert_eq!(available, [true, false, true]);
+    // Cada miniatura es la de su página, y la que falta no tiene.
+    let expected = |index: usize| images::url(1, view.pages[index].id.parse().unwrap());
+    let shown: Vec<_> = view.pages.iter().map(|p| p.image.clone()).collect();
+    assert_eq!(shown, [Some(expected(0)), None, Some(expected(2))]);
     let missing = view.pages[1].unavailable.as_ref().unwrap();
     assert!(
         missing.reason.starts_with("No se pudo importar: "),

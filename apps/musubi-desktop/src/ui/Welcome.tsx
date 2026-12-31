@@ -1,19 +1,9 @@
 import { useState } from "react";
 import type { CommandError, RecentProject } from "../generated/types";
 import { recentDetail, type RecentOrder, visibleRecents } from "../lib/recents";
+import { STEPS } from "../lib/steps";
 import { Logo, Mark } from "./Brand";
 import { Icon } from "./Icon";
-
-/** Los siete pasos del trabajo y lo que esta versión hace ya de cada uno. */
-const STEPS: { name: string; now: string | null }[] = [
-  { name: "Páginas", now: "Se importan desde la consola" },
-  { name: "Globos", now: "Se detectan desde la consola y se corrigen aquí" },
-  { name: "Guion", now: "Escribes aquí el texto original" },
-  { name: "Limpieza", now: null },
-  { name: "Traducción", now: null },
-  { name: "Rotulación", now: null },
-  { name: "Revisión", now: null },
-];
 
 const ORDERS: { order: RecentOrder; label: string }[] = [
   { order: "recent", label: "Recientes" },

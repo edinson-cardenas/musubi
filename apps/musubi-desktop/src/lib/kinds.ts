@@ -20,6 +20,7 @@ export const KINDS: readonly KindInfo[] = [
 
 export const PANEL_COLOR = "#33415c";
 export const SELECTION_COLOR = "#0b7bab";
+export const ORDER_COLOR = "#d3352b";
 export const PROBLEM_COLOR = "#b45309";
 
 const BY_KIND = new Map(KINDS.map((info) => [info.kind, info]));

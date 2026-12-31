@@ -39,36 +39,9 @@ export function Inspector(props: InspectorProps) {
   }, [selected]);
   return (
     <aside ref={aside} className="inspector" inert={props.locked} aria-label="Propiedades">
-      {region >= 0 ? (
-        <RegionProperties
-          // Lo que se está escribiendo en un campo es de este elemento.
-          key={stableKey(page.regions[region]!.id)}
-          {...props}
-          region={page.regions[region]!}
-          position={region + 1}
-        />
-      ) : panel >= 0 ? (
-        <Properties
-          key={stableKey(page.panels[panel]!.id)}
-          {...props}
-          id={page.panels[panel]!.id}
-          title={`Viñeta ${panel + 1}`}
-          geometry={page.panels[panel]!.geometry}
-        />
-      ) : (
-        <section className="properties">
-          <header>
-            <h2>Regiones nuevas</h2>
-          </header>
-          <div className="field">
-            <span className="label">Tipo</span>
-            <KindPicker value={props.newKind} onChange={props.onNewKind} />
-          </div>
-        </section>
-      )}
       <div className="lists">
         <h2>
-          Regiones <span className="count">{page.regions.length}</span>
+          Orden de lectura <span className="count">{page.regions.length}</span>
         </h2>
         {page.regions.length > 0 ? (
           <OrderList
@@ -118,19 +91,46 @@ export function Inspector(props: InspectorProps) {
           </p>
         )}
       </div>
+      {region >= 0 ? (
+        <RegionProperties
+          // Lo que se está escribiendo en un campo es de este elemento.
+          key={stableKey(page.regions[region]!.id)}
+          {...props}
+          region={page.regions[region]!}
+          position={region + 1}
+        />
+      ) : panel >= 0 ? (
+        <Properties
+          key={stableKey(page.panels[panel]!.id)}
+          {...props}
+          id={page.panels[panel]!.id}
+          title={`Viñeta ${panel + 1}`}
+          geometry={page.panels[panel]!.geometry}
+        />
+      ) : (
+        <section className="properties">
+          <header>
+            <h2>Regiones nuevas</h2>
+          </header>
+          <div className="field">
+            <span className="label">Tipo</span>
+            <KindPicker value={props.newKind} onChange={props.onNewKind} />
+          </div>
+        </section>
+      )}
       <footer className="page-meta">
         <div className="page-id">
-          <span className="label">ID de página</span>
+          <span className="label">ID de la página</span>
           <code title={page.id}>{page.id}</code>
         </div>
         <button
           type="button"
-          className="button"
-          title="Copia la ruta de la imagen de trabajo para preparar máscaras"
+          className="tool"
+          title="Copiar ruta de la imagen, para preparar sus máscaras en otro programa"
           onClick={props.onCopyImagePath}
         >
           <Icon name="copy" />
-          Copiar ruta de la imagen
+          <span className="hidden">Copiar ruta de la imagen</span>
         </button>
       </footer>
     </aside>

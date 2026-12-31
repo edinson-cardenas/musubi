@@ -21,4 +21,5 @@ En la aplicación:
 
 - Marcar y corregir los textos, las viñetas, su orden y el texto original de un proyecto ya creado.
 - Deshacer y rehacer, también después de cerrar.
+- Pantalla de Globos nueva, con los pasos del capítulo, miniaturas de las páginas, el recorrido de lectura dibujado y la opción de ocultar capas y paneles.
 - Inicio nuevo, con los proyectos recientes, buscador y la versión de Musubi.

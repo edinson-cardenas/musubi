@@ -54,6 +54,8 @@ pub struct PageItem {
     pub number: u32,
     pub regions: u32,
     pub panels: u32,
+    /// Dirección de su imagen, para la miniatura. `null` si no está disponible.
+    pub image: Option<String>,
     /// Por qué no se puede abrir. `null` si está disponible.
     pub unavailable: Option<Unavailable>,
 }

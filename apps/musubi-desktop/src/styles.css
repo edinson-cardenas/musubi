@@ -1,22 +1,21 @@
-/* Grises neutros para juzgar el arte y azul de lápiz para lo seleccionado.
-   Claro u oscuro según Windows. */
+/* Un solo color vivo para lo elegido y la acción principal. Ámbar pide una
+   persona. Claro u oscuro según Windows. */
 :root {
   color-scheme: light dark;
-  --desk: light-dark(#c9c9c8, #1d1d1f);
-  --bar: light-dark(#f1f1f0, #2c2c2f);
-  --panel: light-dark(#fbfbfa, #343437);
-  --field: light-dark(#fff, #262629);
-  --line: light-dark(#d5d5d3, #47474b);
-  --edge: light-dark(#8b8b8d, #85858b);
-  --hover: light-dark(#e6e6e4, #414145);
-  --ink: light-dark(#1c1c1e, #f0f0f0);
-  --quiet: light-dark(#5b5b60, #b3b3b8);
-  --blue: light-dark(#10668c, #86cfee);
-  --blue-soft: light-dark(#c9e8f5, #24505f);
-  --on-blue: light-dark(#fff, #0e2a36);
+  --desk: light-dark(#d3dfef, #1b2d46);
+  --panel: light-dark(#f8fafd, #0f141c);
+  --field: light-dark(#fff, #0a0e14);
+  --hover: light-dark(#e6ecf5, #1b2330);
+  --line: light-dark(#d6dce6, #222a37);
+  --edge: light-dark(#7f8a9c, #6f7b8f);
+  --ink: light-dark(#141e2e, #e4ecf8);
+  --quiet: light-dark(#4f5b6e, #a3aec0);
+  --blue: light-dark(#1f55b8, #7aa9ff);
+  --blue-soft: light-dark(#dbe6fa, #1c2c49);
+  --on-blue: light-dark(#fff, #081a3a);
   --amber: light-dark(#8a5200, #ffc062);
   --amber-soft: light-dark(#fdeccd, #4d3a18);
-  --radius: 5px;
+  --radius: 8px;
   font:
     14px/1.45 "Segoe UI Variable Text",
     "Segoe UI",
@@ -202,6 +201,7 @@ button {
   text-decoration: underline;
   text-decoration-color: color-mix(in srgb, currentColor, transparent 55%);
   text-underline-offset: 3px;
+  white-space: nowrap;
 
   &:hover {
     text-decoration-color: currentColor;
@@ -233,26 +233,12 @@ kbd {
   color: var(--quiet);
 }
 
-/* Inicio. Sus colores son fijos: los del editor son neutros para juzgar el
-   arte. */
+/* Inicio */
 
 .welcome {
-  --panel: light-dark(#f8fafd, #0f141c);
-  --field: light-dark(#fff, #0a0e14);
-  --hover: light-dark(#e6ecf5, #1b2330);
-  --line: light-dark(#d6dce6, #222a37);
-  --edge: light-dark(#7f8a9c, #6f7b8f);
-  --ink: light-dark(#141e2e, #e4ecf8);
-  --quiet: light-dark(#4f5b6e, #a3aec0);
-  --blue: light-dark(#1f55b8, #7aa9ff);
-  --blue-soft: light-dark(#dbe6fa, #1c2c49);
-  --on-blue: light-dark(#fff, #081a3a);
-  --radius: 8px;
   display: grid;
   grid-template-columns: 268px minmax(0, 1fr);
   height: 100%;
-  background: var(--panel);
-  color: var(--ink);
 }
 
 .projects {
@@ -358,6 +344,10 @@ kbd {
       background: var(--panel);
       box-shadow: 0 0 0 1px var(--edge);
       color: var(--ink);
+    }
+
+    &:disabled {
+      opacity: 0.55;
     }
   }
 }
@@ -603,12 +593,35 @@ kbd {
   }
 }
 
-/* Editor */
+/* Editor: los paneles flotan sobre la mesa y la página queda en medio. */
 
 .editor {
   display: grid;
-  grid-template: 48px minmax(0, 1fr) 36px / 76px 196px minmax(0, 1fr) 304px;
+  grid-template: 48px minmax(0, 1fr) 44px / auto 236px minmax(0, 1fr) 304px;
+  column-gap: 8px;
   height: 100%;
+  background: radial-gradient(
+    85% 80% at 50% 45%,
+    var(--desk),
+    color-mix(in srgb, var(--desk) 35%, var(--panel))
+  );
+
+  &.bare {
+    grid-template-columns: auto minmax(0, 1fr);
+
+    & .pages,
+    & .inspector {
+      display: none;
+    }
+  }
+}
+
+.toolbar,
+.pages,
+.inspector {
+  margin-top: 8px;
+  border-radius: 12px;
+  background: var(--panel);
 }
 
 .topbar,
@@ -616,28 +629,134 @@ kbd {
   grid-column: 1 / -1;
   display: flex;
   align-items: center;
-  background: var(--bar);
 }
 
 .topbar {
-  gap: 12px;
-  padding: 0 10px 0 22px;
-  border-bottom: 1px solid var(--line);
+  gap: 16px;
+  padding: 0 10px 0 8px;
+  background: var(--panel);
 
-  & h1 {
-    overflow: hidden;
-    font-size: 15px;
-    font-weight: 600;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  & .place,
+  & .actions {
+    display: flex;
+    flex: 1 1 0;
+    align-items: center;
+  }
+
+  & .place {
+    gap: 6px;
   }
 
   & .actions {
+    flex-shrink: 0;
+    justify-content: flex-end;
+    gap: 2px;
+  }
+
+  & .saving {
+    margin-right: 6px;
+  }
+
+  & .home-button {
     display: flex;
     flex: none;
     align-items: center;
-    gap: 4px;
-    margin-left: auto;
+    gap: 2px;
+    height: 36px;
+    padding: 0 6px 0 2px;
+    border-radius: 9px;
+
+    &:hover {
+      background: var(--hover);
+    }
+  }
+
+  & .chapter {
+    line-height: 1.25;
+
+    & h1,
+    & p {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    & h1 {
+      font-weight: 700;
+    }
+
+    & p {
+      color: var(--quiet);
+      font-size: 12px;
+    }
+  }
+}
+
+.path {
+  display: flex;
+  flex: none;
+  align-items: center;
+
+  & li {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    height: 34px;
+    padding: 0 9px 0 6px;
+    border-radius: 9px;
+    color: var(--quiet);
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  & .number {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    box-shadow: inset 0 0 0 2px var(--line);
+    font-size: 12px;
+    font-weight: 700;
+
+    & .icon {
+      width: 14px;
+      height: 14px;
+      stroke-width: 2.4;
+    }
+  }
+
+  & .done {
+    color: var(--ink);
+
+    & .number {
+      box-shadow: inset 0 0 0 2px var(--blue);
+      color: var(--blue);
+    }
+  }
+
+  & [aria-current] {
+    background: var(--blue-soft);
+    color: var(--ink);
+
+    & .number {
+      background: var(--blue);
+      box-shadow: none;
+      color: var(--on-blue);
+    }
+  }
+
+  & .alarm {
+    min-width: 18px;
+    padding: 0 5px;
+    border-radius: 9px;
+    background: var(--amber);
+    color: var(--panel);
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 18px;
+    text-align: center;
   }
 }
 
@@ -683,79 +802,122 @@ kbd {
   display: flex;
   flex-direction: column;
   gap: 3px;
+  align-self: start;
+  max-height: calc(100% - 8px);
+  margin-left: 8px;
   overflow: hidden auto;
-  padding: 8px 5px;
-  border-right: 1px solid var(--line);
-  background: var(--bar);
+  padding: 5px;
 
-  & .labelled {
-    align-content: center;
-    gap: 2px;
-    width: 100%;
-    height: 50px;
-    font-size: 12px;
+  /* Desplazar no marca nada: va aparte. */
+  & .tool:last-child {
+    margin-top: 9px;
+
+    &::before {
+      content: "";
+      position: absolute;
+      width: 18px;
+      margin-top: -44px;
+      border-top: 1px solid var(--edge);
+    }
   }
 }
 
 .pages {
   display: flex;
   flex-direction: column;
-  border-right: 1px solid var(--line);
-  background: var(--panel);
+  overflow: hidden;
 
   & ol {
+    display: grid;
     flex: 1;
+    grid-template-columns: 1fr 1fr;
+    gap: 4px;
+    align-content: start;
     overflow: auto;
-    padding: 0 6px 8px;
+    padding: 0 8px 8px;
   }
 
   & button {
-    display: grid;
-    grid-template-columns: 26px 1fr;
-    gap: 6px;
-    align-items: baseline;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    align-items: center;
     width: 100%;
-    padding: 7px 8px 7px 4px;
+    padding: 5px 5px 3px;
     border-radius: var(--radius);
-    text-align: left;
 
-    &:hover:enabled {
+    &:hover {
       background: var(--hover);
-    }
-
-    &[aria-current] {
-      background: var(--blue-soft);
-
-      & .number,
-      & .state {
-        color: var(--ink);
-      }
     }
 
     &[aria-busy="true"] {
       background: var(--hover);
     }
+
+    &[aria-current] {
+      background: var(--blue-soft);
+      box-shadow: inset 0 0 0 2px var(--blue);
+    }
+  }
+
+  & .thumbnail {
+    display: block;
+    width: 100%;
+    max-height: 220px;
+    border-radius: 3px;
+    background: var(--hover);
+    object-fit: contain;
+
+    &.ready {
+      background: none;
+    }
+  }
+
+  & .caption {
+    display: flex;
+    justify-content: space-between;
+    width: 100%;
+    font-size: 12px;
+    white-space: nowrap;
   }
 
   & .number {
     font-weight: 600;
     font-variant-numeric: tabular-nums;
-    text-align: right;
   }
 
   & .state {
     color: var(--quiet);
-    font-size: 13px;
   }
 
-  & button:disabled .number {
+  & [aria-current] .state {
+    color: var(--ink);
+  }
+
+  & .missing {
+    grid-column: 1 / -1;
+    padding: 6px;
     color: var(--quiet);
-    font-weight: 400;
+    font-size: 13px;
+
+    & .number {
+      color: var(--ink);
+    }
+
+    & .icon {
+      width: 16px;
+      height: 16px;
+      margin-right: 3px;
+      color: var(--amber);
+      vertical-align: -3px;
+    }
   }
 
   & .note {
+    flex: none;
+    max-height: 45%;
+    overflow: auto;
     padding: 10px 14px;
-    border-top: 1px solid var(--line);
     background: var(--amber-soft);
     font-size: 13px;
   }
@@ -770,15 +932,45 @@ kbd {
   align-items: center;
   height: 40px;
   padding: 0 14px;
-  font-weight: 600;
+  font-weight: 700;
 }
 
 /* Lienzo */
 
 .stage {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.board {
   position: relative;
   overflow: hidden;
-  background: var(--desk);
+}
+
+.layers {
+  display: flex;
+  justify-content: center;
+  padding-top: 6px;
+
+  & .segmented {
+    background: var(--panel);
+  }
+
+  & button {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 26px;
+
+    & .icon {
+      width: 17px;
+      height: 17px;
+    }
+
+    &[aria-pressed="true"] {
+      background: var(--hover);
+    }
+  }
 }
 
 .canvas {
@@ -897,16 +1089,15 @@ kbd {
 .inspector {
   display: flex;
   flex-direction: column;
+  margin-right: 8px;
   overflow: hidden;
-  border-left: 1px solid var(--line);
-  background: var(--panel);
 }
 
 .properties {
   flex: 0 1 auto;
   overflow: auto;
   padding-bottom: 14px;
-  border-bottom: 1px solid var(--line);
+  border-top: 1px solid var(--line);
 
   & header {
     justify-content: space-between;
@@ -1076,16 +1267,15 @@ textarea {
 .page-meta {
   display: flex;
   flex: none;
-  flex-direction: column;
+  align-items: center;
   gap: 8px;
-  padding: 10px 14px 12px;
+  padding: 6px 8px 6px 14px;
   border-top: 1px solid var(--line);
-  background: var(--bar);
 
   & .page-id {
     display: flex;
+    flex: 1;
     flex-direction: column;
-    gap: 2px;
   }
 
   & .label {
@@ -1095,7 +1285,6 @@ textarea {
 
   & code {
     overflow: hidden;
-    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
     font-size: 11px;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -1119,6 +1308,7 @@ textarea {
 
     &[data-selected] {
       background: var(--blue-soft);
+      box-shadow: inset 2px 0 var(--blue);
     }
 
     &[data-dragged] {
@@ -1198,12 +1388,37 @@ textarea {
 
 .statusbar {
   gap: 4px;
-  padding: 0 8px 0 14px;
-  border-top: 1px solid var(--line);
+  padding: 0 14px 0 8px;
   font-size: 13px;
+
+  & .texts {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 10px;
+    font-weight: 600;
+  }
+
+  & progress {
+    width: 90px;
+    height: 4px;
+    appearance: none;
+    overflow: hidden;
+    border-radius: 2px;
+    background: color-mix(in srgb, var(--edge) 45%, transparent);
+
+    &::-webkit-progress-bar {
+      background: none;
+    }
+
+    &::-webkit-progress-value {
+      background: var(--blue);
+    }
+  }
 
   & .hint {
     flex: 1;
+    padding: 0 12px;
     overflow: hidden;
     color: var(--quiet);
     text-overflow: ellipsis;
@@ -1266,21 +1481,31 @@ dialog {
 
 /* Ventana pequeña */
 
+@media (max-width: 1240px) {
+  .path li:not([aria-current]) {
+    padding: 0 5px;
+
+    & .name {
+      position: absolute;
+      overflow: hidden;
+      width: 1px;
+      height: 1px;
+      clip-path: inset(50%);
+    }
+  }
+}
+
 @media (max-width: 1080px) {
   .editor {
-    grid-template-columns: 52px 156px minmax(0, 1fr) 272px;
+    grid-template-columns: auto 132px minmax(0, 1fr) 272px;
   }
 
-  .topbar {
-    padding-left: 10px;
+  .pages ol {
+    grid-template-columns: 1fr;
   }
 
-  .toolbar .labelled {
-    height: 40px;
-
-    & span {
-      display: none;
-    }
+  .statusbar progress {
+    display: none;
   }
 
   /* La tecla sigue en la descripción de cada tipo. */
@@ -1299,6 +1524,13 @@ dialog {
   .lists {
     flex: none;
     overflow: visible;
+  }
+
+  /* Lo elegido queda a la vista sin desplazarse. */
+  .properties {
+    order: -1;
+    border-top: 0;
+    border-bottom: 1px solid var(--line);
   }
 
   .kinds {

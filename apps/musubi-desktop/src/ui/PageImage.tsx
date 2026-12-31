@@ -7,9 +7,9 @@ import { Icon } from "./Icon";
 const PIXELS = 3;
 
 /**
- * Imagen original de la página. Es la única descodificada: al cambiar de
- * página se desmonta. La reduce el navegador, que conserva mejor las tramas
- * que un lienzo.
+ * Imagen original de la página. Al cambiar de página se desmonta, así que
+ * solo hay una descodificada, además de la que se reduzca para su miniatura.
+ * La reduce el navegador, que conserva mejor las tramas que un lienzo.
  */
 export function PageImage({
   page,
