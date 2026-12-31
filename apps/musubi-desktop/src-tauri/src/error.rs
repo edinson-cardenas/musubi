@@ -3,8 +3,8 @@
 //! modelo que no se abre, que llega del pipeline sin rutas.
 
 use musubi_pipeline::{
-    IngestFailure, ModelFailure, ModelFailureKind, OpenFailure, OptionsError, PageImageFailure,
-    PipelineError, ProjectMismatch, StageKind, StoreError,
+    IngestFailure, InstallFailure, ModelFailure, ModelFailureKind, OpenFailure, OptionsError,
+    PageImageFailure, PipelineError, ProjectMismatch, StageKind, StoreError,
 };
 use serde::Serialize;
 use ts_rs::TS;
@@ -31,8 +31,11 @@ pub enum ErrorCode {
     Import,
     /// El proyecto se creó, pero no se pudo abrir.
     Unopened,
-    /// Un modelo no está instalado o no se puede usar.
+    /// Un modelo no se puede usar, y volver a instalarlo no lo arregla.
     Model,
+    /// Falta un modelo, está dañado o no se pudo instalar. Se puede intentar
+    /// instalarlo.
+    Install,
     /// Falló el disco o el proyecto está dañado.
     Storage,
     Internal,
@@ -194,14 +197,11 @@ impl CommandError {
         let (cause, hint) = match failure.map(ModelFailure::kind) {
             Some(ModelFailureKind::NotInstalled) => (
                 "Faltan los modelos.",
-                "Ejecuta «musubi init-models» en la carpeta de Musubi y vuelve a detectar. No \
-                 hace falta cerrar la aplicación."
-                    .to_owned(),
+                "Instálalos y vuelve a detectar.".to_owned(),
             ),
             Some(ModelFailureKind::Damaged) => (
                 "Un archivo de los modelos está dañado.",
-                "Cierra Musubi, ejecuta «musubi init-models» en su carpeta y vuelve a detectar."
-                    .to_owned(),
+                "Vuelve a instalarlos: solo se descarga lo que haga falta.".to_owned(),
             ),
             Some(ModelFailureKind::UnsupportedPlatform) => (
                 "Los modelos no funcionan en este sistema.",
@@ -225,7 +225,45 @@ impl CommandError {
                 "Reinicia Musubi y vuelve a detectar.".to_owned(),
             ),
         };
-        Self::new(ErrorCode::Model, format!("{undone} {cause}")).with_hint(hint)
+        let code = match failure.map(ModelFailure::kind) {
+            Some(ModelFailureKind::NotInstalled | ModelFailureKind::Damaged) => ErrorCode::Install,
+            _ => ErrorCode::Model,
+        };
+        Self::new(code, format!("{undone} {cause}")).with_hint(hint)
+    }
+
+    /// Por qué no se instalaron los modelos.
+    pub fn install(failure: InstallFailure) -> Self {
+        let (message, hint) = match failure {
+            InstallFailure::Connection => (
+                "No se pudieron descargar los modelos.",
+                "Comprueba la conexión a internet y vuelve a instalarlos. Lo que ya se descargó \
+                 entero se conserva.",
+            ),
+            InstallFailure::Space => (
+                "No queda espacio para los modelos.",
+                "Libera espacio en el disco donde está Musubi y vuelve a instalarlos.",
+            ),
+            InstallFailure::Mismatch => (
+                "Lo descargado no es lo que Musubi esperaba, y no se instaló.",
+                "Vuelve a instalarlos. Si se repite, puede que la red o un antivirus cambien las \
+                 descargas.",
+            ),
+            InstallFailure::InUse => (
+                "No se pudo sustituir una biblioteca que está en uso.",
+                "Cierra Musubi, ábrelo otra vez e instala los modelos antes de detectar.",
+            ),
+            InstallFailure::Folder => (
+                "No se pudo usar la carpeta de los modelos.",
+                "Comprueba que la carpeta models de Musubi esté completa y que puedas escribir en \
+                 ella.",
+            ),
+            InstallFailure::Cancelled => (
+                "Se canceló la instalación de los modelos.",
+                "Vuelve a instalarlos cuando quieras.",
+            ),
+        };
+        Self::new(ErrorCode::Install, message).with_hint(hint)
     }
 
     pub fn clipboard_busy() -> Self {

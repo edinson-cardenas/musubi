@@ -184,6 +184,33 @@ pub struct DetectView {
     pub problems: Vec<CommandError>,
 }
 
+/// Lo que falta para detectar y leer los textos.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelsView {
+    /// Vacío si está todo instalado.
+    pub missing: Vec<ModelItem>,
+    /// Lo que hay que descargar. Cero si basta con lo ya descargado.
+    pub megabytes: u32,
+}
+
+/// Modelo o biblioteca que falta.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelItem {
+    pub name: String,
+    pub license: String,
+    pub license_url: String,
+}
+
+/// Por dónde va la descarga de los modelos, en megabytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallStep {
+    pub settled: u32,
+    pub total: u32,
+}
+
 /// Archivo del que sale una página.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -558,6 +585,9 @@ mod tests {
             DetectStage,
             DetectStep,
             DetectView,
+            ModelsView,
+            ModelItem,
+            InstallStep,
             InputFile,
         );
         text

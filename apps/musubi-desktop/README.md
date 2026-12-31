@@ -21,7 +21,8 @@ carpeta de las imágenes y la de destino de un proyecto nuevo.
 `MUSUBI_DESKTOP_DEBUG_PORT` abre las herramientas de desarrollo de WebView2 en
 ese puerto y `MUSUBI_DESKTOP_PROFILE` elige la carpeta de su perfil, donde
 también quedan los proyectos recientes. `MUSUBI_DESKTOP_MODELS` indica la carpeta
-de los modelos. La versión de publicación no lee ninguna de ellas.
+de los modelos y `MUSUBI_DESKTOP_MODEL_SOURCE`, otra de la que copiarlos en vez
+de descargarlos. La versión de publicación no lee ninguna de ellas.
 
 | Orden | Qué hace |
 | --- | --- |

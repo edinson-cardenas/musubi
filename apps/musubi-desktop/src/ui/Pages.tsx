@@ -10,6 +10,7 @@ import type { PageItem } from "../generated/types";
 import { moveInGrid } from "../lib/grid";
 import type { ImporterState, Outcome } from "../lib/importer";
 import type { DetectorState } from "../lib/detector";
+import type { InstallerState } from "../lib/installer";
 import { groupNotices, pageRanges } from "../lib/notices";
 import { shrink, Thumbnails } from "../lib/thumbnails";
 import { Detection, isUndetected } from "./Detection";
@@ -34,9 +35,11 @@ export function Pages({
   current,
   importer,
   detector,
+  installer,
   children,
   onOpen,
   onDetect,
+  onInstall,
   onComplete,
   onDismiss,
 }: {
@@ -45,10 +48,12 @@ export function Pages({
   current: string | null;
   importer: Pick<ImporterState, "busy" | "error" | "outcome">;
   detector: Pick<DetectorState, "busy" | "error" | "outcome">;
+  installer: Pick<InstallerState, "busy" | "error" | "outcome" | "models">;
   /** Avisos sobre el proyecto. */
   children: ReactNode;
   onOpen: (page: string) => void;
   onDetect: () => void;
+  onInstall: () => void;
   onComplete: () => void;
   onDismiss: () => void;
 }) {
@@ -152,7 +157,9 @@ export function Pages({
         <Detection
           pages={pages}
           detector={detector}
+          installer={installer}
           onDetect={onDetect}
+          onInstall={onInstall}
         />
         <Changed pages={pages} />
         {selected && (

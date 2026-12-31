@@ -1,5 +1,6 @@
 import type { CommandError, PageItem } from "../generated/types";
 import type { Detected, DetectorState } from "../lib/detector";
+import type { InstallerState } from "../lib/installer";
 import { pageRanges } from "../lib/notices";
 import { Icon } from "./Icon";
 import { plural, summary } from "./PageList";
@@ -19,21 +20,45 @@ export const isUndetected = (pages: readonly PageItem[]): boolean =>
 export function Detection({
   pages,
   detector: { busy, error, outcome },
+  installer,
   onDetect,
+  onInstall,
 }: {
   pages: readonly PageItem[];
   detector: Pick<DetectorState, "busy" | "error" | "outcome">;
+  installer: Pick<InstallerState, "busy" | "error" | "outcome" | "models">;
   onDetect: () => void;
+  onInstall: () => void;
 }) {
   // Un capítulo no se procesa hasta tener todas sus páginas (§6.3).
   if (pages.length === 0 || pages.some((page) => page.unavailable !== null)) return null;
   const undecided = pages.filter(({ conflicts }) => conflicts > 0);
-  const problems = [...(error ? [error] : []), ...(outcome?.problems ?? [])];
+  const problems = [error, installer.error, ...(outcome?.problems ?? [])].filter(
+    (problem) => problem !== null,
+  );
+  const absent = (installer.models?.missing.length ?? 0) > 0;
+  // Un modelo dañado solo se nota al usarlo.
+  const installable = absent || problems.some(({ code }) => code === "install");
+  const working = busy || installer.busy;
   return (
     <section className="detection">
       <h2>Globos y viñetas</h2>
       <div role="status">
         {outcome && <Result outcome={outcome} pages={pages} />}
+        {installer.outcome === "installed" && (
+          <p>Los modelos están instalados. Ya puedes detectar los globos.</p>
+        )}
+        {installer.outcome === "cancelled" && (
+          <p>Se canceló la instalación. Lo que se descargó entero se conserva.</p>
+        )}
+        {absent && problems.length === 0 && installer.outcome === null && (
+          <Problem
+            problem={{
+              message: "Faltan los modelos.",
+              hint: "Sin ellos no se encuentran los globos ni se leen los textos.",
+            }}
+          />
+        )}
         {undecided.length > 0 && (
           <Problem
             problem={{
@@ -46,10 +71,15 @@ export function Detection({
           <Problem key={problem.message} problem={problem} />
         ))}
       </div>
+      {installable && (
+        <button type="button" className="button primary" disabled={working} onClick={onInstall}>
+          Instalar los modelos
+        </button>
+      )}
       <button
         type="button"
-        className={isUndetected(pages) ? "button primary" : "button"}
-        disabled={busy}
+        className={isUndetected(pages) && !installable ? "button primary" : "button"}
+        disabled={working}
         onClick={onDetect}
       >
         Detectar globos

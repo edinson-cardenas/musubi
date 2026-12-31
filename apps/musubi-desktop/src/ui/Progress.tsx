@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import type { DetectStep, ImportStep } from "../generated/types";
+import type { DetectStep, ImportStep, InstallStep } from "../generated/types";
 import { STAGES } from "../lib/detector";
 import type { Progress } from "../lib/work";
 import { Modal } from "./Modal";
@@ -66,6 +66,33 @@ export function ImportProgress({
       onCancel={onCancel}
     >
       <p>Si cancelas, lo importado se conserva y puedes completarlo otro día.</p>
+    </WorkProgress>
+  );
+}
+
+export function InstallProgress({
+  progress,
+  onCancel,
+}: {
+  progress: Progress<InstallStep>;
+  onCancel: () => void;
+}) {
+  const { settled, total, cancelling } = progress;
+  return (
+    <WorkProgress
+      title="Instalando los modelos"
+      label="Megabytes descargados"
+      step={progress}
+      status={
+        cancelling
+          ? "Parando la descarga…"
+          : total > 0
+            ? `${settled} de ${total} MB`
+            : "Comprobando lo que ya está instalado…"
+      }
+      onCancel={onCancel}
+    >
+      <p>Si cancelas, los modelos que ya estén completos se conservan.</p>
     </WorkProgress>
   );
 }

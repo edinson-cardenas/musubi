@@ -311,18 +311,13 @@ fn missing_models_say_what_to_do() {
     let [problem] = &report.problems[..] else {
         panic!("{report:?}");
     };
-    assert_eq!(problem.code, ErrorCode::Model);
+    assert_eq!(problem.code, ErrorCode::Install);
     assert_eq!(
         problem.message,
         "No se buscaron los globos. Faltan los modelos."
     );
-    assert!(
-        problem
-            .hint
-            .as_ref()
-            .unwrap()
-            .contains("musubi init-models")
-    );
+    let hint = problem.hint.as_deref();
+    assert_eq!(hint, Some("Instálalos y vuelve a detectar."));
     assert!(report.failed.is_empty() && !report.cancelled);
 }
 
@@ -333,7 +328,9 @@ fn every_model_failure_has_its_own_advice() {
     let explained = |kind, stage| {
         let failure = ModelFailure::new(kind, "causa del fallo");
         let error = CommandError::model(stage, Some(&failure));
-        assert_eq!(error.code, ErrorCode::Model);
+        // Con este código, la pantalla ofrece instalarlos.
+        let installs = matches!(kind, NotInstalled | Damaged);
+        assert_eq!(error.code == ErrorCode::Install, installs);
         format!("{} {}", error.message, error.hint.unwrap())
     };
     let kinds = [
@@ -352,8 +349,6 @@ fn every_model_failure_has_its_own_advice() {
     for kind in kinds {
         let text = explained(kind, StageKind::Ocr);
         assert!(text.starts_with("No se leyó el texto de los globos."));
-        let installs = matches!(kind, NotInstalled | Damaged);
-        assert_eq!(text.contains("init-models"), installs, "{text}");
         assert_eq!(text.contains("causa del fallo"), kind == Other, "{text}");
     }
     let text = explained(NotInstalled, StageKind::Detect);

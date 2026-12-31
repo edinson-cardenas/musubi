@@ -50,6 +50,10 @@ impl ModelFolder {
         path::absolute(models).map(Self)
     }
 
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+
     /// Archivos del detector y de los lectores de todos los idiomas.
     pub fn files(&self) -> ModelFiles {
         ModelFiles {

@@ -10,6 +10,8 @@ const COMMANDS: &[&str] = &[
     "choose_destination",
     "create_project",
     "complete_import",
+    "read_models",
+    "install_models",
     "detect",
     "cancel_work",
     "close_project",

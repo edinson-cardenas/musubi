@@ -39,6 +39,7 @@ mod error;
 pub mod fingerprint;
 mod images;
 mod import;
+mod install;
 mod interval;
 mod issues;
 mod location;
@@ -86,6 +87,9 @@ pub use images::WorkImageFailure;
 pub use import::{
     FailedPage, ImportOutcome, ImportProgress, ImportRequest, ImportedProject, InputPage,
     NoticedPage, default_series_path, open_project, project_languages, resume_project,
+};
+pub use install::{
+    Download, InstallError, InstallEvent, InstallFailure, MissingModel, ModelState, https_source,
 };
 pub use interval::{MissingInputs, MissingStage};
 pub use location::{Location, Locations, is_device_path};

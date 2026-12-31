@@ -1,7 +1,8 @@
 //! Detección desde Desktop: ejecuta en el proyecto abierto las mismas etapas
 //! locales que `musubi run` (§6.8).
 //!
-//! No envía nada a ningún proveedor ni descarga modelos: si faltan, lo explica.
+//! No envía nada a ningún proveedor ni descarga modelos: si faltan, lo explica y la
+//! pantalla ofrece instalarlos.
 //! Todo aquí bloquea. Abre el proyecto por su cuenta, así que no ocupa el que se
 //! está viendo.
 
@@ -24,7 +25,7 @@ use crate::error::CommandError;
 /// de extremo a extremo.
 #[cfg(debug_assertions)]
 const DEBUG_MODELS: &str = "MUSUBI_DESKTOP_MODELS";
-/// Carpeta de los recursos que instala `init-models`.
+/// Carpeta de los modelos y de su manifiesto.
 const MODELS: &str = "models";
 /// Tiempo mínimo entre dos avisos de la misma etapa.
 const PACE: Duration = Duration::from_millis(50);
@@ -93,7 +94,7 @@ fn failed(problem: CommandError) -> Report {
 /// Carpeta `models` de Musubi. El programa solo abre los modelos y la biblioteca
 /// con la huella que lleva fijada, pero eso no protege de quien pueda cambiar la
 /// carpeta mientras se abren: solo se busca donde está Musubi, nunca más arriba.
-fn model_folder() -> io::Result<ModelFolder> {
+pub fn model_folder() -> io::Result<ModelFolder> {
     #[cfg(debug_assertions)]
     if let Some(models) = env::var_os(DEBUG_MODELS) {
         return ModelFolder::new(Path::new(&models));

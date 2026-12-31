@@ -1,10 +1,11 @@
 use super::super::archive::extract;
 use super::super::manifest::{self, Manifest};
-use super::super::{install, verify};
-use anyhow::{Result, bail};
+use super::super::{Download, InstallError, InstallFailure};
+use super::{install, verify};
+use crate::models::ModelFolder;
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use musubi_pipeline::{ModelFolder, PDFIUM_SHA256};
+use musubi_ingest::PDFIUM_SHA256;
 use sha2::{Digest, Sha256};
 use std::env::consts::{ARCH, OS};
 use std::ffi::OsStr;
@@ -68,6 +69,8 @@ impl Fixture {
     fn declaring(archive: Vec<u8>, archive_sha256: &str, sha256: &str, platform: &str) -> Self {
         let workspace = tempfile::tempdir().unwrap();
         let path = workspace.path().join("manifest.toml");
+        // Truncado del todo, el manifiesto no lo admitiría.
+        let bytes = archive.len().max(1);
         let data = format!(
             r#"
 model = []
@@ -80,6 +83,7 @@ sha256 = "{archive_sha256}"
 entry = "{ENTRY}"
 entry_sha256 = "{sha256}"
 file = "pdfium.dll"
+bytes = {bytes}
 version = "1"
 license = "BSD-3-Clause"
 license_url = "https://example.invalid/license"
@@ -114,15 +118,23 @@ license_url = "https://example.invalid/license"
         self.downloads().join("pdfium.dll")
     }
 
-    pub(super) fn install(&self) -> Result<String> {
+    pub(super) fn install(&self) -> Result<String, InstallError> {
         self.install_from(|_| Ok(Cursor::new(self.archive.clone())))
     }
 
-    pub(super) fn install_offline(&self) -> Result<String> {
-        self.install_from(|_| -> Result<Cursor<Vec<u8>>> { bail!("unexpected download") })
+    pub(super) fn install_offline(&self) -> Result<String, InstallError> {
+        self.install_from(|_| -> Result<Cursor<Vec<u8>>, _> {
+            Err(InstallError::new(
+                InstallFailure::Connection,
+                "unexpected download",
+            ))
+        })
     }
 
-    fn install_from<R: Read>(&self, open: impl FnMut(&str) -> Result<R>) -> Result<String> {
+    fn install_from<R: Read>(
+        &self,
+        open: impl FnMut(Download<'_>) -> Result<R, InstallError>,
+    ) -> Result<String, InstallError> {
         let mut output = Vec::new();
         install(&self.manifest, &self.downloads(), &mut output, open)?;
         Ok(String::from_utf8(output).unwrap())
@@ -130,7 +142,7 @@ license_url = "https://example.invalid/license"
 
     pub(super) fn verify(&self) -> (bool, String) {
         let mut output = Vec::new();
-        let valid = verify(&self.manifest, &self.downloads(), &mut output).is_ok();
+        let valid = verify(&self.manifest, &self.downloads(), &mut output);
         (valid, String::from_utf8(output).unwrap())
     }
 
@@ -448,7 +460,7 @@ fn the_real_manifest_installs_the_pdfium_that_the_program_loads() {
 }
 
 fn models() -> ModelFolder {
-    ModelFolder::new(Path::new(crate::MODELS)).unwrap()
+    ModelFolder::new(Path::new("models")).unwrap()
 }
 
 /// Los modelos se buscan con los nombres con los que se instalan. `musubi-vision`

@@ -15,10 +15,11 @@ use crate::closing::Closing;
 use crate::detecting;
 use crate::dto::{
     CreateRequest, DetectView, DraftView, EditRequest, EditResult, HistoryStep, HomeView,
-    ImportStep, ImportView, PageView, ProjectView, RecentProject,
+    ImportStep, ImportView, ModelsView, PageView, ProjectView, RecentProject,
 };
 use crate::error::{CommandError, ErrorCode};
 use crate::importing::{Importing, Report};
+use crate::installing;
 use crate::jobs::Jobs;
 use crate::recents::Recents;
 use crate::workspace::{Travel, Workspace};
@@ -29,6 +30,8 @@ type Result<T> = std::result::Result<T, CommandError>;
 const IMPORT_PROGRESS: &str = "import-progress";
 /// Evento con el que se cuenta por dónde va una detección.
 const DETECT_PROGRESS: &str = "detect-progress";
+/// Evento con el que se cuenta por dónde va la instalación de los modelos.
+const INSTALL_PROGRESS: &str = "install-progress";
 
 /// Carpeta que se le pide al usuario.
 struct Picker {
@@ -206,6 +209,26 @@ pub async fn complete_import(app: AppHandle, window: WebviewWindow) -> Result<Op
     .await
 }
 
+/// Modelos que faltan, sin comprobar sus huellas ni descargar nada.
+#[tauri::command]
+pub async fn read_models() -> Result<ModelsView> {
+    blocking("read_models", installing::read).await
+}
+
+/// Descarga los modelos que faltan. La interfaz pregunta antes.
+#[tauri::command]
+pub async fn install_models(app: AppHandle) -> Result<ModelsView> {
+    blocking("install_models", move || {
+        let jobs = app.state::<Arc<Jobs>>();
+        let job = jobs.start()?;
+        installing::install(&job.cancel, |step| {
+            // Sin este aviso, la instalación termina igual.
+            let _ = app.emit(INSTALL_PROGRESS, step);
+        })
+    })
+    .await
+}
+
 /// Detecta los globos, los textos y las viñetas del proyecto abierto, propone su
 /// orden y su tipo y lee los textos. Lo que ya estaba hecho no se repite y lo que
 /// marcó el usuario se conserva (§4.4).
@@ -239,8 +262,7 @@ pub async fn detect(app: AppHandle) -> Result<DetectView> {
     .await
 }
 
-/// Pide que termine la importación o la detección en curso, que contesta por su
-/// cuenta.
+/// Pide que termine el trabajo en curso, que contesta por su cuenta.
 #[tauri::command]
 pub fn cancel_work(app: AppHandle) {
     app.state::<Arc<Jobs>>().cancel();

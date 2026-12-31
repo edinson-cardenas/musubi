@@ -16,7 +16,7 @@ impl Jobs {
         if current.is_some() {
             return Err(CommandError::new(
                 ErrorCode::Busy,
-                "Musubi ya está importando o detectando.",
+                "Musubi ya está importando, detectando o instalando los modelos.",
             ));
         }
         let cancel = CancellationToken::new();

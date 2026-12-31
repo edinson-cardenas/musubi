@@ -1,14 +1,16 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
-import type { PageItem, PageView } from "../generated/types";
+import type { ModelsView, PageItem, PageView } from "../generated/types";
 import type { Screen } from "../lib/steps";
 import type { Detected } from "../lib/detector";
+import type { InstallerState } from "../lib/installer";
+import { InstallDialog } from "./Install";
 import { Detection } from "./Detection";
 import { Inspector } from "./Inspector";
 import { missingNote, PageList } from "./PageList";
 import { Pages, Pending, sizeNote } from "./Pages";
-import { DetectProgress } from "./Progress";
+import { DetectProgress, InstallProgress } from "./Progress";
 import { StatusBar } from "./StatusBar";
 import { TopBar } from "./TopBar";
 
@@ -117,6 +119,7 @@ it("la barra inferior dice cuántos textos faltan", () => {
 });
 
 const idle = { busy: false, error: null, outcome: null };
+const ready: InstallerState = { ...idle, progress: null, models: { missing: [], megabytes: 0 } };
 const overview = (pages: PageItem[], current: string | null) =>
   renderToStaticMarkup(
     createElement(Pages, {
@@ -124,9 +127,11 @@ const overview = (pages: PageItem[], current: string | null) =>
       current,
       importer: idle,
       detector: idle,
+      installer: ready,
       children: null,
       onOpen: nothing,
       onDetect: nothing,
+      onInstall: nothing,
       onComplete: nothing,
       onDismiss: nothing,
     }),
@@ -193,12 +198,15 @@ it("cuenta lo que quedó por hacer de la importación", () => {
 const detection = (
   pages: PageItem[],
   detector: Partial<Parameters<typeof Detection>[0]["detector"]> = {},
+  installer: Partial<InstallerState> = {},
 ) =>
   renderToStaticMarkup(
     createElement(Detection, {
       pages,
       detector: { ...idle, ...detector },
+      installer: { ...ready, ...installer },
       onDetect: nothing,
+      onInstall: nothing,
     }),
   );
 
@@ -214,6 +222,68 @@ it("la detección se ofrece con el capítulo completo, y destaca si falta por ha
   expect(detection([marked, { ...page(2), panels: 1 }])).not.toContain(primary);
   expect(detection([marked])).toContain("Detectar globos");
   expect(detection([marked], { busy: true })).toContain("disabled");
+});
+
+const absent: ModelsView = {
+  megabytes: 690,
+  missing: [{ name: "detector", license: "Apache-2.0", licenseUrl: "https://example.invalid/l" }],
+};
+const INSTALL = "Instalar los modelos</button>";
+
+it("si faltan los modelos, lo primero es instalarlos", () => {
+  const html = detection([page(1)], {}, { models: absent });
+  expect(html).toContain("<strong>Faltan los modelos.</strong>");
+  expect(html).toContain(`class="button primary">${INSTALL}`);
+  // Se puede detectar igual: las viñetas no los necesitan.
+  expect(html).toContain('class="button">Detectar globos');
+  expect(detection([page(1)])).not.toContain(INSTALL);
+  expect(detection([page(1)], {}, { models: null })).not.toContain(INSTALL);
+  expect(detection([page(1)], { busy: true }, { models: absent })).toMatch(
+    /disabled="">Instalar.*disabled="">Detectar/,
+  );
+});
+
+it("un modelo dañado también se ofrece instalar, y lo que no se arregla así, no", () => {
+  const problem = (code: "install" | "model") => ({ code, message: "No se abre.", hint: null });
+  expect(detection([page(1)], { error: problem("install") })).toContain(INSTALL);
+  expect(detection([page(1)], { error: problem("model") })).not.toContain(INSTALL);
+  const failed = detection([page(1)], {}, { models: absent, error: problem("install") });
+  expect(failed).toContain("No se abre.");
+  // Basta con un aviso.
+  expect(failed).not.toContain("Faltan los modelos.");
+});
+
+it("después de instalar se dice qué hacer", () => {
+  expect(detection([page(1)], {}, { outcome: "installed" })).toContain("Ya puedes detectar");
+  const cancelled = detection([page(1)], {}, { outcome: "cancelled", models: absent });
+  expect(cancelled).toContain("Se canceló la instalación.");
+  expect(cancelled).toContain(INSTALL);
+});
+
+it("antes de descargar se sabe cuánto ocupa y con qué licencias", () => {
+  const ask = (models: ModelsView) =>
+    renderToStaticMarkup(createElement(InstallDialog, { models, onAnswer: nothing }));
+  const html = ask(absent);
+  expect(html).toContain("Se descargan 690 MB de internet, una sola vez.");
+  expect(html).toContain("No se envía nada de tus proyectos.");
+  expect(html).toContain("<strong>detector</strong> · Apache-2.0");
+  expect(html).toContain("https://example.invalid/l");
+  expect(ask({ ...absent, megabytes: 0 })).toContain("solo falta prepararlos");
+  // No falta ninguno: hay uno dañado, y no se sabe cuál hasta comprobarlos.
+  expect(ask({ missing: [], megabytes: 0 })).toContain("se descarga otra vez lo que esté dañado");
+});
+
+it("al instalar se ve cuánto se ha descargado", () => {
+  const progress = (change: object) =>
+    renderToStaticMarkup(
+      createElement(InstallProgress, {
+        progress: { settled: 0, total: 0, cancelling: false, ...change },
+        onCancel: nothing,
+      }),
+    );
+  expect(progress({})).toContain("Comprobando lo que ya está instalado…");
+  expect(progress({ settled: 12, total: 690 })).toContain("12 de 690 MB");
+  expect(progress({ cancelling: true })).toContain("Parando la descarga…");
 });
 
 it("cuenta cómo fue la detección y qué hacer con lo que falló", () => {

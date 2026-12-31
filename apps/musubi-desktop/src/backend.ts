@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { DetectStep, ImportStep } from "./generated/types";
+import type { DetectStep, ImportStep, InstallStep } from "./generated/types";
 import type { Backend } from "./lib/session";
 
 /** Comandos de `src-tauri/src/commands.rs`. */
@@ -13,6 +13,8 @@ export const backend: Backend = {
   chooseDestination: () => invoke("choose_destination"),
   createProject: (request) => invoke("create_project", { request }),
   completeImport: () => invoke("complete_import"),
+  readModels: () => invoke("read_models"),
+  installModels: () => invoke("install_models"),
   detect: () => invoke("detect"),
   cancelWork: () => invoke("cancel_work"),
   closeProject: () => invoke("close_project"),
@@ -38,6 +40,10 @@ export const onImportStep = (handler: (step: ImportStep) => void): (() => void) 
 /** Una detección ha avanzado. */
 export const onDetectStep = (handler: (step: DetectStep) => void): (() => void) =>
   onStep("detect-progress", handler);
+
+/** Se ha descargado algo más de los modelos. */
+export const onInstallStep = (handler: (step: InstallStep) => void): (() => void) =>
+  onStep("install-progress", handler);
 
 function onStep<Step>(event: string, handler: (step: Step) => void): () => void {
   const listening = listen<Step>(event, ({ payload }) => handler(payload));

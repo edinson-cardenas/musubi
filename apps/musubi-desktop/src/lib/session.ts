@@ -28,6 +28,7 @@ import type {
   HistoryStep,
   HomeView,
   ImportView,
+  ModelsView,
   PageEdit,
   PageView,
   ProjectView,
@@ -51,6 +52,10 @@ export interface Backend {
   createProject(request: CreateRequest): Promise<ImportView | null>;
   /** Pregunta por las imágenes del proyecto abierto e importa las que faltan. */
   completeImport(): Promise<ImportView | null>;
+  /** Qué modelos faltan. Es rápido: no descarga nada. */
+  readModels(): Promise<ModelsView>;
+  /** Descarga los que faltan. Contesta con lo que siga faltando si se cancela. */
+  installModels(): Promise<ModelsView>;
   /** Detecta en el proyecto abierto lo que falte. Conserva lo que marcó el usuario. */
   detect(): Promise<DetectView>;
   /** Lo que esté en marcha termina en cuanto puede y contesta como siempre. */

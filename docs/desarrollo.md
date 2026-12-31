@@ -67,14 +67,14 @@ Si el enlazador MSVC no está disponible, comprobar la instalación de los compo
 
 ## Modelos y bibliotecas locales
 
-Ejecutar desde la raíz de Musubi. Hace falta antes de importar un PDF, para detectar textos y antes de `cargo test`, porque las pruebas usan PDFium, ONNX Runtime y los modelos. La primera vez descarga unos 650 MB.
+Ejecutar desde la raíz de Musubi. Hace falta antes de importar un PDF, para detectar textos y antes de `cargo test`, porque las pruebas usan PDFium, ONNX Runtime y los modelos. La primera vez descarga unos 670 MB. La aplicación también los puede [instalar](#detectar-los-globos).
 
 ```powershell
 cargo run --locked -p musubi-cli -- init-models
 cargo run --locked -p musubi-cli -- init-models --verify
 ```
 
-El instalador lee [models/manifest.toml](../models/manifest.toml) y escribe los artefactos en `models/downloads/<id>`. Si el archivo local coincide con el SHA-256 del manifiesto, lo reutiliza. Una descarga se activa solo después de verificar su huella. Los recursos y temporales descargados quedan fuera del repositorio.
+El instalador, que está en `musubi-pipeline` y comparten la CLI y Desktop, lee [models/manifest.toml](../models/manifest.toml) y escribe los artefactos en `models/downloads/<id>`. Si el archivo local coincide con el SHA-256 del manifiesto, lo reutiliza. Una descarga se activa solo después de verificar su huella. Los recursos y temporales descargados quedan fuera del repositorio.
 
 `--verify` comprueba los archivos locales sin descargar ni crear directorios. Un archivo requerido ausente o cualquier archivo alterado hace fallar la comprobación. Si solo faltan recursos opcionales, informa las ausencias y termina con éxito. El manifiesto contiene el detector de globos y textos, el OCR japonés con su vocabulario y sus configuraciones, el OCR inglés con su detector de líneas y su lista de caracteres, el modelo mínimo de la prueba de S0.4, PDFium y ONNX Runtime.
 
@@ -186,7 +186,7 @@ En Páginas, con todas las páginas importadas, pulsa «Detectar globos». Hace 
 - Si borras una caja en la que el detector había encontrado varios textos, esos textos aparecen al detectar otra vez.
 - Si el detector no coincide con lo que habías marcado o corregido, no cambia lo que marcaste y te [pregunta](#decidir-lo-que-no-coincide).
 - La aplicación todavía no señala las lecturas dudosas. Las muestra `musubi inspect`.
-- Necesita los [modelos](#modelos-y-bibliotecas-locales). Si faltan, la aplicación lo dice y no hace falta cerrarla para instalarlos. Los busca en la carpeta `models` que esté junto al programa o, si el programa está en la carpeta `target` del repositorio, en la del repositorio. Si compilas en otro sitio, copia `models` junto al programa.
+- Necesita los [modelos](#modelos-y-bibliotecas-locales). Si faltan, la aplicación lo dice y los instala con «Instalar los modelos», que antes enseña cuánto se descarga y con qué licencias. Se puede cancelar: lo que se descargó entero se conserva, pero un archivo a medias vuelve a empezar, y el mayor pasa de 300 MB. Los busca en la carpeta `models` que esté junto al programa o, si el programa está en la carpeta `target` del repositorio, en la del repositorio. Si compilas en otro sitio, copia `models` junto al programa.
 
 ### Decidir lo que no coincide
 

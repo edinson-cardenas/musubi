@@ -135,7 +135,7 @@ export type CommandError = { code: ErrorCode, message: string,
  */
 hint: string | null, };
 
-export type ErrorCode = "noProject" | "open" | "stale" | "missing" | "rejected" | "busy" | "import" | "unopened" | "model" | "storage" | "internal";
+export type ErrorCode = "noProject" | "open" | "stale" | "missing" | "rejected" | "busy" | "import" | "unopened" | "model" | "install" | "storage" | "internal";
 
 export type HomeView = { 
 /**
@@ -245,6 +245,20 @@ tooLarge: Array<number>,
  * Por qué no terminó o qué no se pudo hacer, como leer sin su modelo.
  */
 problems: Array<CommandError>, };
+
+export type ModelsView = { 
+/**
+ * Vacío si está todo instalado.
+ */
+missing: Array<ModelItem>, 
+/**
+ * Lo que hay que descargar. Cero si basta con lo ya descargado.
+ */
+megabytes: number, };
+
+export type ModelItem = { name: string, license: string, licenseUrl: string, };
+
+export type InstallStep = { settled: number, total: number, };
 
 export type InputFile = { page: number, 
 /**

@@ -16,6 +16,7 @@ id = "{id}"
 role = "test"
 url = "https://example.invalid/test"
 sha256 = "{GOOD_SHA256}"
+bytes = 3
 version = "test"
 license = "Apache-2.0"
 license_url = "https://example.invalid/license"
@@ -27,7 +28,9 @@ optional = {optional}
 /// Biblioteca de esta plataforma cuyo archivo comprimido y contenido tienen
 /// las huellas de `tgz` y de `abc`.
 fn library(id: &str, file: &str) -> String {
-    let archive_sha256 = format!("{:x}", Sha256::digest(tgz()));
+    let archive = tgz();
+    let bytes = archive.len();
+    let archive_sha256 = format!("{:x}", Sha256::digest(archive));
     format!(
         r#"
 [[library]]
@@ -35,6 +38,7 @@ id = "{id}"
 platform = "{OS}-{ARCH}"
 url = "https://example.invalid/library.tgz"
 sha256 = "{archive_sha256}"
+bytes = {bytes}
 entry = "bin/lib.dll"
 entry_sha256 = "{GOOD_SHA256}"
 file = "{file}"

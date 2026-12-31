@@ -20,7 +20,8 @@ Desde la consola:
 En la aplicación:
 
 - Crear un proyecto con una carpeta de imágenes, ver cómo avanza la importación, cancelarla y completarla después.
-- Detectar los globos, los textos y las viñetas de un capítulo, y leer los textos en japonés. Se ve por dónde va y se puede cancelar. Los modelos que necesita se instalan, por ahora, desde la consola.
+- Detectar los globos, los textos y las viñetas de un capítulo, y leer los textos en japonés o en inglés. Se ve por dónde va y se puede cancelar.
+- Instalar los modelos que necesita la detección. Antes de descargar se ve cuánto ocupan y con qué licencias.
 - Pantalla de Páginas, con todo el capítulo, y pasos para ir de Páginas a Globos.
 - Marcar y corregir los textos, las viñetas, su orden y el texto original. Lo que borras no vuelve al detectar otra vez.
 - Deshacer y rehacer, también después de cerrar.

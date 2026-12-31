@@ -12,6 +12,8 @@
     "allow-choose-destination",
     "allow-create-project",
     "allow-complete-import",
+    "allow-read-models",
+    "allow-install-models",
     "allow-detect",
     "allow-cancel-work",
     "allow-close-project",

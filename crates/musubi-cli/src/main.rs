@@ -7,7 +7,8 @@ use musubi_cli::{
     watch_interrupts,
 };
 use musubi_pipeline::{
-    CancellationToken, LocalIngestor, ModelFolder, Orchestrator, PipelineConfig,
+    CancellationToken, Download, InstallError, LocalIngestor, ModelFolder, Orchestrator,
+    PipelineConfig, https_source,
 };
 use std::env;
 use std::io::{self, Read, Write};
@@ -34,7 +35,7 @@ fn main() -> Result<ExitCode> {
         &matches,
         Path::new(MODELS),
         &mut io::stdout().lock(),
-        models::https_source,
+        https_source,
     )?;
     Ok(ExitCode::SUCCESS)
 }
@@ -71,7 +72,7 @@ fn run_project_command(matches: &ArgMatches) -> Option<Exit> {
     )
 }
 
-fn dispatch<R: Read, S: FnMut(&str) -> Result<R>>(
+fn dispatch<R: Read, S: FnMut(Download<'_>) -> Result<R, InstallError>>(
     cli: &mut Command,
     matches: &ArgMatches,
     models: &Path,

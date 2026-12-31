@@ -10,6 +10,7 @@ import type {
   HistoryStep,
   HomeView,
   ImportView,
+  ModelsView,
   PageEdit,
   PageView,
   PanelView,
@@ -151,6 +152,14 @@ export class FakeBackend implements Backend {
 
   async completeImport(): Promise<ImportView | null> {
     return null;
+  }
+
+  async readModels(): Promise<ModelsView> {
+    return { missing: [], megabytes: 0 };
+  }
+
+  async installModels(): Promise<ModelsView> {
+    return this.readModels();
   }
 
   async detect(): Promise<DetectView> {

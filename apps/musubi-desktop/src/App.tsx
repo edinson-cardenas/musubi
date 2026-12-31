@@ -13,6 +13,7 @@ import {
   keepOpen,
   onCloseRequested,
   onDetectStep,
+  onInstallStep,
   onImportStep,
 } from "./backend";
 import type {
@@ -26,6 +27,7 @@ import type {
 import { conflictOf } from "./lib/conflicts";
 import { addPoint, draftProblem, PROBLEMS, removeLast, removeVertex } from "./lib/contour";
 import { Detector } from "./lib/detector";
+import { Installer } from "./lib/installer";
 import { contourShape } from "./lib/geometry";
 import { Importer } from "./lib/importer";
 import { ALL_LAYERS, layersFor, textProgress } from "./lib/layers";
@@ -43,7 +45,8 @@ import { Messages } from "./ui/Messages";
 import { NewProject } from "./ui/NewProject";
 import { PageList } from "./ui/PageList";
 import { Pages } from "./ui/Pages";
-import { DetectProgress, ImportProgress } from "./ui/Progress";
+import { InstallDialog } from "./ui/Install";
+import { DetectProgress, ImportProgress, InstallProgress } from "./ui/Progress";
 import { StatusBar } from "./ui/StatusBar";
 import { Toolbar } from "./ui/Toolbar";
 import { TopBar } from "./ui/TopBar";
@@ -87,6 +90,10 @@ export function App({ session }: { session: Session }) {
   const importing = useSyncExternalStore(importer.subscribe, importer.snapshot);
   const [detector] = useState(() => new Detector(backend, session));
   const detecting = useSyncExternalStore(detector.subscribe, detector.snapshot);
+  const [installer] = useState(() => new Installer(backend));
+  const installing = useSyncExternalStore(installer.subscribe, installer.snapshot);
+  /** Se está preguntando si instalar los modelos. */
+  const [offering, setOffering] = useState(false);
   /** Pantalla a la que se ha ido. Sin ella, la de entrada del proyecto. */
   const [visited, setVisited] = useState<Screen | null>(null);
   const screen = visited ?? state.entry;
@@ -258,6 +265,7 @@ export function App({ session }: { session: Session }) {
   const dismissWork = () => {
     importer.dismiss();
     detector.dismiss();
+    installer.dismiss();
   };
   const open = async (recent?: number) => {
     dismissWork();
@@ -283,7 +291,17 @@ export function App({ session }: { session: Session }) {
     if (await leaving.leave()) await importer.complete();
   };
   const detect = async () => {
-    if (await leaving.leave()) await detector.detect();
+    if (!(await leaving.leave())) return;
+    installer.dismiss();
+    await detector.detect();
+    await installer.check();
+  };
+  const install = async (accepted: boolean) => {
+    setOffering(false);
+    if (!accepted) return;
+    await installer.install();
+    // Lo que se contó por faltar los modelos ya no vale.
+    if (installer.snapshot().outcome === "installed") detector.dismiss();
   };
 
   // El Inicio se lee al entrar en él: al arrancar y al cerrar un proyecto.
@@ -300,6 +318,10 @@ export function App({ session }: { session: Session }) {
       current = false;
     };
   }, [atHome]);
+
+  useEffect(() => {
+    if (!atHome) void installer.check();
+  }, [atHome, installer]);
 
   const forget = async (recent: number) => {
     setHomeError(null);
@@ -323,16 +345,17 @@ export function App({ session }: { session: Session }) {
   useEffect(
     () =>
       onCloseRequested(() => {
-        const working = [importer, detector].find((work) => work.snapshot().busy);
+        const working = [importer, detector, installer].find((work) => work.snapshot().busy);
         if (!working) return leaving.close();
         // Rust no espera: si tarda, otro intento cierra la ventana. Lo que ya
         // estaba hecho está guardado.
         void working.finish().then(() => leaving.close());
       }),
-    [importer, detector, leaving],
+    [importer, detector, installer, leaving],
   );
   useEffect(() => onImportStep(importer.step), [importer]);
   useEffect(() => onDetectStep(detector.step), [detector]);
+  useEffect(() => onInstallStep(installer.step), [installer]);
 
   // Al bloquear el editor se pierde el foco. Después vuelve a donde estaba o,
   // si ya no existe, al lienzo.
@@ -472,6 +495,13 @@ export function App({ session }: { session: Session }) {
     <ImportProgress progress={importing.progress} onCancel={() => importer.cancel()} />
   ) : detecting.progress ? (
     <DetectProgress progress={detecting.progress} onCancel={() => detector.cancel()} />
+  ) : installing.progress ? (
+    <InstallProgress progress={installing.progress} onCancel={() => installer.cancel()} />
+  ) : offering ? (
+    <InstallDialog
+      models={installing.models ?? { missing: [], megabytes: 0 }}
+      onAnswer={(accepted) => void install(accepted)}
+    />
   ) : null;
   if (!project) {
     return (
@@ -562,8 +592,10 @@ export function App({ session }: { session: Session }) {
           current={page?.id ?? null}
           importer={importing}
           detector={detecting}
+          installer={installing}
           onOpen={(id) => void openPage(id)}
           onDetect={() => void detect()}
+          onInstall={() => setOffering(true)}
           onComplete={() => void complete()}
           onDismiss={() => importer.dismiss()}
         >

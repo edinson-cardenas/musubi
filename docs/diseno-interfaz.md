@@ -75,8 +75,8 @@ La interfaz nueva se va integrando en la aplicación, sin esperar al Sprint 7. C
 | Globos: pasos, miniaturas, orden de lectura, capas y ocultar paneles | Integrada | |
 | Globos: decidir lo que el detector no hace coincidir con lo marcado | Integrada | |
 | Globos: color de la obra, mover y plegar paneles, agentes y «Pasar a Guion» | Pendiente | Portada, Personalizar y los pasos siguientes (S7) |
-| Páginas: cuadrícula, tamaño de las miniaturas, crear desde una carpeta, completar la importación y detectar | Integrada | |
-| Páginas: importar un PDF, elegir la serie o entre agentes y a mano, instalar los modelos y evitar la suspensión del equipo al importar o detectar | Pendiente | PDFium en un proceso aparte, agrupar capítulos por obra, el instalador de S0.2 y la suspensión (S7.1), y los agentes (S5) |
+| Páginas: cuadrícula, tamaño de las miniaturas, crear desde una carpeta, completar la importación, instalar los modelos y detectar | Integrada | |
+| Páginas: importar un PDF, elegir la serie o entre agentes y a mano y evitar la suspensión del equipo al importar o detectar | Pendiente | PDFium en un proceso aparte, agrupar capítulos por obra y la suspensión (S7.1), y los agentes (S5) |
 | Los demás pasos y Personalizar | Pendiente | Su etapa en el pipeline (S3 a S7) |
 
 Globos sustituye al aspecto que tenía el anotador de S2.3 y conserva sus funciones. Para abrir otro proyecto se vuelve al Inicio. Se aparta del boceto en esto:
@@ -94,6 +94,7 @@ Páginas sigue el boceto, con estas diferencias, que son precisiones de implemen
 - **Durante la importación** se ve cuántas páginas van y se puede cancelar. Lo importado se conserva.
 - **Panel derecho:** en lugar de elegir entre agentes o a mano, que aún no se puede, muestra la página elegida, lo que quede por importar, con el nombre de los archivos que hay que revisar, y las páginas que cambiaron al importarse, por ejemplo por un perfil de color dañado.
 - **Detectar:** el botón está en el panel derecho cuando el capítulo tiene todas sus páginas, y destaca mientras parezca que falta por hacer. Durante la detección se ve el paso, de cinco, y cuánto lleva. Al terminar dice cuánto hay marcado y qué hacer con lo que falló o con los modelos que falten.
+- **Modelos:** mientras falten, «Instalar los modelos» es el botón destacado y «Detectar globos» queda en segundo plano. Antes de descargar, una ventana dice cuánto ocupa, que no se envía nada de los proyectos y, desplegable, la licencia de cada recurso. El foco está en «Instalar» porque no se pierde nada.
 - **Entrada:** un proyecto se abre en Páginas si le falta alguna o no tiene nada marcado. Si no, en Globos.
 - **Sentido de lectura:** no se indica, porque el proyecto todavía no lo guarda.
 

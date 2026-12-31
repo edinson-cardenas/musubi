@@ -1835,6 +1835,29 @@ dialog:has(.new-project) {
   width: min(520px, calc(100vw - 32px));
 }
 
+.licenses {
+  margin-top: 10px;
+  color: var(--quiet);
+
+  & summary {
+    cursor: pointer;
+  }
+
+  & ul {
+    max-height: 220px;
+    margin: 8px 0 0;
+    padding-left: 18px;
+    overflow: auto;
+    overflow-wrap: anywhere;
+    font-size: 13px;
+  }
+
+  & .address {
+    display: block;
+    user-select: text;
+  }
+}
+
 .new-project .row {
   display: flex;
   align-items: center;

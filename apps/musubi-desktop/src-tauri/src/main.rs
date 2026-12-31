@@ -14,6 +14,7 @@ mod dto;
 mod error;
 mod images;
 mod importing;
+mod installing;
 mod jobs;
 mod recents;
 mod workspace;
@@ -81,6 +82,8 @@ fn main() -> tauri::Result<()> {
             commands::choose_destination,
             commands::create_project,
             commands::complete_import,
+            commands::read_models,
+            commands::install_models,
             commands::detect,
             commands::cancel_work,
             commands::close_project,

@@ -65,7 +65,8 @@ class App {
   /**
    * `recents` es la lista de proyectos que ya había en el perfil. `folders`, lo
    * que contestan los selectores: `project`, `pages` y `destination`. También
-   * lleva `models`, la carpeta de los modelos.
+   * lleva `models`, la carpeta de los modelos, y `source`, de donde se copian
+   * al instalarlos en vez de descargarlos.
    */
   static async start(recents = [], folders = {}) {
     const app = new App();
@@ -86,6 +87,7 @@ class App {
         ...(folders.pages && { MUSUBI_DESKTOP_PAGES: folders.pages }),
         ...(folders.destination && { MUSUBI_DESKTOP_DESTINATION: folders.destination }),
         ...(folders.models && { MUSUBI_DESKTOP_MODELS: folders.models }),
+        ...(folders.source && { MUSUBI_DESKTOP_MODEL_SOURCE: folders.source }),
         MUSUBI_DESKTOP_DEBUG_PORT: port,
         MUSUBI_DESKTOP_PROFILE: app.profile,
       },
@@ -1407,8 +1409,8 @@ const told = (app, what, words) =>
   );
 const someOf = (count) => `/: [1-9]\\d* de ${count}$/.test(${DETECTING})`;
 
-/** Detecta en un capítulo nuevo: sin los modelos, cancelando y cerrando a mitad. */
-async function stopDetecting(app, { count, models }) {
+/** Instala los modelos en un capítulo nuevo y detecta, cancelando y cerrando a mitad. */
+async function stopDetecting(app, { count }) {
   await app.resize(LARGE);
   await app.button("Nuevo proyecto");
   await app.until("el formulario", `!!document.querySelector(".new-project")`);
@@ -1417,11 +1419,20 @@ async function stopDetecting(app, { count, models }) {
   await app.capture("30-paginas-sin-detectar");
   await app.button("Detectar globos");
   await told(app, "el aviso de que faltan los modelos", "Faltan los modelos.");
-  assert.ok((await detection(app)).includes("musubi init-models"));
   await app.capture("31-sin-modelos");
 
-  // Se instalan sin cerrar la aplicación.
-  for (const name of readdirSync(MODELS)) copyFileSync(join(MODELS, name), join(models, name));
+  // Se instalan sin cerrar la aplicación, y solo si se acepta.
+  await app.button("Instalar los modelos");
+  await app.until("la pregunta", `!!document.querySelector("dialog .licenses")`);
+  await app.capture("31-instalar-modelos");
+  await app.key("Escape");
+  await app.until("que se cierre la pregunta", `!document.querySelector("dialog")`);
+  assert.ok((await detection(app)).includes("Faltan los modelos."));
+  await app.button("Instalar los modelos");
+  await app.press(`document.querySelector("dialog .button.primary")`);
+  await told(app, "que se instalaron", "Los modelos están instalados.");
+  assert.equal((await detection(app)).includes("Faltan los modelos."), false);
+  await app.capture("31-modelos-instalados");
   await app.button("Detectar globos");
   await app.until("la primera página", someOf(count), 120_000);
   await app.capture("32-detectando");
@@ -1638,16 +1649,18 @@ const chapter = {
   pages: join(work, "Detectar"),
   destination: small.destination,
   models: join(work, "models"),
+  source: MODELS,
   count: 8,
 };
 mkdirSync(chapter.pages);
-mkdirSync(join(chapter.models, "downloads"), { recursive: true });
+mkdirSync(chapter.models);
+copyFileSync(join(ROOT, "models/manifest.toml"), join(chapter.models, "manifest.toml"));
 for (let number = 1; number <= chapter.count; number++) {
   copyFileSync(drawing, join(chapter.pages, `${number}.png`));
 }
 const sixth = await App.start([], chapter);
 try {
-  await stopDetecting(sixth, { ...chapter, models: join(chapter.models, "downloads") });
+  await stopDetecting(sixth, chapter);
   assert.deepEqual(sixth.problems, []);
 } catch (error) {
   await sixth.capture("error").catch(() => {});

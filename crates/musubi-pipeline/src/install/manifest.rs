@@ -1,5 +1,6 @@
+use super::error::{Context, InstallError, InstallFailure, ensure};
 use super::is_redirected;
-use anyhow::{Context, Result, anyhow, ensure};
+use super::transfer::MAX_RESOURCE_BYTES;
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::env::consts::{ARCH, OS};
@@ -34,9 +35,11 @@ pub(super) struct Artifact {
     role: String,
     pub(super) url: String,
     pub(super) sha256: String,
+    /// Tamaño de la descarga.
+    pub(super) bytes: u64,
     version: String,
     pub(super) license: String,
-    license_url: String,
+    pub(super) license_url: String,
     pub(super) optional: bool,
 }
 
@@ -49,12 +52,14 @@ pub(super) struct Library {
     pub(super) platform: String,
     pub(super) url: String,
     pub(super) sha256: String,
+    /// Tamaño de la descarga.
+    pub(super) bytes: u64,
     pub(super) entry: String,
     pub(super) entry_sha256: String,
     pub(super) file: String,
     version: String,
     pub(super) license: String,
-    license_url: String,
+    pub(super) license_url: String,
 }
 
 impl Library {
@@ -63,26 +68,28 @@ impl Library {
     }
 }
 
-pub(super) fn load(path: &Path) -> Result<Manifest> {
+pub(super) fn load(path: &Path) -> Result<Manifest, InstallError> {
     let metadata = fs::symlink_metadata(path).context("No se pudo abrir models/manifest.toml")?;
     ensure!(
         metadata.is_file() && !is_redirected(&metadata),
+        Folder,
         "models/manifest.toml debe ser un archivo regular local"
     );
     let raw = fs::read_to_string(path).context("No se pudo leer models/manifest.toml")?;
     parse(&raw)
 }
 
-fn parse(raw: &str) -> Result<Manifest> {
+fn parse(raw: &str) -> Result<Manifest, InstallError> {
     let manifest: Manifest = toml::from_str(raw).map_err(|error| {
         let line = error
             .span()
             .and_then(|span| raw.as_bytes().get(..span.start))
             .map(|prefix| prefix.iter().filter(|&&byte| byte == b'\n').count() + 1);
-        match line {
-            Some(line) => anyhow!("Manifiesto TOML inválido cerca de la línea {line} (Apéndice B)"),
-            None => anyhow!("Manifiesto TOML inválido (Apéndice B)"),
-        }
+        let place = line.map_or_else(String::new, |line| format!(" cerca de la línea {line}"));
+        InstallError::new(
+            InstallFailure::Folder,
+            format!("Manifiesto TOML inválido{place} (Apéndice B)"),
+        )
     })?;
     let ids = manifest
         .models
@@ -91,14 +98,20 @@ fn parse(raw: &str) -> Result<Manifest> {
         .chain(manifest.libraries.iter().map(|library| &library.id));
     let mut seen = HashSet::new();
     for (index, id) in ids.enumerate() {
-        ensure!(safe_id(id), "ID no válido en la entrada {}", index + 1);
-        ensure!(seen.insert(id.as_str()), "ID duplicado: {id}");
+        ensure!(
+            safe_id(id),
+            Folder,
+            "ID no válido en la entrada {}",
+            index + 1
+        );
+        ensure!(seen.insert(id.as_str()), Folder, "ID duplicado: {id}");
     }
     for model in &manifest.models {
         check_text(&model.id, "role", &model.role)?;
         check_text(&model.id, "version", &model.version)?;
         check_text(&model.id, "license", &model.license)?;
         check_sha256(&model.id, "sha256", &model.sha256)?;
+        check_bytes(&model.id, model.bytes)?;
         check_url(&model.id, "url", &model.url)?;
         check_url(&model.id, "license_url", &model.license_url)?;
     }
@@ -107,49 +120,66 @@ fn parse(raw: &str) -> Result<Manifest> {
         let id = &library.id;
         ensure!(
             PLATFORMS.contains(&library.platform.as_str()),
+            Folder,
             "{id}: platform no es una plataforma conocida"
         );
         check_text(id, "version", &library.version)?;
         check_text(id, "license", &library.license)?;
         check_sha256(id, "sha256", &library.sha256)?;
         check_sha256(id, "entry_sha256", &library.entry_sha256)?;
+        check_bytes(id, library.bytes)?;
         check_url(id, "url", &library.url)?;
         check_url(id, "license_url", &library.license_url)?;
         ensure!(
             safe_entry(&library.entry),
+            Folder,
             "{id}: entry debe ser una ruta relativa con separadores /"
         );
         ensure!(
             safe_file(&library.file),
+            Folder,
             "{id}: file debe ser un nombre de archivo con extensión, en minúsculas"
         );
         ensure!(
             files.insert((&library.platform, &library.file)),
+            Folder,
             "{id}: file está repetido para la misma plataforma"
         );
     }
     Ok(manifest)
 }
 
-fn check_text(id: &str, field: &str, text: &str) -> Result<()> {
+fn check_text(id: &str, field: &str, text: &str) -> Result<(), InstallError> {
     ensure!(
         !text.is_empty() && text.trim() == text && !text.chars().any(char::is_control),
+        Folder,
         "{id}: {field} debe ser texto no vacío, sin caracteres de control"
     );
     Ok(())
 }
 
-fn check_sha256(id: &str, field: &str, digest: &str) -> Result<()> {
+fn check_sha256(id: &str, field: &str, digest: &str) -> Result<(), InstallError> {
     ensure!(
         digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        Folder,
         "{id}: {field} debe tener 64 dígitos hexadecimales"
     );
     Ok(())
 }
 
-fn check_url(id: &str, field: &str, url: &str) -> Result<()> {
+fn check_bytes(id: &str, bytes: u64) -> Result<(), InstallError> {
+    ensure!(
+        (1..=MAX_RESOURCE_BYTES).contains(&bytes),
+        Folder,
+        "{id}: bytes debe ser el tamaño de la descarga, de 4 GiB como máximo"
+    );
+    Ok(())
+}
+
+fn check_url(id: &str, field: &str, url: &str) -> Result<(), InstallError> {
     ensure!(
         public_https_url(url),
+        Folder,
         "{id}: {field} debe ser una URL HTTPS absoluta sin credenciales"
     );
     Ok(())
