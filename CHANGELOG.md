@@ -13,13 +13,14 @@ Primera versión numerada. Reúne lo hecho hasta ahora.
 Desde la consola:
 
 - Importar un capítulo desde una carpeta de imágenes o un PDF, y reanudar la importación tras una interrupción.
-- Detectar globos, textos y viñetas, y proponer el tipo y el orden de lectura.
+- Detectar globos, textos y viñetas, proponer el tipo y el orden de lectura y leer los textos en japonés.
 - Exportar un borrador en PDF, marcado como tal y todavía con el arte original, sin traducir.
 - Exportar las anotaciones de un capítulo.
 
 En la aplicación:
 
 - Crear un proyecto con una carpeta de imágenes, ver cómo avanza la importación, cancelarla y completarla después.
+- Detectar los globos, los textos y las viñetas de un capítulo, y leer los textos en japonés. Se ve por dónde va y se puede cancelar. Los modelos que necesita se instalan, por ahora, desde la consola.
 - Pantalla de Páginas, con todo el capítulo, y pasos para ir de Páginas a Globos.
 - Marcar y corregir los textos, las viñetas, su orden y el texto original.
 - Deshacer y rehacer, también después de cerrar.

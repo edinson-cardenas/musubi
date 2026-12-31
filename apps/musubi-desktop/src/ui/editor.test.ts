@@ -3,8 +3,11 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import type { PageItem } from "../generated/types";
 import type { Screen } from "../lib/steps";
+import type { Detected } from "../lib/detector";
+import { Detection } from "./Detection";
 import { missingNote, PageList } from "./PageList";
 import { Pages, Pending, sizeNote } from "./Pages";
+import { DetectProgress } from "./Progress";
 import { StatusBar } from "./StatusBar";
 import { TopBar } from "./TopBar";
 
@@ -116,10 +119,13 @@ const overview = (pages: PageItem[], current: string | null) =>
   renderToStaticMarkup(
     createElement(Pages, {
       pages,
+      sourceLanguage: "ja",
       current,
       importer: idle,
+      detector: idle,
       children: null,
       onOpen: nothing,
+      onDetect: nothing,
       onComplete: nothing,
       onDismiss: nothing,
     }),
@@ -181,6 +187,99 @@ it("cuenta lo que quedó por hacer de la importación", () => {
   expect(reused).toContain("usa la serie que ya había");
   expect(reused).toContain("Entendido");
   expect(reused).not.toContain("Completar");
+});
+
+const detection = (
+  pages: PageItem[],
+  detector: Partial<Parameters<typeof Detection>[0]["detector"]> = {},
+  sourceLanguage = "ja",
+) =>
+  renderToStaticMarkup(
+    createElement(Detection, {
+      pages,
+      sourceLanguage,
+      detector: { ...idle, ...detector },
+      onDetect: nothing,
+    }),
+  );
+
+it("la detección se ofrece con el capítulo completo, y destaca si falta por hacer", () => {
+  expect(detection([])).toBe("");
+  expect(detection([page(1), page(2, true)])).toBe("");
+  const marked = { ...page(1), regions: 4, panels: 2 };
+  const primary = 'class="button primary"';
+  expect(detection([marked, page(2)])).toContain(primary);
+  // Sin los modelos se encuentran las viñetas, pero ningún texto.
+  expect(detection([{ ...page(1), panels: 2 }])).toContain(primary);
+  // Una página sin texto puede tener solo viñetas.
+  expect(detection([marked, { ...page(2), panels: 1 }])).not.toContain(primary);
+  expect(detection([marked])).toContain("Detectar globos");
+  expect(detection([marked], { busy: true })).toContain("disabled");
+  expect(detection([page(1)])).toContain("También lee los textos.");
+  const english = detection([page(1)], {}, "en");
+  expect(english).not.toContain("También lee los textos");
+  expect(english).toContain("todavía no lee este idioma");
+});
+
+it("cuenta cómo fue la detección y qué hacer con lo que falló", () => {
+  const problem = { code: "model" as const, message: "Faltan los modelos.", hint: "Instálalos." };
+  const pages = [
+    { ...page(1), regions: 4, panels: 2 },
+    { ...page(2), regions: 1 },
+  ];
+  const done: Detected = {
+    cancelled: false,
+    changed: true,
+    failed: [],
+    tooLarge: [],
+    problems: [],
+  };
+  const told = (change: Partial<Detected>) =>
+    detection(pages, { outcome: { ...done, ...change } });
+  expect(told({})).toContain("El capítulo tiene ahora 5 regiones y 2 viñetas.");
+  expect(detection([{ ...page(1), panels: 1 }], { outcome: done })).toContain(
+    "El capítulo tiene ahora 1 viñeta.",
+  );
+  const nothing = [{ ...page(1), regions: 0, panels: 0 }];
+  expect(detection(nothing, { outcome: done })).toContain("No se encontró ningún texto ni viñeta.");
+  // Sin los modelos no se sabe: solo se dice que faltan.
+  const unknown = detection(nothing, { outcome: { ...done, problems: [problem] } });
+  expect(unknown).toContain("Faltan los modelos.");
+  expect(unknown).not.toContain("No se encontró");
+  expect(told({ changed: false })).toContain("No quedaba nada por detectar.");
+  const cancelled = told({ cancelled: true });
+  expect(cancelled).toContain("Se canceló.");
+  expect(cancelled).not.toContain("tiene ahora");
+  const failed = told({ failed: [1, 2], tooLarge: [2], changed: false });
+  expect(failed).toContain("<strong>Páginas 1 y 2: algo falló.</strong>");
+  expect(failed).toContain("<strong>Página 2: demasiado grande para detectar.</strong>");
+  expect(failed).not.toContain("No quedaba nada");
+  expect(told({ tooLarge: [1, 2] })).toContain("demasiado grandes para detectar.</strong> Márcalas");
+  const missing = told({ problems: [problem], changed: false });
+  expect(missing).toContain("<strong>Faltan los modelos.</strong> Instálalos.");
+  expect(missing).not.toContain("No quedaba nada");
+  expect(detection(pages, { error: problem })).toContain("Faltan los modelos.");
+});
+
+it("el avance dice el paso y lo que lleva", () => {
+  const progress = (change: object) =>
+    renderToStaticMarkup(
+      createElement(DetectProgress, {
+        progress: { stage: "balloons", settled: 0, total: 0, cancelling: false, ...change },
+        onCancel: nothing,
+      }),
+    );
+  const start = progress({});
+  expect(start).toContain("Buscando los globos y los textos…");
+  expect(start).toContain("Paso 1 de 5.");
+  expect(start).not.toContain("value=");
+  expect(progress({ settled: 3, total: 12 })).toContain("Buscando los globos y los textos: 3 de 12<");
+  const reading = progress({ stage: "texts", settled: 1, total: 1 });
+  expect(reading).toContain("Leyendo los textos: 1 de 1<");
+  expect(reading).toContain("Paso 5 de 5.");
+  const cancelling = progress({ cancelling: true });
+  expect(cancelling).toContain("Terminando lo que está en curso…");
+  expect(cancelling).toContain("disabled");
 });
 
 it("Globos también avisa de las páginas que cambiaron al importarse", () => {

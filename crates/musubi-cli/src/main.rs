@@ -4,12 +4,10 @@ use anyhow::{Context, Result};
 use clap::{ArgMatches, Command};
 use musubi_cli::{Exit, Locations, Session, command, execute, hide_panic_messages};
 use musubi_pipeline::{
-    CancellationToken, DetectorFiles, LocalIngestor, MangaOcrFiles, OcrFiles, Orchestrator,
-    PipelineConfig,
+    CancellationToken, LocalIngestor, ModelFolder, Orchestrator, PipelineConfig,
 };
-use std::env::consts::{DLL_PREFIX, DLL_SUFFIX};
 use std::io::{self, Read, Write};
-use std::path::{self, Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 use tracing_subscriber::EnvFilter;
@@ -46,19 +44,14 @@ fn run_project_command(matches: &ArgMatches) -> Option<Exit> {
         tracing::warn!(kind = ?error.kind(), "no se pudo preparar la cancelación con Ctrl+C");
     }
     let mut orchestrator = Orchestrator::new(PipelineConfig::default());
-    if let Some(ingestor) = pdf_ingestor() {
-        orchestrator.register_ingestor(Arc::new(ingestor));
+    // Solo falla sin carpeta de trabajo, y entonces tampoco se resuelve la del proyecto.
+    if let Ok(models) = ModelFolder::new(Path::new(MODELS)) {
+        // No comprueba si PDFium está: solo hace falta al abrir un PDF.
+        let ingestor = LocalIngestor::with_pdfium(models.pdfium());
+        orchestrator
+            .register_ingestor(Arc::new(ingestor))
+            .register_local_stages(&models);
     }
-    if let Some(files) = detector_files() {
-        orchestrator.register_detector(files);
-    }
-    if let Some(files) = ocr_files() {
-        orchestrator.register_ocr(files);
-    }
-    orchestrator
-        .register_bubble_segmenter()
-        .register_panel_detector()
-        .register_classifier();
     execute(
         matches,
         &mut Session {
@@ -70,44 +63,6 @@ fn run_project_command(matches: &ArgMatches) -> Option<Exit> {
             err: &mut io::stderr(),
         },
     )
-}
-
-/// Adaptador que lee también los PDF, con la biblioteca que instala
-/// `init-models`. No comprueba si está: solo hace falta al abrir uno.
-fn pdf_ingestor() -> Option<LocalIngestor> {
-    installed(&library_file("pdfium")).map(LocalIngestor::with_pdfium)
-}
-
-/// Archivos del detector que instala `init-models`. Tampoco comprueba si están.
-fn detector_files() -> Option<DetectorFiles> {
-    Some(DetectorFiles {
-        library: installed(&library_file("onnxruntime"))?,
-        model: installed("comic-detector")?,
-    })
-}
-
-/// Archivos del lector japonés, como [`detector_files`].
-fn ocr_files() -> Option<OcrFiles> {
-    Some(OcrFiles {
-        library: installed(&library_file("onnxruntime"))?,
-        japanese: MangaOcrFiles {
-            encoder: installed("manga-ocr-encoder")?,
-            cross_kv: installed("manga-ocr-cross-kv")?,
-            decoder_step: installed("manga-ocr-decoder-step")?,
-            vocabulary: installed("manga-ocr-vocabulary")?,
-        },
-    })
-}
-
-/// Ruta de un recurso instalado. Es absoluta: una relativa dependería de la
-/// carpeta actual al cargarlo.
-fn installed(name: &str) -> Option<PathBuf> {
-    path::absolute(Path::new(MODELS).join("downloads").join(name)).ok()
-}
-
-/// Nombre con el que el manifiesto instala una biblioteca en esta plataforma.
-fn library_file(name: &str) -> String {
-    format!("{DLL_PREFIX}{name}{DLL_SUFFIX}")
 }
 
 fn dispatch<R: Read, S: FnMut(&str) -> Result<R>>(

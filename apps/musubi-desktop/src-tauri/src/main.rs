@@ -9,10 +9,12 @@
 mod clipboard;
 mod closing;
 mod commands;
+mod detecting;
 mod dto;
 mod error;
 mod images;
 mod importing;
+mod jobs;
 mod recents;
 mod workspace;
 
@@ -23,6 +25,7 @@ compile_error!("compila la versión de publicación con `npm run tauri -- build`
 use std::io::{self, Write};
 use std::panic::Location;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Instant;
 
 use tauri::webview::NewWindowResponse;
@@ -33,6 +36,8 @@ use clipboard::Clipboard;
 use closing::{CLOSE_REQUESTED, Closing};
 use commands::Shared;
 use importing::Importing;
+use jobs::Jobs;
+use musubi_pipeline::Locations;
 use recents::Recents;
 
 const MAIN_WINDOW: &str = "main";
@@ -49,10 +54,12 @@ const DEBUG_PROFILE: &str = "MUSUBI_DESKTOP_PROFILE";
 fn main() -> tauri::Result<()> {
     hide_panic_messages();
     init_tracing();
+    let jobs = Arc::new(Jobs::default());
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Shared::default())
-        .manage(Importing::default())
+        .manage(Importing::new(Locations::system(), Arc::clone(&jobs)))
+        .manage(jobs)
         .manage(Closing::default())
         .manage(Clipboard::default())
         .register_asynchronous_uri_scheme_protocol(images::SCHEME, |context, request, responder| {
@@ -74,7 +81,8 @@ fn main() -> tauri::Result<()> {
             commands::choose_destination,
             commands::create_project,
             commands::complete_import,
-            commands::cancel_import,
+            commands::detect,
+            commands::cancel_work,
             commands::close_project,
             commands::read_page,
             commands::explain_image,

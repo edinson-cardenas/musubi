@@ -89,7 +89,7 @@ pub use import::{
 pub use interval::{MissingInputs, MissingStage};
 pub use location::{Location, Locations, is_device_path};
 pub use mask::{BalloonMask, MaskError, MaskStats, validate_mask_png};
-pub use models::{DetectorFiles, ModelFailure, ModelFailureKind, OcrFiles};
+pub use models::{DetectorFiles, ModelFailure, ModelFailureKind, ModelFolder, OcrFiles};
 pub use musubi_typeset::DraftLabel;
 pub use musubi_vision::MangaOcrFiles;
 pub use musubi_vision::detector::DetectionSettings;

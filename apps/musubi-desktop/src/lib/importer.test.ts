@@ -94,7 +94,7 @@ it("durante la importación se ve el avance y solo se puede cancelar", async () 
   vi.spyOn(backend, "createProject").mockReturnValue(
     new Promise((resolve) => (finish = resolve)),
   );
-  const cancel = vi.spyOn(backend, "cancelImport");
+  const cancel = vi.spyOn(backend, "cancelWork");
   const creating = importer.create(REQUEST);
   expect(importer.snapshot().progress).toEqual({ settled: 0, total: 0, cancelling: false });
   importer.step({ settled: 1, total: 3 });
@@ -150,7 +150,7 @@ it("para cerrar la ventana cancela una vez y espera a que Rust conteste", async 
   vi.spyOn(backend, "createProject").mockReturnValue(
     new Promise((resolve) => (finish = resolve)),
   );
-  const cancel = vi.spyOn(backend, "cancelImport");
+  const cancel = vi.spyOn(backend, "cancelWork");
   void importer.create(REQUEST);
   const closed = vi.fn();
   void importer.finish().then(closed);
@@ -172,7 +172,7 @@ it("si se cancela con el selector abierto, la importación no llega a seguir", a
   vi.spyOn(backend, "completeImport").mockReturnValue(
     new Promise((resolve) => (finish = resolve)),
   );
-  const cancel = vi.spyOn(backend, "cancelImport");
+  const cancel = vi.spyOn(backend, "cancelWork");
   const completing = importer.complete();
   importer.cancel();
   // Todavía no hay nada que parar en Rust.

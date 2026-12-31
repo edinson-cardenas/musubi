@@ -7,9 +7,17 @@ import {
   useSyncExternalStore,
 } from "react";
 import { flushSync } from "react-dom";
-import { backend, finishClosing, keepOpen, onCloseRequested, onImportStep } from "./backend";
+import {
+  backend,
+  finishClosing,
+  keepOpen,
+  onCloseRequested,
+  onDetectStep,
+  onImportStep,
+} from "./backend";
 import type { CommandError, HomeView, Point, RegionKind, Shape } from "./generated/types";
 import { addPoint, draftProblem, PROBLEMS, removeLast, removeVertex } from "./lib/contour";
+import { Detector } from "./lib/detector";
 import { contourShape } from "./lib/geometry";
 import { Importer } from "./lib/importer";
 import { ALL_LAYERS, layersFor, textProgress } from "./lib/layers";
@@ -24,9 +32,10 @@ import type { TextFieldHandle } from "./ui/Fields";
 import { Inspector } from "./ui/Inspector";
 import { LayerPicker } from "./ui/Layers";
 import { Messages } from "./ui/Messages";
-import { ImportProgress, NewProject } from "./ui/NewProject";
+import { NewProject } from "./ui/NewProject";
 import { PageList } from "./ui/PageList";
 import { Pages } from "./ui/Pages";
+import { DetectProgress, ImportProgress } from "./ui/Progress";
 import { StatusBar } from "./ui/StatusBar";
 import { Toolbar } from "./ui/Toolbar";
 import { TopBar } from "./ui/TopBar";
@@ -68,6 +77,8 @@ export function App({ session }: { session: Session }) {
   const [homeError, setHomeError] = useState<CommandError | null>(null);
   const [importer] = useState(() => new Importer(backend, session));
   const importing = useSyncExternalStore(importer.subscribe, importer.snapshot);
+  const [detector] = useState(() => new Detector(backend, session));
+  const detecting = useSyncExternalStore(detector.subscribe, detector.snapshot);
   /** Pantalla a la que se ha ido. Sin ella, la de entrada del proyecto. */
   const [visited, setVisited] = useState<Screen | null>(null);
   const screen = visited ?? state.entry;
@@ -222,15 +233,20 @@ export function App({ session }: { session: Session }) {
   const show = async (id: string) => {
     if (id !== page?.id && (await leaving.leave())) await session.show(id);
   };
-  const open = async (recent?: number) => {
+  /** Olvida lo que se contó del proyecto que se deja. */
+  const dismissWork = () => {
     importer.dismiss();
+    detector.dismiss();
+  };
+  const open = async (recent?: number) => {
+    dismissWork();
     if (await leaving.leave()) await session.open(recent);
   };
   const close = async () => {
     if (!(await leaving.leave())) return;
     await session.close();
     if (session.snapshot().project) return;
-    importer.dismiss();
+    dismissWork();
     setVisited(null);
   };
   /** Cambia de pantalla. Antes termina lo que esté a medias en la página. */
@@ -244,6 +260,9 @@ export function App({ session }: { session: Session }) {
   };
   const complete = async () => {
     if (await leaving.leave()) await importer.complete();
+  };
+  const detect = async () => {
+    if (await leaving.leave()) await detector.detect();
   };
 
   // El Inicio se lee al entrar en él: al arrancar y al cerrar un proyecto.
@@ -283,14 +302,16 @@ export function App({ session }: { session: Session }) {
   useEffect(
     () =>
       onCloseRequested(() => {
-        if (!importer.snapshot().busy) return leaving.close();
-        // Rust no espera: si tarda, otro intento cierra la ventana. Lo importado
-        // ya está guardado.
-        void importer.finish().then(() => leaving.close());
+        const working = [importer, detector].find((work) => work.snapshot().busy);
+        if (!working) return leaving.close();
+        // Rust no espera: si tarda, otro intento cierra la ventana. Lo que ya
+        // estaba hecho está guardado.
+        void working.finish().then(() => leaving.close());
       }),
-    [importer, leaving],
+    [importer, detector, leaving],
   );
   useEffect(() => onImportStep(importer.step), [importer]);
+  useEffect(() => onDetectStep(detector.step), [detector]);
 
   // Al bloquear el editor se pierde el foco. Después vuelve a donde estaba o,
   // si ya no existe, al lienzo.
@@ -428,6 +449,8 @@ export function App({ session }: { session: Session }) {
     <Dialog question={question} onAnswer={question.answer} />
   ) : importing.progress ? (
     <ImportProgress progress={importing.progress} onCancel={() => importer.cancel()} />
+  ) : detecting.progress ? (
+    <DetectProgress progress={detecting.progress} onCancel={() => detector.cancel()} />
   ) : null;
   if (!project) {
     return (
@@ -515,9 +538,12 @@ export function App({ session }: { session: Session }) {
         {topBar}
         <Pages
           pages={project.pages}
+          sourceLanguage={project.sourceLanguage}
           current={page?.id ?? null}
           importer={importing}
+          detector={detecting}
           onOpen={(id) => void openPage(id)}
+          onDetect={() => void detect()}
           onComplete={() => void complete()}
           onDismiss={() => importer.dismiss()}
         >

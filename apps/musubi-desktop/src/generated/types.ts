@@ -115,7 +115,7 @@ export type CommandError = { code: ErrorCode, message: string,
  */
 hint: string | null, };
 
-export type ErrorCode = "noProject" | "open" | "stale" | "missing" | "rejected" | "busy" | "import" | "unopened" | "storage" | "internal";
+export type ErrorCode = "noProject" | "open" | "stale" | "missing" | "rejected" | "busy" | "import" | "unopened" | "model" | "storage" | "internal";
 
 export type HomeView = { 
 /**
@@ -199,6 +199,32 @@ files: Array<InputFile>,
  * Por qué no terminó. `null` si terminó o se canceló.
  */
 problem: CommandError | null, };
+
+export type DetectStage = "balloons" | "outlines" | "panels" | "kinds" | "texts";
+
+export type DetectStep = { stage: DetectStage, 
+/**
+ * Páginas o textos terminados.
+ */
+settled: number, total: number, };
+
+export type DetectView = { project: ProjectView, cancelled: boolean, 
+/**
+ * Hizo algo. Si no, ya estaba todo al día.
+ */
+changed: boolean, 
+/**
+ * Números de las páginas en las que algo falló. Repetir puede resolverlo.
+ */
+failed: Array<number>, 
+/**
+ * Números de las páginas que no se admiten por su tamaño.
+ */
+tooLarge: Array<number>, 
+/**
+ * Por qué no terminó o qué no se pudo hacer, como leer sin su modelo.
+ */
+problems: Array<CommandError>, };
 
 export type InputFile = { page: number, 
 /**

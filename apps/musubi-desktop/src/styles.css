@@ -1145,6 +1145,16 @@ kbd {
     padding-left: 18px;
     overflow-wrap: anywhere;
   }
+
+  & .detection [role="status"]:not(:empty) {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  & .detection [role="status"]:empty {
+    display: none;
+  }
 }
 
 .chapter-panel .problem,
@@ -1726,7 +1736,7 @@ dialog {
 /* Proyecto nuevo */
 
 .new-project,
-.importing {
+.working {
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -1766,7 +1776,7 @@ dialog:has(.new-project) {
   }
 }
 
-.importing progress {
+.working progress {
   width: 100%;
   height: 6px;
   accent-color: var(--blue);

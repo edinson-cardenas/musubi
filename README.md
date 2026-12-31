@@ -44,7 +44,7 @@ Bocetos del editor completo. La aplicación actual es el [anotador](#anotador).
 
 **Anotar**
 
-- **Primera propuesta automática:** `musubi run` detecta textos y viñetas, propone el tipo y el orden, y en el anotador se corrige.
+- **Primera propuesta automática:** «Detectar globos» encuentra los textos y las viñetas, propone el tipo y el orden y lee el japonés. Después se corrige. Necesita los [modelos](docs/desarrollo.md#modelos-y-bibliotecas-locales).
 - **Viñetas, globos y onomatopeyas**, con su orden de lectura.
 - **Contornos punto a punto** para lo que no cabe bien en una caja.
 - **Texto original** y tipo de cada región.

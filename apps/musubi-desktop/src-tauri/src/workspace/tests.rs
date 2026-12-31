@@ -51,7 +51,7 @@ impl Folder {
         input
     }
 
-    fn project_with(&self, name: &str, pages: &[Vec<u8>]) -> PathBuf {
+    pub fn project_with(&self, name: &str, pages: &[Vec<u8>]) -> PathBuf {
         let input = self.images(&format!("{name}-paginas"), pages);
         let project = self.0.join(format!("{name}.musubi"));
         let request = ImportRequest {

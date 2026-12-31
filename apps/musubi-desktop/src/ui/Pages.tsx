@@ -9,8 +9,10 @@ import {
 import type { PageItem } from "../generated/types";
 import { moveInGrid } from "../lib/grid";
 import type { ImporterState, Outcome } from "../lib/importer";
+import type { DetectorState } from "../lib/detector";
 import { groupNotices, pageRanges } from "../lib/notices";
 import { shrink, Thumbnails } from "../lib/thumbnails";
+import { Detection, isUndetected } from "./Detection";
 import { Icon } from "./Icon";
 import { describe, missingNote, plural, state, summary } from "./PageList";
 import { Thumbnail } from "./Thumbnail";
@@ -29,20 +31,26 @@ export function sizeNote(pages: readonly PageItem[]): string | null {
 /** Todas las páginas del capítulo, para revisarlas y elegir por dónde seguir. */
 export function Pages({
   pages,
+  sourceLanguage,
   current,
   importer,
+  detector,
   children,
   onOpen,
+  onDetect,
   onComplete,
   onDismiss,
 }: {
   pages: readonly PageItem[];
+  sourceLanguage: string;
   /** La que se ve en Globos. */
   current: string | null;
   importer: Pick<ImporterState, "busy" | "error" | "outcome">;
+  detector: Pick<DetectorState, "busy" | "error" | "outcome">;
   /** Avisos sobre el proyecto. */
   children: ReactNode;
   onOpen: (page: string) => void;
+  onDetect: () => void;
   onComplete: () => void;
   onDismiss: () => void;
 }) {
@@ -143,6 +151,12 @@ export function Pages({
       </main>
       <aside className="inspector chapter-panel" aria-label="Capítulo">
         <Pending pages={pages} importer={importer} onComplete={onComplete} onDismiss={onDismiss} />
+        <Detection
+          pages={pages}
+          sourceLanguage={sourceLanguage}
+          detector={detector}
+          onDetect={onDetect}
+        />
         <Changed pages={pages} />
         {selected && (
           <section>
@@ -157,7 +171,8 @@ export function Pages({
                 </p>
                 <button
                   type="button"
-                  className="button primary"
+                  // Sin nada marcado, lo primero es detectar.
+                  className={isUndetected(pages) ? "button" : "button primary"}
                   onClick={() => onOpen(selected.id)}
                 >
                   Abrir en Globos

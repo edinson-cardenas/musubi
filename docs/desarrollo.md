@@ -150,7 +150,7 @@ Para conservar el resultado sintético de la primera, define `MUSUBI_S0_DRAFT_AR
 
 ## Anotar páginas en Desktop
 
-La aplicación crea proyectos con una carpeta de imágenes, abre los que ya existen y marca regiones, viñetas y textos. Los PDF se importan desde la consola, que es también la que detecta textos y viñetas. Traducir y aprobar todavía no se puede. Hace falta WebView2, que Windows 11 ya incluye, y Node 24. Las órdenes de desarrollo están en el [README de la aplicación](../apps/musubi-desktop/README.md).
+La aplicación crea proyectos con una carpeta de imágenes, abre los que ya existen y marca regiones, viñetas y textos. También detecta los globos, los textos y las viñetas, y lee los textos en japonés. Los PDF se importan desde la consola. Traducir y aprobar todavía no se puede. Hace falta WebView2, que Windows 11 ya incluye, y Node 24. Las órdenes de desarrollo están en el [README de la aplicación](../apps/musubi-desktop/README.md).
 
 ```powershell
 cd apps/musubi-desktop
@@ -164,9 +164,20 @@ npm run tauri -- dev
 2. Revisa el nombre, el idioma original, la variante de español y dónde se guarda. Tiene que ser un disco de este equipo. Los idiomas no se pueden cambiar después.
 3. Pulsa «Crear el proyecto». Las imágenes se copian dentro de él. Junto a la carpeta `.musubi` se guarda su serie, `.series.sqlite`, con el mismo nombre. Para usar la serie de otro capítulo, crea el proyecto desde la consola con `--series`.
 
-Solo importa las páginas. Para detectar sus textos y viñetas, cierra Musubi y ejecuta `musubi run --project <carpeta .musubi>`. Un PDF se importa desde la consola, con `--input`.
+Un PDF se importa desde la consola, con `--input`.
 
 En Páginas, un clic o las flechas eligen una página, y doble clic o Intro la abren en Globos. Los pasos de arriba llevan de una pantalla a la otra.
+
+### Detectar los globos
+
+En Páginas, con todas las páginas importadas, pulsa «Detectar globos». Hace lo mismo que `musubi run`: busca los globos, los textos y las viñetas de todo el capítulo, propone su tipo y su orden y, en japonés, lee los textos. Los de un capítulo en inglés se escriben a mano.
+
+- No lo uses en un capítulo que vaya a servir de [referencia](anotacion.md): se anota sin partir de lo detectado.
+- El tiempo depende del equipo y de los textos ([medida](validacion/sprint-3.md#detectar-desde-desktop)). El equipo no debe suspenderse mientras tanto: la aplicación todavía no lo evita.
+- «Cancelar» conserva lo que ya esté hecho. Al detectar otra vez se sigue desde ahí.
+- Lo que marques o corrijas a mano se conserva aunque se vuelva a detectar. Para descartar un texto detectado, ponle el tipo «Descartada» en lugar de borrarlo: uno borrado puede volver si la detección de su página se repite, por ejemplo con otro modelo.
+- La aplicación todavía no señala las lecturas dudosas ni los conflictos con lo que ya estaba marcado. Los muestra `musubi inspect`.
+- Necesita los [modelos](#modelos-y-bibliotecas-locales). Si faltan, la aplicación lo dice y no hace falta cerrarla para instalarlos. Los busca en la carpeta `models` que esté junto al programa o, si el programa está en la carpeta `target` del repositorio, en la del repositorio. Si compilas en otro sitio, copia `models` junto al programa.
 
 ### Anotar una página
 

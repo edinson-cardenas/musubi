@@ -21,6 +21,7 @@
 import type {
   CommandError,
   CreateRequest,
+  DetectView,
   DraftView,
   EditRequest,
   EditResult,
@@ -50,8 +51,10 @@ export interface Backend {
   createProject(request: CreateRequest): Promise<ImportView | null>;
   /** Pregunta por las imágenes del proyecto abierto e importa las que faltan. */
   completeImport(): Promise<ImportView | null>;
-  /** La importación en curso termina en cuanto puede y contesta como siempre. */
-  cancelImport(): Promise<void>;
+  /** Detecta en el proyecto abierto lo que falte. Conserva lo que marcó el usuario. */
+  detect(): Promise<DetectView>;
+  /** Lo que esté en marcha termina en cuanto puede y contesta como siempre. */
+  cancelWork(): Promise<void>;
   closeProject(): Promise<void>;
   readPage(page: string): Promise<PageView>;
   /** Falla con el motivo por el que no se puede mostrar la imagen. */

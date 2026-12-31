@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { ImportStep } from "./generated/types";
+import type { DetectStep, ImportStep } from "./generated/types";
 import type { Backend } from "./lib/session";
 
 /** Comandos de `src-tauri/src/commands.rs`. */
@@ -13,7 +13,8 @@ export const backend: Backend = {
   chooseDestination: () => invoke("choose_destination"),
   createProject: (request) => invoke("create_project", { request }),
   completeImport: () => invoke("complete_import"),
-  cancelImport: () => invoke("cancel_import"),
+  detect: () => invoke("detect"),
+  cancelWork: () => invoke("cancel_work"),
   closeProject: () => invoke("close_project"),
   readPage: (page) => invoke("read_page", { page }),
   explainImage: (page) => invoke("explain_image", { page }),
@@ -31,8 +32,15 @@ export function onCloseRequested(handler: () => void): () => void {
 }
 
 /** Una importación ha guardado otra página. */
-export function onImportStep(handler: (step: ImportStep) => void): () => void {
-  const listening = listen<ImportStep>("import-progress", ({ payload }) => handler(payload));
+export const onImportStep = (handler: (step: ImportStep) => void): (() => void) =>
+  onStep("import-progress", handler);
+
+/** Una detección ha avanzado. */
+export const onDetectStep = (handler: (step: DetectStep) => void): (() => void) =>
+  onStep("detect-progress", handler);
+
+function onStep<Step>(event: string, handler: (step: Step) => void): () => void {
+  const listening = listen<Step>(event, ({ payload }) => handler(payload));
   return () => void listening.then((stop) => stop());
 }
 

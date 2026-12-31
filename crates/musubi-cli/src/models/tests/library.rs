@@ -4,9 +4,10 @@ use super::super::{install, verify};
 use anyhow::{Result, bail};
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use musubi_pipeline::PDFIUM_SHA256;
+use musubi_pipeline::{ModelFolder, PDFIUM_SHA256};
 use sha2::{Digest, Sha256};
 use std::env::consts::{ARCH, OS};
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Cursor, Read, Write};
 use std::path::{Path, PathBuf};
@@ -438,28 +439,44 @@ fn the_real_manifest_installs_the_pdfium_that_the_program_loads() {
         .libraries
         .iter()
         .filter(|library| {
-            library.is_for_this_platform() && library.file == crate::library_file("pdfium")
+            let pdfium = models().pdfium();
+            library.is_for_this_platform() && pdfium.file_name() == Some(OsStr::new(&library.file))
         })
         .map(|library| library.entry_sha256.to_lowercase())
         .collect();
     assert_eq!(installed, Vec::from_iter(PDFIUM_SHA256));
 }
 
-/// El detector se busca con los nombres con los que se instala. `musubi-vision`
-/// comprueba las huellas.
+fn models() -> ModelFolder {
+    ModelFolder::new(Path::new(crate::MODELS)).unwrap()
+}
+
+/// Los modelos se buscan con los nombres con los que se instalan.
+/// `musubi-vision` comprueba las huellas.
 #[test]
-fn the_real_manifest_installs_the_files_that_the_detector_opens() {
+fn the_real_manifest_installs_the_files_that_the_stages_open() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/manifest.toml");
     let manifest = manifest::load(&path).unwrap();
-    let files = crate::detector_files().unwrap();
-    assert!(files.library.is_absolute() && files.model.is_absolute());
-    let model = files.model.file_name().unwrap();
-    assert!(
-        manifest
-            .models
-            .iter()
-            .any(|known| model == known.id.as_str())
-    );
+    let files = models().detector();
+    let ocr = models().ocr();
+    assert_eq!(ocr.library, files.library);
+    let japanese = ocr.japanese;
+    for file in [
+        &files.model,
+        &japanese.encoder,
+        &japanese.cross_kv,
+        &japanese.decoder_step,
+        &japanese.vocabulary,
+    ] {
+        assert!(file.is_absolute());
+        let name = file.file_name().unwrap();
+        assert!(
+            manifest
+                .models
+                .iter()
+                .any(|known| name == known.id.as_str())
+        );
+    }
     let library = files.library.file_name().unwrap();
     let installed = manifest
         .libraries

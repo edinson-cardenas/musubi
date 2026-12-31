@@ -4,7 +4,7 @@
 //! uno. Todos trabajan fuera de los hilos de la interfaz (§3.2).
 
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use musubi_pipeline::ImportProgress;
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
@@ -12,12 +12,14 @@ use tauri_plugin_dialog::DialogExt;
 
 use crate::clipboard::Clipboard;
 use crate::closing::Closing;
+use crate::detecting;
 use crate::dto::{
-    CreateRequest, DraftView, EditRequest, EditResult, HistoryStep, HomeView, ImportStep,
-    ImportView, PageView, ProjectView, RecentProject,
+    CreateRequest, DetectView, DraftView, EditRequest, EditResult, HistoryStep, HomeView,
+    ImportStep, ImportView, PageView, ProjectView, RecentProject,
 };
 use crate::error::{CommandError, ErrorCode};
 use crate::importing::{Importing, Report};
+use crate::jobs::Jobs;
 use crate::recents::Recents;
 use crate::workspace::{Travel, Workspace};
 
@@ -25,6 +27,8 @@ type Result<T> = std::result::Result<T, CommandError>;
 
 /// Evento con el que se cuenta por dónde va una importación.
 const IMPORT_PROGRESS: &str = "import-progress";
+/// Evento con el que se cuenta por dónde va una detección.
+const DETECT_PROGRESS: &str = "detect-progress";
 
 /// Carpeta que se le pide al usuario.
 struct Picker {
@@ -202,10 +206,44 @@ pub async fn complete_import(app: AppHandle, window: WebviewWindow) -> Result<Op
     .await
 }
 
-/// Detiene la importación en curso, que contesta por su cuenta.
+/// Detecta los globos, los textos y las viñetas del proyecto abierto, propone su
+/// orden y su tipo y lee los textos. Lo que ya estaba hecho no se repite y lo que
+/// marcó el usuario se conserva (§4.4).
 #[tauri::command]
-pub fn cancel_import(app: AppHandle) {
-    app.state::<Importing>().cancel();
+pub async fn detect(app: AppHandle) -> Result<DetectView> {
+    let target = with_workspace(app.clone(), "target", |workspace| workspace.target()).await?;
+    blocking("detect", move || {
+        let jobs = app.state::<Arc<Jobs>>();
+        let job = jobs.start()?;
+        let report = detecting::detect(&target.directory, &job.cancel, |step| {
+            // Sin este aviso, la detección termina igual.
+            let _ = app.emit(DETECT_PROGRESS, step);
+        });
+        for problem in &report.problems {
+            tracing::warn!(code = ?problem.code, "la detección no se completó");
+        }
+        let project = app
+            .state::<Shared>()
+            .lock()
+            .refresh(&target.directory)
+            .map_err(CommandError::detected_but_unread)?;
+        Ok(DetectView {
+            project,
+            cancelled: report.cancelled,
+            changed: report.changed,
+            failed: report.failed,
+            too_large: report.too_large,
+            problems: report.problems,
+        })
+    })
+    .await
+}
+
+/// Pide que termine la importación o la detección en curso, que contesta por su
+/// cuenta.
+#[tauri::command]
+pub fn cancel_work(app: AppHandle) {
+    app.state::<Arc<Jobs>>().cancel();
 }
 
 fn show_progress(app: &AppHandle, ImportProgress { settled, total }: ImportProgress) {

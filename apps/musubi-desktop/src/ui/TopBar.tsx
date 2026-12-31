@@ -107,7 +107,7 @@ function Steps({
         : "Todas las páginas están importadas";
     }
     if (step.screen === "balloons") return "Marca los textos y las viñetas";
-    return step.now ? "Por ahora, el texto original se escribe en Globos" : "Todavía no";
+    return step.now ? "Por ahora, el texto original se corrige y se escribe en Globos" : "Todavía no";
   };
   return (
     <ol className="path" aria-label="Pasos del capítulo">

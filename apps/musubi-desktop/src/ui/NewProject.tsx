@@ -6,7 +6,6 @@ import type {
   SourceLanguage,
   TargetLanguage,
 } from "../generated/types";
-import type { Progress } from "../lib/importer";
 import { Icon } from "./Icon";
 import { Modal } from "./Modal";
 import { plural } from "./PageList";
@@ -185,40 +184,5 @@ function Choice<T extends string>({
         </button>
       ))}
     </div>
-  );
-}
-
-/** Por dónde va una importación. Solo se puede cancelar. */
-export function ImportProgress({
-  progress: { settled, total, cancelling },
-  onCancel,
-}: {
-  progress: Progress;
-  onCancel: () => void;
-}) {
-  const counted = total > 0;
-  return (
-    <Modal title="Importando las páginas" onCancel={onCancel}>
-      <div className="importing">
-        <progress
-          aria-label="Páginas importadas"
-          max={counted ? total : undefined}
-          value={counted ? settled : undefined}
-        />
-        <p role="status">
-          {cancelling
-            ? "Terminando la página en curso…"
-            : counted
-              ? `${settled} de ${plural(total, "página", "páginas")}`
-              : "Comprobando la carpeta…"}
-        </p>
-        <p>Si cancelas, lo importado se conserva y puedes completarlo otro día.</p>
-        <div className="answers">
-          <button type="button" className="button" disabled={cancelling} onClick={onCancel}>
-            Cancelar
-          </button>
-        </div>
-      </div>
-    </Modal>
   );
 }

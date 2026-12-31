@@ -1,6 +1,7 @@
 import type {
   Bounds,
   CommandError,
+  DetectView,
   DraftView,
   EditRequest,
   EditResult,
@@ -148,7 +149,18 @@ export class FakeBackend implements Backend {
     return null;
   }
 
-  async cancelImport() {}
+  async detect(): Promise<DetectView> {
+    return {
+      project: this.project(),
+      cancelled: false,
+      changed: true,
+      failed: [],
+      tooLarge: [],
+      problems: [],
+    };
+  }
+
+  async cancelWork() {}
 
   async closeProject() {}
 

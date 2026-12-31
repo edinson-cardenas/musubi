@@ -20,18 +20,20 @@ En una compilación de depuración, `MUSUBI_DESKTOP_PROJECT` indica la carpeta
 carpeta de las imágenes y la de destino de un proyecto nuevo.
 `MUSUBI_DESKTOP_DEBUG_PORT` abre las herramientas de desarrollo de WebView2 en
 ese puerto y `MUSUBI_DESKTOP_PROFILE` elige la carpeta de su perfil, donde
-también quedan los proyectos recientes. La versión
-de publicación no lee ninguna de ellas.
+también quedan los proyectos recientes. `MUSUBI_DESKTOP_MODELS` indica la carpeta
+de los modelos. La versión de publicación no lee ninguna de ellas.
 
 | Orden | Qué hace |
 | --- | --- |
 | `npm run typecheck` | Comprueba los tipos de TypeScript |
 | `npm test` | Pruebas de la interfaz |
 | `npm run generate:types` | Genera `src/generated/types.ts` a partir de Rust |
-| `cargo test --locked -p musubi-desktop` | Pruebas del backend. No necesita la interfaz compilada |
+| `cargo test --locked -p musubi-desktop` | Pruebas del backend. No necesita la interfaz compilada, pero sí los modelos |
 
 `npm run test:e2e` crea un proyecto con páginas sintéticas y recorre con él la
-aplicación real. Antes hay que compilar los dos programas en modo de depuración:
+aplicación real. Antes hay que
+instalar los modelos con `init-models` y compilar los dos programas en modo de
+depuración:
 
 ```console
 cargo build --locked -p musubi-cli

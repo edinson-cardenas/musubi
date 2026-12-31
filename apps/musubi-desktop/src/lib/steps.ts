@@ -16,10 +16,10 @@ export const STEPS: readonly Step[] = [
   { name: "Páginas", now: "Creas el proyecto con una carpeta de imágenes", screen: "pages" },
   {
     name: "Globos",
-    now: "Se detectan desde la consola y se corrigen aquí",
+    now: "Los detectas con un botón y los corriges",
     screen: "balloons",
   },
-  { name: "Guion", now: "Escribes aquí el texto original" },
+  { name: "Guion", now: "El japonés se lee al detectar; el inglés lo escribes" },
   { name: "Limpieza" },
   { name: "Traducción" },
   { name: "Rotulación" },

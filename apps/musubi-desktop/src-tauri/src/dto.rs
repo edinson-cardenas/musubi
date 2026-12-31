@@ -141,6 +141,48 @@ pub struct ImportView {
     pub problem: Option<CommandError>,
 }
 
+/// Qué hace la detección en cada momento, en su orden.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum DetectStage {
+    /// Busca los globos y los textos. Cuenta páginas.
+    Balloons,
+    /// Sigue el contorno de los globos. Cuenta textos.
+    Outlines,
+    /// Busca las viñetas y propone el orden. Cuenta páginas.
+    Panels,
+    /// Propone el tipo. Cuenta textos.
+    Kinds,
+    /// Lee el texto original. Cuenta textos.
+    Texts,
+}
+
+/// Por dónde va una detección.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectStep {
+    pub stage: DetectStage,
+    /// Páginas o textos terminados.
+    pub settled: u32,
+    pub total: u32,
+}
+
+/// Proyecto después de detectar, aunque se cancelara o fallara a mitad.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectView {
+    pub project: ProjectView,
+    pub cancelled: bool,
+    /// Hizo algo. Si no, ya estaba todo al día.
+    pub changed: bool,
+    /// Números de las páginas en las que algo falló. Repetir puede resolverlo.
+    pub failed: Vec<u32>,
+    /// Números de las páginas que no se admiten por su tamaño.
+    pub too_large: Vec<u32>,
+    /// Por qué no terminó o qué no se pudo hacer, como leer sin su modelo.
+    pub problems: Vec<CommandError>,
+}
+
 /// Archivo del que sale una página.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -467,6 +509,9 @@ mod tests {
             TargetLanguage,
             ImportStep,
             ImportView,
+            DetectStage,
+            DetectStep,
+            DetectView,
             InputFile,
         );
         text

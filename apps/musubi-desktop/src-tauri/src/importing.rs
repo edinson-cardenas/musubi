@@ -11,7 +11,7 @@
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf, Prefix};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use musubi_pipeline::{
     CancellationToken, ImportProgress, ImportRequest, ImportedProject, IngestFailure, InputPage,
@@ -21,6 +21,7 @@ use musubi_pipeline::{
 
 use crate::dto::{CreateRequest, DestinationView, DraftView, InputFile};
 use crate::error::{CommandError, ErrorCode};
+use crate::jobs::Jobs;
 use crate::workspace::{PROJECT_EXTENSION, project_name, without_extension};
 
 type Result<T> = std::result::Result<T, CommandError>;
@@ -31,12 +32,11 @@ const NAME_LIMIT: usize = 100;
 /// Nombres que Windows reserva, con cualquier extensión.
 const RESERVED: [&str; 6] = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"];
 
-/// Proyecto que se está preparando e importación en curso.
+/// Proyecto que se está preparando.
 pub struct Importing {
     locations: Locations,
     draft: Mutex<Option<Draft>>,
-    /// Cómo cancelar la importación en curso.
-    running: Mutex<Option<CancellationToken>>,
+    jobs: Arc<Jobs>,
 }
 
 #[derive(Clone)]
@@ -73,18 +73,13 @@ pub struct Report {
     pub problem: Option<CommandError>,
 }
 
-impl Default for Importing {
-    fn default() -> Self {
-        Self::new(Locations::system())
-    }
-}
-
 impl Importing {
-    pub fn new(locations: Locations) -> Self {
+    /// Una importación ocupa el turno de `jobs` mientras dura.
+    pub fn new(locations: Locations, jobs: Arc<Jobs>) -> Self {
         Self {
             locations,
             draft: Mutex::default(),
-            running: Mutex::default(),
+            jobs,
         }
     }
 
@@ -137,8 +132,8 @@ impl Importing {
         request: &CreateRequest,
         on_progress: impl FnMut(ImportProgress),
     ) -> Result<Option<(PathBuf, Report)>> {
-        let running = self.start()?;
-        self.create_until(&running.cancel, request, on_progress)
+        let job = self.jobs.start()?;
+        self.create_until(&job.cancel, request, on_progress)
     }
 
     fn create_until(
@@ -202,7 +197,7 @@ impl Importing {
         folder: &Path,
         on_progress: impl FnMut(ImportProgress),
     ) -> Result<Report> {
-        let running = self.start()?;
+        let job = self.jobs.start()?;
         check_input(folder)?;
         let import = ImportRequest {
             project: target.directory.clone(),
@@ -212,49 +207,9 @@ impl Importing {
             target_language: target.target_language,
             from: None,
         };
-        let imported = orchestrator().import_project_with_progress(
-            &import,
-            &running.cancel,
-            || (),
-            on_progress,
-        );
+        let imported =
+            orchestrator().import_project_with_progress(&import, &job.cancel, || (), on_progress);
         Ok(report(imported))
-    }
-
-    /// Detiene la importación en curso. Lo que ya se guardó se conserva.
-    pub fn cancel(&self) {
-        if let Some(cancel) = lock(&self.running).as_ref() {
-            cancel.cancel();
-        }
-    }
-
-    fn start(&self) -> Result<Running<'_>> {
-        let mut running = lock(&self.running);
-        if running.is_some() {
-            return Err(CommandError::new(
-                ErrorCode::Busy,
-                "Ya hay una importación en curso.",
-            ));
-        }
-        let cancel = CancellationToken::new();
-        *running = Some(cancel.clone());
-        Ok(Running {
-            importing: self,
-            cancel,
-        })
-    }
-}
-
-/// Importación en curso. Al soltarla se puede empezar otra, también después de
-/// un pánico.
-struct Running<'a> {
-    importing: &'a Importing,
-    cancel: CancellationToken,
-}
-
-impl Drop for Running<'_> {
-    fn drop(&mut self) {
-        *lock(&self.importing.running) = None;
     }
 }
 

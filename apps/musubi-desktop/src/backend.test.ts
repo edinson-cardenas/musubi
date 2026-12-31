@@ -26,7 +26,8 @@ it("cada operación llama a su comando de Rust", async () => {
   await backend.chooseDestination();
   await backend.createProject(request);
   await backend.completeImport();
-  await backend.cancelImport();
+  await backend.detect();
+  await backend.cancelWork();
   await backend.undoEdit(step, "p");
   await backend.redoEdit(step, "p");
   expect(calls).toEqual([
@@ -41,7 +42,8 @@ it("cada operación llama a su comando de Rust", async () => {
     ["choose_destination", undefined],
     ["create_project", { request }],
     ["complete_import", undefined],
-    ["cancel_import", undefined],
+    ["detect", undefined],
+    ["cancel_work", undefined],
     ["undo_edit", { step, page: "p" }],
     ["redo_edit", { step, page: "p" }],
   ]);

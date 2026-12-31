@@ -10,7 +10,7 @@ const LIMIT = { width: 208, height: 440 };
 export const plural = (count: number, one: string, many: string): string =>
   `${count} ${count === 1 ? one : many}`;
 
-export function summary(page: PageItem): string {
+export function summary(page: Pick<PageItem, "regions" | "panels">): string {
   const parts = [
     page.regions > 0 && plural(page.regions, "región", "regiones"),
     page.panels > 0 && plural(page.panels, "viñeta", "viñetas"),

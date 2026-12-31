@@ -8,11 +8,12 @@
 //
 // El proyecto debe ser nuevo, sin anotar, con al menos dos páginas de unos
 // 1500 × 2140 píxeles y otra que no se pudo importar. La prueba lo modifica.
-// `test-e2e.mjs` crea uno.
+// `test-e2e.mjs` crea uno. Hacen falta los modelos de `init-models`.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  copyFileSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -34,6 +35,8 @@ if (!executable || !project || !output) {
   process.exit(2);
 }
 mkdirSync(output, { recursive: true });
+const ROOT = resolve(import.meta.dirname, "../../..");
+const MODELS = join(ROOT, "models/downloads");
 
 const KEYS = {
   Enter: { code: "Enter", windowsVirtualKeyCode: 13, text: "\r" },
@@ -61,7 +64,8 @@ const SHIFT = 8;
 class App {
   /**
    * `recents` es la lista de proyectos que ya había en el perfil. `folders`, lo
-   * que contestan los selectores: `project`, `pages` y `destination`.
+   * que contestan los selectores: `project`, `pages` y `destination`. También
+   * lleva `models`, la carpeta de los modelos.
    */
   static async start(recents = [], folders = {}) {
     const app = new App();
@@ -81,6 +85,7 @@ class App {
         MUSUBI_DESKTOP_PROJECT: folders.project ?? resolve(project),
         ...(folders.pages && { MUSUBI_DESKTOP_PAGES: folders.pages }),
         ...(folders.destination && { MUSUBI_DESKTOP_DESTINATION: folders.destination }),
+        ...(folders.models && { MUSUBI_DESKTOP_MODELS: folders.models }),
         MUSUBI_DESKTOP_DEBUG_PORT: port,
         MUSUBI_DESKTOP_PROFILE: app.profile,
       },
@@ -149,8 +154,8 @@ class App {
     return result.value;
   }
 
-  until(what, expression) {
-    return until(what, () => this.evaluate(expression));
+  until(what, expression, patience) {
+    return until(what, () => this.evaluate(expression), patience);
   }
 
   // -- Entrada ---------------------------------------------------------------
@@ -335,14 +340,34 @@ class App {
   }
 
   /** Pide cerrar la ventana, como su botón. */
-  requestClose() {
-    return new Promise((done) =>
-      spawn("powershell", [
-        "-NoProfile",
-        "-Command",
-        `(Get-Process -Id ${this.process.pid}).CloseMainWindow()`,
-      ]).once("exit", done),
-    );
+  async requestClose() {
+    const close = await this.prepareClose();
+    await close();
+  }
+
+  /** Lo mismo, a punto para pedirlo en el momento: PowerShell tarda en arrancar. */
+  async prepareClose() {
+    const script = `
+      $window = Get-Process -Id ${this.process.pid}
+      [Console]::Out.WriteLine("listo")
+      [void][Console]::In.ReadLine()
+      [void]$window.CloseMainWindow()`;
+    const closer = spawn("powershell", ["-NoProfile", "-Command", script], {
+      stdio: ["pipe", "pipe", "inherit"],
+    });
+    const exited = new Promise((done) => closer.once("exit", done));
+    let output = "";
+    closer.stdout.on("data", (data) => (output += data));
+    try {
+      await until("la orden de cerrar", () => output.includes("listo"), SLOW);
+    } catch (error) {
+      closer.kill();
+      throw error;
+    }
+    return () => {
+      closer.stdin.end("\n");
+      return exited;
+    };
   }
 
   async stop() {
@@ -1343,7 +1368,7 @@ async function create(app, { pages, destination }) {
 /** Cancela una importación larga y cierra la ventana durante la siguiente. */
 async function interrupt(app, { count }) {
   await app.resize(LARGE);
-  const settled = `Number(document.querySelector(".importing [role=status]")?.textContent.match(/^(\\d+) de/)?.[1] ?? 0)`;
+  const settled = `Number(document.querySelector(".working [role=status]")?.textContent.match(/^(\\d+) de/)?.[1] ?? 0)`;
   await app.button("Nuevo proyecto");
   await app.until("el formulario", `!!document.querySelector(".new-project")`);
   await app.key("Enter");
@@ -1367,6 +1392,102 @@ async function interrupt(app, { count }) {
   const closed = await Promise.race([app.exited.then(() => true), sleep(15_000, false)]);
   assert.equal(closed, true, "la ventana no se cerró");
   return left;
+}
+
+/** Lo que cuenta la detección mientras trabaja. */
+const DETECTING = `(document.querySelector(".working [role=status]")?.textContent ?? "")`;
+const detection = (app) =>
+  app.evaluate(`document.querySelector(".detection")?.textContent ?? ""`);
+/** Espera a que termine y lo cuente. Hay que partir sin nada contado antes. */
+const told = (app, what, words) =>
+  app.until(
+    what,
+    `document.querySelector(".detection [role=status]")?.textContent.includes("${words}")`,
+    120_000,
+  );
+const someOf = (count) => `/: [1-9]\\d* de ${count}$/.test(${DETECTING})`;
+
+/** Detecta en un capítulo nuevo: sin los modelos, cancelando y cerrando a mitad. */
+async function stopDetecting(app, { count, models }) {
+  await app.resize(LARGE);
+  await app.button("Nuevo proyecto");
+  await app.until("el formulario", `!!document.querySelector(".new-project")`);
+  await app.key("Enter");
+  await app.until("Páginas", `!!document.querySelector(".detection")`);
+  await app.capture("30-paginas-sin-detectar");
+  await app.button("Detectar globos");
+  await told(app, "el aviso de que faltan los modelos", "Faltan los modelos.");
+  assert.ok((await detection(app)).includes("musubi init-models"));
+  await app.capture("31-sin-modelos");
+
+  // Se instalan sin cerrar la aplicación.
+  for (const name of readdirSync(MODELS)) copyFileSync(join(MODELS, name), join(models, name));
+  await app.button("Detectar globos");
+  await app.until("la primera página", someOf(count), 120_000);
+  await app.capture("32-detectando");
+  await app.key("Escape");
+  await told(app, "que se canceló", "Se canceló.");
+  await app.capture("33-deteccion-cancelada");
+  const close = await app.prepareClose();
+  await app.button("Detectar globos");
+  await app.until("otra página", someOf(count), 120_000);
+  await close();
+  const closed = await Promise.race([app.exited.then(() => true), sleep(15_000, false)]);
+  assert.equal(closed, true, "la ventana no se cerró");
+}
+
+/** Termina en otra sesión lo que quedó a medias y corrige lo detectado. */
+async function finishDetecting(app, { count }) {
+  await app.resize(LARGE);
+  const openPages = async () => {
+    await app.until("el Inicio", `[...document.querySelectorAll("button")].some((b) => b.textContent.includes("Abrir un proyecto"))`);
+    await app.button("Abrir un proyecto");
+    await app.until("un paso", `!!document.querySelector(".path button")`);
+    await app.press(`document.querySelector(".path button")`);
+    await app.until("Páginas", `!!document.querySelector(".detection")`);
+  };
+  await openPages();
+  // Lo confirmado antes de cerrar sigue ahí, y no se hizo todo.
+  const kept = await app.evaluate(
+    `[...document.querySelectorAll(".tile")].filter((tile) => /regi(ón|ones)/.test(tile.textContent)).length`,
+  );
+  assert.ok(kept > 0 && kept < count, `${kept} de ${count}`);
+  await app.button("Detectar globos");
+  await app.until("la lectura de los textos", `${DETECTING}.startsWith("Leyendo los textos")`, 120_000);
+  await app.capture("34-leyendo");
+  await told(app, "lo detectado", "El capítulo tiene ahora");
+  assert.equal((await detection(app)).includes("falló"), false);
+  await app.capture("35-paginas-detectadas");
+
+  // Lo detectado se ve en Globos, con su texto.
+  await app.press(`document.querySelector(".tile")`);
+  await app.key("Enter");
+  await app.ready();
+  const page = await app.current();
+  const texts = page.regions.map(({ sourceText }) => sourceText.text ?? "");
+  assert.ok(texts.includes("今日はいい天気ですね"), texts.join());
+  assert.ok(texts.includes("どこへ行くの?"), texts.join());
+  assert.equal(page.panels.length, 2);
+  await app.capture("36-globos-detectados");
+  // Repetir no rehace una página al día: lo que se quitó de ella no vuelve.
+  const wrong = page.regions[0].id;
+  await app.key("v");
+  await app.press(`document.querySelectorAll(".order:not(.square) .row")[0]`);
+  await app.key("Delete");
+  await app.saved();
+  // Al reabrir no queda el mensaje de la vez anterior.
+  await app.press(`document.querySelector('[aria-label="Volver al Inicio"]')`);
+  await openPages();
+  assert.equal((await detection(app)).includes("El capítulo tiene ahora"), false);
+  await app.button("Detectar globos");
+  // Se repite el orden de esa página, pero no la búsqueda.
+  await told(app, "lo que queda", `El capítulo tiene ahora ${2 * count - 1} regiones`);
+  await app.press(`document.querySelectorAll(".path button")[1]`);
+  await app.ready();
+  const after = await app.current();
+  assert.equal(after.regions.length, page.regions.length - 1);
+  assert.ok(after.regions.every(({ id }) => id !== wrong));
+  return page.regions.length;
 }
 
 /** Imágenes que se importan y proyectos que se crean con ellas. */
@@ -1429,6 +1550,43 @@ try {
   throw error;
 } finally {
   await fifth.stop();
+}
+// Dibujada para las pruebas del detector, con dos globos en japonés.
+const drawing = join(ROOT, "crates/musubi-vision/src/known/color.png");
+const chapter = {
+  pages: join(work, "Detectar"),
+  destination: small.destination,
+  models: join(work, "models"),
+  count: 8,
+};
+mkdirSync(chapter.pages);
+mkdirSync(join(chapter.models, "downloads"), { recursive: true });
+for (let number = 1; number <= chapter.count; number++) {
+  copyFileSync(drawing, join(chapter.pages, `${number}.png`));
+}
+const sixth = await App.start([], chapter);
+try {
+  await stopDetecting(sixth, { ...chapter, models: join(chapter.models, "downloads") });
+  assert.deepEqual(sixth.problems, []);
+} catch (error) {
+  await sixth.capture("error").catch(() => {});
+  throw error;
+} finally {
+  await sixth.stop();
+}
+const seventh = await App.start([], {
+  project: join(work, "Detectar.musubi"),
+  models: chapter.models,
+});
+try {
+  const found = await finishDetecting(seventh, chapter);
+  assert.deepEqual(seventh.problems, []);
+  console.log(`Detectado en dos sesiones: ${found} regiones en la primera página.`);
+} catch (error) {
+  await seventh.capture("error").catch(() => {});
+  throw error;
+} finally {
+  await seventh.stop();
 }
 // Solo se llega aquí si no falló nada, incluida la revisión de los perfiles.
 console.log("Recorrido completo: todas las comprobaciones pasaron.");

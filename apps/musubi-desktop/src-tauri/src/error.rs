@@ -1,9 +1,10 @@
 //! Errores que recibe la interfaz. Ninguno contiene rutas, nombres de archivo,
-//! texto editorial ni detalles internos (§3.2).
+//! texto editorial ni detalles internos (§3.2). El único motivo ajeno es el de un
+//! modelo que no se abre, que llega del pipeline sin rutas.
 
 use musubi_pipeline::{
-    IngestFailure, OpenFailure, OptionsError, PageImageFailure, PipelineError, ProjectMismatch,
-    StoreError,
+    IngestFailure, ModelFailure, ModelFailureKind, OpenFailure, OptionsError, PageImageFailure,
+    PipelineError, ProjectMismatch, StageKind, StoreError,
 };
 use serde::Serialize;
 use ts_rs::TS;
@@ -30,6 +31,8 @@ pub enum ErrorCode {
     Import,
     /// El proyecto se creó, pero no se pudo abrir.
     Unopened,
+    /// Un modelo no está instalado o no se puede usar.
+    Model,
     /// Falló el disco o el proyecto está dañado.
     Storage,
     Internal,
@@ -163,6 +166,68 @@ impl CommandError {
         )
     }
 
+    /// Otro programa cambió el proyecto mientras se detectaba.
+    pub fn overtaken() -> Self {
+        Self::new(
+            ErrorCode::Stale,
+            "Otro programa cambió el proyecto mientras se detectaba, y falta una parte.",
+        )
+        .with_hint("Vuelve a detectar.")
+    }
+
+    /// Lo detectado se guardó, pero no se puede enseñar.
+    pub fn detected_but_unread(error: Self) -> Self {
+        Self::new(
+            error.code,
+            "Lo detectado está guardado, pero no se pudo volver a leer el proyecto.",
+        )
+        .with_hint("Vuelve al Inicio y abre el proyecto otra vez.")
+    }
+
+    /// Por qué no se ejecutó una etapa que necesita su modelo.
+    pub fn model(stage: StageKind, failure: Option<&ModelFailure>) -> Self {
+        let undone = if stage == StageKind::Ocr {
+            "No se leyó el texto de los globos."
+        } else {
+            "No se buscaron los globos."
+        };
+        let (cause, hint) = match failure.map(ModelFailure::kind) {
+            Some(ModelFailureKind::NotInstalled) => (
+                "Faltan los modelos.",
+                "Ejecuta «musubi init-models» en la carpeta de Musubi y vuelve a detectar. No \
+                 hace falta cerrar la aplicación."
+                    .to_owned(),
+            ),
+            Some(ModelFailureKind::Damaged) => (
+                "Un archivo de los modelos está dañado.",
+                "Cierra Musubi, ejecuta «musubi init-models» en su carpeta y vuelve a detectar."
+                    .to_owned(),
+            ),
+            Some(ModelFailureKind::UnsupportedPlatform) => (
+                "Los modelos no funcionan en este sistema.",
+                "Puedes marcarlo a mano en Globos.".to_owned(),
+            ),
+            Some(ModelFailureKind::NotLocal) => (
+                "Los modelos están en una red.",
+                "Copia Musubi, con su carpeta models, a un disco de este equipo.".to_owned(),
+            ),
+            Some(ModelFailureKind::UnsupportedLanguage) => (
+                "Musubi todavía no lee este idioma.",
+                "Escríbelo en Globos.".to_owned(),
+            ),
+            // La causa no lleva rutas.
+            Some(ModelFailureKind::Other) => (
+                "No se pudieron abrir los modelos.",
+                failure.map_or_else(String::new, |failure| format!("Motivo: {failure}.")),
+            ),
+            None => (
+                "No se pudieron abrir los modelos.",
+                "Reinicia Musubi y vuelve a detectar.".to_owned(),
+            ),
+        };
+        Self::new(ErrorCode::Model, format!("{undone} {cause}")).with_hint(hint)
+    }
+
     pub fn clipboard_busy() -> Self {
         Self::new(
             ErrorCode::Busy,
@@ -189,6 +254,10 @@ impl From<PipelineError> for CommandError {
             PipelineError::Ingest(failure) => ingest_failure(&failure),
             PipelineError::Mismatch(mismatch) => project_mismatch(&mismatch),
             PipelineError::OpenSeries(failure) => series_failure(failure),
+            PipelineError::NoPages | PipelineError::IncompleteImport { .. } => {
+                Self::new(ErrorCode::Import, "Faltan páginas por importar.")
+                    .with_hint("Completa la importación en Páginas.")
+            }
             PipelineError::InvalidOptions(OptionsError::ProjectName) => {
                 Self::rejected("Escribe un nombre para el proyecto.")
             }

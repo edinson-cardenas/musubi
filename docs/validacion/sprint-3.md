@@ -331,6 +331,15 @@ Verificación del 2026-12-31 en el mismo equipo que S3.1. Implementaron `vision-
 - Varias constantes públicas de `manga_ocr` no se usan fuera del crate. Reducirlas obliga a rehacer la documentación de S3.1.
 - S7.4: DirectML y CUDA. En S3.1 el descodificador tardaba el doble con DirectML.
 
+## Detectar desde Desktop
+
+Adelanto de S7.1 pedido por el usuario. Desktop ejecuta las etapas de S3.2 a S3.5 con los mismos adaptadores que la CLI. Verificación local del 2026-12-31 en el equipo de S3.1.
+
+- **Recorrido real** (`npm run test:e2e`): sin modelos, instalarlos sin cerrar, cancelar, cerrar la ventana a mitad, seguir al reabrir y ver los textos leídos en Globos. La versión final pasó 10 de 11 ejecuciones, tres de ellas con el equipo cargado. Falló una comprobación de igualdad cuyo mensaje no se conservó y que no se ha reproducido.
+- **Trabajo humano:** una región marcada antes de detectar conserva su ID, su tipo y su caja (`the_installed_models_detect_and_read_the_open_project`).
+- **Tiempo:** 8 copias de la página sintética `color.png` (440 × 760 píxeles, dos textos cada una) tardan 19,3 s en la compilación de depuración: 3,9 s hasta la primera página, con la carga del modelo, alrededor de 1,1 s por cada una de las siguientes y 0,35 s por texto leído. Es una sola ejecución.
+- **Pendiente:** la CI de esta rama, que todavía no se ha subido, y una medida con un capítulo real.
+
 ## Velocidad: medida y apertura de proyectos
 
 **Medida** (2026-12-30, Intel Core i5-13420H, `release`, una copia de `cap-01` y solo tiempos). Procesar sus 21 páginas hasta la clasificación tarda 25 s; entre repeticiones, de 20 a 32 s. Repetir la orden sin cambios tarda 0,6 s.

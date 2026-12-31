@@ -8,9 +8,8 @@ use crate::workspace::Workspace;
 use crate::workspace::tests::{DAMAGED, Folder, png};
 
 fn importing() -> Importing {
-    Importing::new(Locations::new(Vec::new(), |_| {
-        Err(io::ErrorKind::NotFound.into())
-    }))
+    let locations = Locations::new(Vec::new(), |_| Err(io::ErrorKind::NotFound.into()));
+    Importing::new(locations, Arc::default())
 }
 
 fn request(name: &str) -> CreateRequest {
@@ -167,12 +166,13 @@ fn a_folder_without_valid_pages_is_explained_before_creating_anything() {
 #[test]
 fn the_destination_is_checked_again_when_creating() {
     let folder = Folder::new();
-    let importing = Importing::new(Locations::new(Vec::new(), |path| {
+    let locations = Locations::new(Vec::new(), |path| {
         if path.join("en-red").exists() {
             return Ok(PathBuf::from(r"\\servidor\manga"));
         }
         Err(io::ErrorKind::NotFound.into())
-    }));
+    });
+    let importing = Importing::new(locations, Arc::default());
     let images = folder.images("cap01", &[png(20, 30)]);
     let draft = importing.choose_pages(&images).unwrap();
     assert!(draft.destination.is_some());
@@ -197,7 +197,7 @@ fn a_project_is_never_saved_in_a_network_folder() {
         }
         Ok(path.to_owned())
     });
-    let importing = Importing::new(network);
+    let importing = Importing::new(network, Arc::default());
     let images = folder.images("asignada/cap01", &[png(20, 30)]);
     let draft = importing.choose_pages(&images).unwrap();
     assert_eq!(draft.destination, None);
@@ -231,7 +231,7 @@ fn cancelling_keeps_the_imported_pages_and_they_can_be_completed() {
     let (project, report) = importing
         .create(&request("cap01"), |progress| {
             if progress.settled == 1 {
-                importing.cancel();
+                importing.jobs.cancel();
             }
         })
         .unwrap()
@@ -279,16 +279,13 @@ fn cancelling_before_anything_is_created_keeps_the_draft() {
     let importing = importing();
     let images = folder.images("cap01", &[png(20, 30)]);
     importing.choose_pages(&images).unwrap();
-    // Sin una importación en curso no hay nada que cancelar.
-    importing.cancel();
-    let running = importing.start().unwrap();
+    let job = importing.jobs.start().unwrap();
     let error = importing.create(&request("cap01"), |_| ()).unwrap_err();
     assert_eq!(error.code, ErrorCode::Busy);
-    importing.cancel();
-    assert!(running.cancel.is_cancelled());
-    let created = importing.create_until(&running.cancel, &request("cap01"), |_| ());
+    importing.jobs.cancel();
+    let created = importing.create_until(&job.cancel, &request("cap01"), |_| ());
     assert_eq!(created.unwrap(), None);
-    drop(running);
+    drop(job);
     assert_eq!(names(&folder.0), ["cap01"]);
     assert!(
         importing

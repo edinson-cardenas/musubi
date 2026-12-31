@@ -8,7 +8,7 @@ Trabaja en una carpeta normal del equipo: ni sincronizada, como las de OneDrive,
 
 ## Pasos
 
-1. Importa el capítulo con `musubi run … --until ingest`. Sin esa opción las páginas llegarían con las cajas del detector, y la referencia no puede partir de lo que se va a medir. «Nuevo proyecto», en la aplicación, también vale: solo importa.
+1. Importa el capítulo con `musubi run … --until ingest`. Sin esa opción las páginas llegarían con las cajas del detector, y la referencia no puede partir de lo que se va a medir. «Nuevo proyecto», en la aplicación, también vale, porque solo importa. Por lo mismo, no pulses «Detectar globos» en ese capítulo.
 2. Anota sus páginas en Desktop con las [reglas de anotación](#reglas-de-anotación).
 3. Exporta las anotaciones al corpus.
 4. En una parte de las páginas, pinta la [máscara de texto y la de globos](#máscaras) con otro programa.

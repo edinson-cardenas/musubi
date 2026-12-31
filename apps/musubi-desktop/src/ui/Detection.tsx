@@ -1,0 +1,111 @@
+import type { CommandError, PageItem } from "../generated/types";
+import type { Detected, DetectorState } from "../lib/detector";
+import { pageRanges } from "../lib/notices";
+import { Icon } from "./Icon";
+import { summary } from "./PageList";
+
+const sum = (pages: readonly PageItem[], key: "regions" | "panels"): number =>
+  pages.reduce((total, page) => total + page[key], 0);
+
+/**
+ * Parece que falta detectar: hay páginas sin nada marcado o, como cuando faltan
+ * los modelos, ningún texto en todo el capítulo.
+ */
+export const isUndetected = (pages: readonly PageItem[]): boolean =>
+  sum(pages, "regions") === 0 ||
+  pages.some(({ regions, panels }) => regions === 0 && panels === 0);
+
+/** Detecta los globos de todo el capítulo y cuenta cómo fue. */
+export function Detection({
+  pages,
+  sourceLanguage,
+  detector: { busy, error, outcome },
+  onDetect,
+}: {
+  pages: readonly PageItem[];
+  /** Etiqueta del idioma de origen. */
+  sourceLanguage: string;
+  detector: Pick<DetectorState, "busy" | "error" | "outcome">;
+  onDetect: () => void;
+}) {
+  // Un capítulo no se procesa hasta tener todas sus páginas (§6.3).
+  if (pages.length === 0 || pages.some((page) => page.unavailable !== null)) return null;
+  const problems = [...(error ? [error] : []), ...(outcome?.problems ?? [])];
+  return (
+    <section className="detection">
+      <h2>Globos y viñetas</h2>
+      <div role="status">
+        {outcome && <Result outcome={outcome} pages={pages} />}
+        {problems.map((problem) => (
+          <Problem key={problem.message} problem={problem} />
+        ))}
+      </div>
+      <button
+        type="button"
+        className={isUndetected(pages) ? "button primary" : "button"}
+        disabled={busy}
+        onClick={onDetect}
+      >
+        Detectar globos
+      </button>
+      <p>
+        Busca los globos, los textos y las viñetas de todo el capítulo y propone su orden.{" "}
+        {sourceLanguage === "ja"
+          ? "También lee los textos."
+          : "Musubi todavía no lee este idioma: los textos se escriben en Globos."}{" "}
+        Lo que marques o corrijas a mano se conserva.
+      </p>
+    </section>
+  );
+}
+
+function Result({ outcome, pages }: { outcome: Detected; pages: readonly PageItem[] }) {
+  const { cancelled, changed, failed, tooLarge, problems } = outcome;
+  const found = { regions: sum(pages, "regions"), panels: sum(pages, "panels") };
+  const clean = failed.length === 0 && tooLarge.length === 0 && problems.length === 0;
+  const many = tooLarge.length > 1;
+  return (
+    <>
+      {cancelled ? (
+        <p>Se canceló. Lo que dio tiempo a hacer está guardado: vuelve a detectar para seguir.</p>
+      ) : changed && found.regions + found.panels > 0 ? (
+        <p>El capítulo tiene ahora {summary(found)}. Revísalo en Globos.</p>
+      ) : (
+        clean && (
+          <p>
+            {changed
+              ? "No se encontró ningún texto ni viñeta. Puedes marcarlos en Globos."
+              : "No quedaba nada por detectar."}
+          </p>
+        )
+      )}
+      {failed.length > 0 && (
+        <Problem
+          problem={{
+            message: `${pageRanges(failed)}: algo falló.`,
+            hint: "Vuelve a detectar para intentarlo otra vez. Lo demás está guardado.",
+          }}
+        />
+      )}
+      {tooLarge.length > 0 && (
+        <Problem
+          problem={{
+            message: `${pageRanges(tooLarge)}: demasiado ${many ? "grandes" : "grande"} para detectar.`,
+            hint: `${many ? "Márcalas" : "Márcala"} a mano en Globos.`,
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+function Problem({ problem: { message, hint } }: { problem: Pick<CommandError, "message" | "hint"> }) {
+  return (
+    <p className="problem">
+      <Icon name="alert" />
+      <span>
+        <strong>{message}</strong> {hint}
+      </span>
+    </p>
+  );
+}
