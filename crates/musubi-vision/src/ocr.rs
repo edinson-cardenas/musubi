@@ -192,11 +192,7 @@ fn run<const N: usize>(
 
 /// Píxeles que se leen: la caja con su margen, dentro de la página.
 pub(crate) fn crop(bbox: Rect, page: PixelSize) -> Option<PixelRect> {
-    raster::crop(bbox, page)?;
-    let margin = bbox.width().min(bbox.height()) * MARGIN;
-    let (x, y) = (bbox.x() - margin, bbox.y() - margin);
-    let (width, height) = (bbox.width() + 2.0 * margin, bbox.height() + 2.0 * margin);
-    raster::crop(Rect::new(x, y, width, height).ok()?, page)
+    raster::crop_with_margin(bbox, page, MARGIN)
 }
 
 /// Recorte en gris, repetido en tres planos y normalizado, según el preproceso de

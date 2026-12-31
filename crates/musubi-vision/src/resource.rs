@@ -10,6 +10,8 @@ use std::path::{Component, Path, PathBuf, Prefix};
 
 use sha2::{Digest, Sha256};
 
+use crate::ModelError;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FileFailure {
     Missing,
@@ -72,6 +74,22 @@ impl LocalFile {
         (&self.file).take(limit).read_to_end(&mut bytes)?;
         Ok(bytes)
     }
+}
+
+/// Texto del recurso `id`, si su huella es `sha256`. Lee como mucho `limit` bytes: de un archivo
+/// mayor solo se lee el principio y su huella no coincide.
+pub(crate) fn read_text(
+    id: &'static str,
+    path: &Path,
+    limit: u64,
+    sha256: &str,
+) -> Result<String, ModelError> {
+    let bytes = LocalFile::open(path).and_then(|file| file.read(limit));
+    let bytes = bytes.map_err(|failure| failure.of(id))?;
+    if format!("{:x}", Sha256::digest(&bytes)) != sha256 {
+        return Err(ModelError::FingerprintMismatch { id });
+    }
+    String::from_utf8(bytes).map_err(|_| ModelError::FingerprintMismatch { id })
 }
 
 /// Ruta real, que tiene que estar en un disco del equipo: en una red, el

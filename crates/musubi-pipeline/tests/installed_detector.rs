@@ -3,30 +3,10 @@
 
 mod support;
 
-use musubi_pipeline::{
-    DetectionSettings, DetectorFiles, MAX_DETECTIONS_BYTES, ModelFailureKind, PageDetections,
-};
+use musubi_pipeline::{DetectionSettings, MAX_DETECTIONS_BYTES, ModelFailureKind, PageDetections};
 use support::*;
 
 const PAGE: &[u8] = include_bytes!("../../musubi-vision/src/known/color.png");
-
-fn installed(name: &str) -> PathBuf {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../models/downloads")
-        .join(name);
-    assert!(
-        path.is_file(),
-        "falta {name}: ejecuta `musubi init-models` en la raíz del repositorio"
-    );
-    path
-}
-
-fn files() -> DetectorFiles {
-    DetectorFiles {
-        library: installed("onnxruntime.dll"),
-        model: installed("comic-detector"),
-    }
-}
 
 fn with_confidence(min_confidence: f32) -> PipelineConfig {
     let mut config = PipelineConfig::new(ConcurrencyLimits::new(1, 1).unwrap());
@@ -77,11 +57,12 @@ fn confidences(project: &Project) -> Vec<f32> {
 fn the_settings_of_the_fingerprint_are_the_ones_of_the_detector() {
     let folder = tempfile::tempdir().unwrap();
     let mut project = import(folder.path());
+    let only_detect = RunOptions::new().between(None, Some(StageKind::Detect));
     let mut run = |min_confidence| {
         let mut orchestrator = Orchestrator::new(with_confidence(min_confidence));
-        orchestrator.register_detector(files());
+        orchestrator.register_models(installed_models());
         let report = orchestrator
-            .run_blocking(&mut project, &RunOptions::default(), None)
+            .run_blocking(&mut project, &only_detect, None)
             .unwrap();
         assert_eq!((report.failed, report.model_unavailable), (0, 0));
         let failure = orchestrator.model_failure(StageKind::Detect, SourceLanguage::Japanese);
@@ -104,10 +85,7 @@ fn a_detector_with_other_settings_is_rejected() {
     let folder = tempfile::tempdir().unwrap();
     let mut project = import(folder.path());
     let mut other = Orchestrator::new(with_confidence(0.5));
-    other.register_detector(DetectorFiles {
-        library: folder.path().join("biblioteca"),
-        model: folder.path().join("modelo"),
-    });
+    other.register_models(model_files(&folder.path().join("sin-instalar")));
     let driver = other.registry().driver(StageKind::Detect).unwrap();
     let mut orchestrator = Orchestrator::new(with_confidence(0.3));
     orchestrator.register_shared(Arc::clone(driver));

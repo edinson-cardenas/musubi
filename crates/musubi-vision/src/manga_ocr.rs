@@ -36,10 +36,8 @@
 
 use std::path::Path;
 
-use sha2::{Digest, Sha256};
-
 use crate::known::{CheckError, KnownCase, Mismatch, REFERENCE, gray_planes, pattern};
-use crate::resource::LocalFile;
+use crate::resource;
 use crate::tensor::Dim::{Fixed, Free, UpTo};
 use crate::{
     Dim, ElementType, Input, Model, ModelError, ModelSpec, Provider, Runtime, Tensor, TensorSpec,
@@ -69,8 +67,7 @@ pub const VOCABULARY_ID: &str = "manga-ocr-vocabulary";
 pub const VOCABULARY_SHA256: &str =
     "344fbb6b8bf18c57839e924e2c9365434697e0227fac00b88bb4899b78aa594d";
 
-/// Lo que se lee del vocabulario como mucho: ocupa 24 KiB. De un archivo mayor solo se
-/// lee el principio y su huella no coincide.
+/// Lo que se lee del vocabulario como mucho: ocupa 24 KiB.
 const MAX_VOCABULARY_BYTES: u64 = 64 << 10;
 
 /// Versión del recorte, el preproceso, la descodificación y la confianza, con todas sus
@@ -212,13 +209,7 @@ pub fn open_decoder_step(
 
 /// Comprueba la huella del vocabulario y devuelve sus tokens, en orden.
 pub(crate) fn open_vocabulary(path: &Path) -> Result<Vec<String>, ModelError> {
-    let id = VOCABULARY_ID;
-    let bytes = LocalFile::open(path).and_then(|file| file.read(MAX_VOCABULARY_BYTES));
-    let bytes = bytes.map_err(|failure| failure.of(id))?;
-    if format!("{:x}", Sha256::digest(&bytes)) != VOCABULARY_SHA256 {
-        return Err(ModelError::FingerprintMismatch { id });
-    }
-    let text = String::from_utf8(bytes).map_err(|_| ModelError::FingerprintMismatch { id })?;
+    let text = resource::read_text(VOCABULARY_ID, path, MAX_VOCABULARY_BYTES, VOCABULARY_SHA256)?;
     Ok(text.lines().map(str::to_owned).collect())
 }
 

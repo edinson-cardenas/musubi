@@ -22,7 +22,7 @@ use crate::stages::{StageDriver, StageError, StageInput, StageOutcome};
 
 /// Ejecutor de `ocr` con un lector por idioma de origen.
 ///
-/// Los reales se registran con [`crate::Orchestrator::register_ocr`]. Si el idioma del
+/// Los reales se registran con [`crate::Orchestrator::register_models`]. Si el idioma del
 /// capítulo no tiene ninguno, la unidad queda pendiente
 /// ([`StageError::ModelUnavailable`]): nunca se usa el de otro idioma.
 ///

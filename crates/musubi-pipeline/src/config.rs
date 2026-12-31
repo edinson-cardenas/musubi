@@ -24,7 +24,7 @@ use std::num::NonZeroUsize;
 use musubi_domain::stages::translation::ProviderTarget;
 use musubi_domain::{Fingerprint, SourceLanguage, StageKind};
 use musubi_vision::detector::{DetectionSettings, TEXT_MASK_VERSION};
-use musubi_vision::{BUBBLE_SEG_VERSION, CLASSIFY_VERSION, PANELS_VERSION, manga_ocr};
+use musubi_vision::{BUBBLE_SEG_VERSION, CLASSIFY_VERSION, PANELS_VERSION, manga_ocr, paddle_ocr};
 
 /// Error de construcción de la configuración.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -243,7 +243,7 @@ impl PipelineConfig {
     }
 
     /// Ajustes con los que se buscan las cajas de una página. Son a la vez los
-    /// del detector que registra [`crate::Orchestrator::register_detector`] y,
+    /// del detector que registra [`crate::Orchestrator::register_models`] y,
     /// con la versión del algoritmo y la huella del modelo, los que entran en la
     /// huella de esa unidad de `detect`.
     pub const fn detection(&self) -> &DetectionSettings {
@@ -371,7 +371,10 @@ impl Default for PipelineConfig {
             versions,
             detection: DetectionSettings::default(),
             text_mask_version: TEXT_MASK_VERSION.to_owned(),
-            ocr_readers: BTreeMap::from([(SourceLanguage::Japanese, manga_ocr::identity())]),
+            ocr_readers: BTreeMap::from([
+                (SourceLanguage::Japanese, manga_ocr::identity()),
+                (SourceLanguage::English, paddle_ocr::identity()),
+            ]),
             stage_settings: BTreeMap::new(),
             typography: TypographyConfig::default(),
             limits: ConcurrencyLimits::default(),

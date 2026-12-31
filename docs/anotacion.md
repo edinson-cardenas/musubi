@@ -65,8 +65,9 @@ La exportación es una copia: lo que cambies después en Desktop no llega al cor
 **Transcripción.** Escribe los caracteres y la puntuación tal como aparecen, incluidos `…`, `！？` y `ー`.
 
 - No escribas el furigana.
-- No imites las columnas ni las líneas con espacios o saltos. En inglés, separa las palabras con un solo espacio.
-- La medición compara el texto en Unicode NFC. En japonés no cuenta los espacios ni los saltos. El criterio para el inglés se fija en S4.1.
+- No imites las columnas ni las líneas con espacios o saltos. En inglés, separa las palabras con un solo espacio. Si una palabra se parte con un guion al final de la línea, conserva el guion y pon un espacio detrás: `SOME- THING`. Es lo que escribe el lector, porque la imagen no distingue una palabra partida de `WELL-KNOWN`.
+- La medición compara el texto en Unicode NFC. En japonés no cuenta los espacios ni los saltos. En inglés, cada grupo de espacios, tabulaciones y saltos de línea equivale a un solo espacio, no se cuentan los del principio ni los del final, y un espacio de más o de menos entre palabras es un error. También lo es confundir mayúsculas y minúsculas: escribe las que se ven.
+- En inglés no importa la forma de algunos signos: `…` equivale a `...`, las comillas y los apóstrofos curvos (`“ ” ‘ ’`) a los rectos y cada raya (`–`, `—`, `―`) a un guion. Un signo que falta, sobra o es otro sí es un error. En japonés se decide en S3.6.
 - «No tiene texto» significa que lo has mirado y no hay nada que transcribir. Un campo vacío significa que falta hacerlo.
 
 ### Qué cuenta en cada medición (S3.6)

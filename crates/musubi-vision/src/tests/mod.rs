@@ -7,6 +7,7 @@ mod constants;
 mod detections;
 mod detector;
 mod engine;
+mod english;
 mod files;
 mod known;
 mod lazy;
@@ -15,6 +16,7 @@ mod ocr;
 mod outline;
 mod panels;
 mod resize;
+mod strokes;
 mod tensors;
 mod text_mask;
 mod window;
@@ -24,7 +26,7 @@ use std::num::NonZeroU16;
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
-use crate::{Model, Provider, Runtime, comic_detector, manga_ocr};
+use crate::{Model, Provider, Runtime, comic_detector, manga_ocr, paddle_ocr};
 
 const THREADS: NonZeroU16 = NonZeroU16::new(4).unwrap();
 
@@ -71,4 +73,18 @@ static DECODER_STEP: LazyLock<Model> = LazyLock::new(|| {
         Provider::Cpu,
         &CROSS_KV,
     ))
+});
+
+static LINE_DETECTOR: LazyLock<Model> = LazyLock::new(|| {
+    let path = installed(paddle_ocr::LINE_DETECTOR.id);
+    ready(paddle_ocr::open_line_detector(
+        &RUNTIME,
+        &path,
+        Provider::Cpu,
+    ))
+});
+
+static RECOGNIZER: LazyLock<Model> = LazyLock::new(|| {
+    let path = installed(paddle_ocr::RECOGNIZER.id);
+    ready(paddle_ocr::open_recognizer(&RUNTIME, &path, Provider::Cpu))
 });

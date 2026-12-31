@@ -24,6 +24,16 @@ pub(crate) fn crop(bbox: Rect, page: PixelSize) -> Option<PixelRect> {
     PixelRect::new(PixelPoint { x, y }, PixelSize::new(width, height).ok()?).ok()
 }
 
+/// Los que cubre la caja con un margen en cada lado, como fracción de su lado menor. `None`
+/// si la caja no toca la página, aunque el margen sí.
+pub(crate) fn crop_with_margin(bbox: Rect, page: PixelSize, margin: f32) -> Option<PixelRect> {
+    crop(bbox, page)?;
+    let margin = bbox.width().min(bbox.height()) * margin;
+    let (x, y) = (bbox.x() - margin, bbox.y() - margin);
+    let (width, height) = (bbox.width() + 2.0 * margin, bbox.height() + 2.0 * margin);
+    crop(Rect::new(x, y, width, height).ok()?, page)
+}
+
 /// Luminancia de un píxel gris o RGB.
 pub(crate) fn luma(pixel: &[u8]) -> u8 {
     match *pixel {

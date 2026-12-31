@@ -55,10 +55,11 @@ pub(crate) fn region_issues(planner: &Planner<'_>, region: &TextRegion) -> BTree
 }
 
 /// Confianza desde la que se da por buena la lectura de una onomatopeya. Es provisional:
-/// se eligió viendo todas las muestras, que eran textos dibujados y no páginas reales, y
-/// se calibra en S3.6. No detecta un kanji cambiado por otro parecido ni una caja que
-/// incluya texto vecino. Cambiarla deja obsoleto el guion solo si alguna lectura pasa de
-/// dudosa a buena o al revés.
+/// se eligió con textos japoneses dibujados, no con páginas reales, y se calibra en S3.6. Al
+/// inglés se le aplica el mismo sin haberlo medido, y su lector calcula la confianza de
+/// otra forma. No detecta un kanji cambiado por otro parecido ni una caja que incluya texto
+/// vecino. Cambiarla deja obsoleto el guion solo si alguna lectura pasa de dudosa a buena o
+/// al revés.
 pub(crate) const MIN_SFX_CONFIDENCE: f32 = 0.85;
 
 /// Onomatopeya cuya lectura espera a que el editor la confirme o la corrija (§6.4).
