@@ -128,6 +128,22 @@ fn each_failure_says_what_to_do_without_paths_or_addresses() {
     }
 }
 
+/// Un fallo de verdad se explica aunque se hubiera pedido cancelar.
+#[test]
+fn a_real_failure_is_explained_even_if_cancelling_was_asked_for() {
+    let (_directory, folder) = workspace();
+    let cancel = CancellationToken::new();
+    let source = |_: Download<'_>| -> Result<Body, InstallError> {
+        cancel.cancel();
+        Err(InstallError::new(InstallFailure::Connection, "sin red"))
+    };
+    let error = install_from(&folder, source, &cancel, |_| {}).unwrap_err();
+    assert_eq!(error.code, ErrorCode::Install);
+    assert_eq!(error, CommandError::install(InstallFailure::Connection));
+    // Si aun así terminó bien, cuenta como cancelado.
+    assert!(unless_cancelled::<()>(Ok(()), &cancel).unwrap().is_none());
+}
+
 /// La conexión se corta a mitad.
 struct Failing;
 
