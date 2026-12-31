@@ -28,6 +28,7 @@
 //! `a_repeated_migration_always_fails`.
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use rusqlite::config::DbConfig;
@@ -961,17 +962,45 @@ fn schema_rows(connection: &Connection) -> Result<Vec<SchemaRow>, StoreError> {
     Ok(rows)
 }
 
+/// Esquema que crean las migraciones hasta `version` en una base en memoria.
+///
+/// Solo depende de las constantes del binario, así que se calcula una vez por
+/// proceso: repetir las migraciones en cada apertura es lento. Un fallo no se
+/// guarda. Dos hilos pueden calcularlo a la vez, con el mismo resultado.
+fn reference_rows(kind: DatabaseKind, version: i64) -> Result<&'static [SchemaRow], StoreError> {
+    type Reference = OnceLock<Vec<SchemaRow>>;
+    static PROJECT: [Reference; PROJECT_MIGRATIONS.len()] =
+        [const { OnceLock::new() }; PROJECT_MIGRATIONS.len()];
+    static SERIES: [Reference; SERIES_MIGRATIONS.len()] =
+        [const { OnceLock::new() }; SERIES_MIGRATIONS.len()];
+
+    let references: &'static [Reference] = match kind {
+        DatabaseKind::Project => &PROJECT,
+        DatabaseKind::Series => &SERIES,
+    };
+    let target = usize::try_from(version).map_err(|_| StoreError::Migration)?;
+    let reference = target
+        .checked_sub(1)
+        .and_then(|index| references.get(index))
+        .ok_or(StoreError::Migration)?;
+    if let Some(rows) = reference.get() {
+        return Ok(rows);
+    }
+    let mut connection = Connection::open_in_memory()?;
+    Migrations::from_slice(kind.migrations()).to_version(&mut connection, target)?;
+    let rows = schema_rows(&connection)?;
+    Ok(reference.get_or_init(|| rows))
+}
+
 /// Compara tablas, índices y disparadores con los que crean las
-/// migraciones hasta `version` en una base en memoria.
+/// migraciones hasta `version`.
 fn check_schema(
     connection: &Connection,
     kind: DatabaseKind,
     version: i64,
 ) -> Result<(), StoreError> {
-    let target = usize::try_from(version).map_err(|_| StoreError::Migration)?;
-    let mut reference = Connection::open_in_memory()?;
-    Migrations::from_slice(kind.migrations()).to_version(&mut reference, target)?;
-    if schema_rows(connection)? == schema_rows(&reference)? {
+    let reference = reference_rows(kind, version)?;
+    if schema_rows(connection)? == reference {
         Ok(())
     } else {
         Err(StoreError::SchemaMismatch { expected: kind })
@@ -1161,6 +1190,89 @@ mod tests {
                 expected: DatabaseKind::Project
             })
         );
+    }
+
+    /// La referencia guardada no sustituye la comparación: cada base se compara
+    /// con la de su tipo y su versión, vaya antes o después de otra correcta.
+    #[test]
+    fn every_base_is_compared_with_the_reference_of_its_kind_and_version() {
+        let base = |kind: DatabaseKind, version: usize| {
+            let mut connection = Connection::open_in_memory().unwrap();
+            Migrations::from_slice(kind.migrations())
+                .to_version(&mut connection, version)
+                .unwrap();
+            connection
+        };
+        let project = base(DatabaseKind::Project, 1);
+        let series = base(DatabaseKind::Series, 1);
+        let next = base(DatabaseKind::Project, 2);
+        let tampered = base(DatabaseKind::Project, 1);
+        tampered
+            .execute_batch("CREATE VIEW extra AS SELECT 1")
+            .unwrap();
+        let mismatch = |expected| Err(StoreError::SchemaMismatch { expected });
+        for _ in 0..2 {
+            for (connection, kind, version, expected) in [
+                (&project, DatabaseKind::Project, 1, Ok(())),
+                (&series, DatabaseKind::Series, 1, Ok(())),
+                (&next, DatabaseKind::Project, 2, Ok(())),
+                (
+                    &tampered,
+                    DatabaseKind::Project,
+                    1,
+                    mismatch(DatabaseKind::Project),
+                ),
+                (
+                    &next,
+                    DatabaseKind::Project,
+                    1,
+                    mismatch(DatabaseKind::Project),
+                ),
+                (
+                    &project,
+                    DatabaseKind::Series,
+                    1,
+                    mismatch(DatabaseKind::Series),
+                ),
+            ] {
+                assert_eq!(check_schema(connection, kind, version), expected);
+            }
+        }
+    }
+
+    /// La referencia sale de las migraciones, no de la primera base que se abre.
+    /// Es común a todo el proceso, así que se usa la versión 3 de `Project`, que
+    /// ninguna otra prueba unitaria compara.
+    #[test]
+    fn a_tampered_base_opened_first_does_not_become_the_reference() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        Migrations::from_slice(PROJECT_MIGRATIONS)
+            .to_version(&mut connection, 3)
+            .unwrap();
+        connection
+            .execute_batch("CREATE VIEW extra AS SELECT 1")
+            .unwrap();
+        assert_eq!(
+            check_schema(&connection, DatabaseKind::Project, 3),
+            Err(StoreError::SchemaMismatch {
+                expected: DatabaseKind::Project
+            })
+        );
+        connection.execute_batch("DROP VIEW extra").unwrap();
+        assert_eq!(check_schema(&connection, DatabaseKind::Project, 3), Ok(()));
+    }
+
+    #[test]
+    fn a_version_without_migrations_has_no_reference() {
+        for kind in [DatabaseKind::Project, DatabaseKind::Series] {
+            for version in [-1, 0, kind.schema_version() + 1] {
+                assert_eq!(
+                    reference_rows(kind, version),
+                    Err(StoreError::Migration),
+                    "{kind:?} {version}"
+                );
+            }
+        }
     }
 
     #[test]
