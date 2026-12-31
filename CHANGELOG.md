@@ -19,7 +19,9 @@ Desde la consola:
 
 En la aplicación:
 
-- Marcar y corregir los textos, las viñetas, su orden y el texto original de un proyecto ya creado.
+- Crear un proyecto con una carpeta de imágenes, ver cómo avanza la importación, cancelarla y completarla después.
+- Pantalla de Páginas, con todo el capítulo, y pasos para ir de Páginas a Globos.
+- Marcar y corregir los textos, las viñetas, su orden y el texto original.
 - Deshacer y rehacer, también después de cerrar.
 - Pantalla de Globos nueva, con los pasos del capítulo, miniaturas de las páginas, el recorrido de lectura dibujado y la opción de ocultar capas y paneles.
 - Inicio nuevo, con los proyectos recientes, buscador y la versión de Musubi.

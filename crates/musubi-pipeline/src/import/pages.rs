@@ -63,13 +63,14 @@ pub(super) fn load(
 
 /// Importa las páginas de `entries` y deja cada una confirmada o fallida. Un
 /// error del almacén o la cancelación detienen las que faltan y conservan lo
-/// confirmado.
+/// confirmado. Llama a `on_page` después de guardar cada una.
 pub(super) fn import_pages(
     project: &mut Project,
     origin: &dyn OpenedSource,
     entries: Vec<Entry>,
     limits: ConcurrencyLimits,
     cancel: &CancellationToken,
+    mut on_page: impl FnMut(),
 ) -> Result<(), PipelineError> {
     let publisher = project.publisher()?;
     let importer = Importer {
@@ -92,6 +93,7 @@ pub(super) fn import_pages(
         drop(sender);
         for (slot, outcome) in results {
             record(project, &command, &slot, &outcome?, cancel)?;
+            on_page();
         }
         Ok(())
     })

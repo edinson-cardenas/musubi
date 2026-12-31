@@ -152,6 +152,15 @@ pub struct NoticedPage {
     pub notices: PageNotices,
 }
 
+/// Por dónde va una importación.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImportProgress {
+    /// Páginas confirmadas o fallidas, también las que ya estaban confirmadas.
+    pub settled: usize,
+    /// Páginas de la entrada.
+    pub total: usize,
+}
+
 /// Proyecto que devuelve [`Orchestrator::import_project`].
 #[derive(Debug)]
 pub struct ImportedProject {
@@ -166,6 +175,22 @@ pub struct ImportedProject {
 }
 
 impl Orchestrator {
+    /// Páginas que tiene una entrada, sin leer sus imágenes. Falla por lo mismo
+    /// que haría fallar la importación antes de crear nada.
+    pub fn count_input_pages(
+        &self,
+        input: &Path,
+        cancel: &CancellationToken,
+    ) -> Result<usize, PipelineError> {
+        let request = IngestRequest {
+            source: source_of(input),
+            options: IngestOptions::default(),
+        };
+        let ingestor = self.registry().ingestor();
+        let origin = ingestor.open(&request, &|| cancel.is_cancelled())?;
+        Ok(origin.pages().len())
+    }
+
     /// Crea el proyecto o, si ya existe, comprueba que sea el que se pide e
     /// importa las páginas que le falten.
     ///
@@ -202,6 +227,52 @@ impl Orchestrator {
         cancel: &CancellationToken,
         on_reused_series: impl FnOnce(),
     ) -> Result<ImportedProject, PipelineError> {
+        self.import_project_with_progress(request, cancel, on_reused_series, |_| ())
+    }
+
+    /// Como [`Self::import_project`], y llama a `on_progress` al empezar con las
+    /// páginas y después de confirmar cada una o su fallo, siempre desde este
+    /// hilo. Si ya estaban todas, no lo llama.
+    pub fn import_project_with_progress(
+        &self,
+        request: &ImportRequest,
+        cancel: &CancellationToken,
+        on_reused_series: impl FnOnce(),
+        on_progress: impl FnMut(ImportProgress),
+    ) -> Result<ImportedProject, PipelineError> {
+        let on_created = |reused_series| {
+            if reused_series {
+                on_reused_series();
+            }
+        };
+        self.import(request, cancel, true, on_created, on_progress)
+    }
+
+    /// Como [`Self::import_project_with_progress`], pero solo crea. Si ya hay un
+    /// proyecto, también si otro programa se adelanta, devuelve
+    /// [`PipelineError::ProjectExists`] sin importar nada en él.
+    ///
+    /// Llama a `on_created` en cuanto el proyecto existe, con si usa una serie
+    /// que ya había. Un error posterior lo deja guardado y se puede completar.
+    pub fn create_project(
+        &self,
+        request: &ImportRequest,
+        cancel: &CancellationToken,
+        on_created: impl FnOnce(bool),
+        on_progress: impl FnMut(ImportProgress),
+    ) -> Result<ImportedProject, PipelineError> {
+        self.import(request, cancel, false, on_created, on_progress)
+    }
+
+    /// `complete` admite un proyecto que ya existe.
+    fn import(
+        &self,
+        request: &ImportRequest,
+        cancel: &CancellationToken,
+        complete: bool,
+        on_created: impl FnOnce(bool),
+        mut on_progress: impl FnMut(ImportProgress),
+    ) -> Result<ImportedProject, PipelineError> {
         let _span = tracing::debug_span!("pipeline.import").entered();
         let directory = path::absolute(&request.project)?;
         let series_path = path::absolute(match &request.series {
@@ -212,14 +283,17 @@ impl Orchestrator {
             return Err(OptionsError::SeriesInsideProject.into());
         }
         let existing = existing_project(&directory)?;
-        let complete = match &existing {
+        if !complete && existing.is_some() {
+            return Err(PipelineError::ProjectExists);
+        }
+        let is_whole = match &existing {
             Some(project) => {
                 check_identity(project, request)?;
                 is_complete(&project.import_slots()?)
             }
             None => false,
         };
-        if !complete && let Some(from) = request.from.filter(|from| *from > StageKind::Detect) {
+        if !is_whole && let Some(from) = request.from.filter(|from| *from > StageKind::Detect) {
             return Err(OptionsError::DetectionRequired { from }.into());
         }
         let ingest = IngestRequest {
@@ -237,11 +311,16 @@ impl Orchestrator {
         // `new_series` solo se sabe si esta petición creó el proyecto.
         let (mut project, new_series) = match existing {
             Some(project) => (project, None),
-            None => create(&directory, &series_path, request)?,
+            None => {
+                let (project, new_series) = create(&directory, &series_path, request)?;
+                match new_series {
+                    Some(is_new) => on_created(request.series.is_none() && !is_new),
+                    None if complete => check_identity(&project, request)?,
+                    None => return Err(PipelineError::ProjectExists),
+                }
+                (project, new_series)
+            }
         };
-        if request.series.is_none() && new_series == Some(false) {
-            on_reused_series();
-        }
         let _span = tracing::debug_span!("pipeline.import.pages", chapter = %project.chapter()?.id)
             .entered();
         let slots = slots_for(&mut project, sources.len())?;
@@ -259,7 +338,15 @@ impl Orchestrator {
         if !missing.is_empty() {
             remove_leftovers(&mut project)?;
             let limits = self.config().limits();
-            pages::import_pages(&mut project, origin, missing, limits, cancel)?;
+            let mut progress = ImportProgress {
+                settled: sources.len() - missing.len(),
+                total: sources.len(),
+            };
+            on_progress(progress);
+            pages::import_pages(&mut project, origin, missing, limits, cancel, || {
+                progress.settled += 1;
+                on_progress(progress);
+            })?;
             check_cancelled(cancel)?;
         }
 
@@ -330,8 +417,10 @@ fn create(
             for _ in 0..200 {
                 match existing_project(directory) {
                     Ok(Some(project)) => {
-                        check_identity(&project, request)?;
-                        return Ok((project, None));
+                        // Puede ser el de esta petición, que no se pudo abrir
+                        // justo después de publicarlo.
+                        let is_ours = project.chapter()?.id == chapter.id;
+                        return Ok((project, is_ours.then_some(!reused)));
                     }
                     Ok(None) => {}
                     Err(_) => {}
@@ -430,6 +519,17 @@ pub fn default_series_path(project: &Path) -> Result<PathBuf, PipelineError> {
     let name = directory.file_name().ok_or(OptionsError::ProjectName)?;
     let name = without_suffix(&name.to_string_lossy(), PROJECT_EXTENSION);
     Ok(directory.with_file_name(format!("{name}{SERIES_EXTENSION}")))
+}
+
+/// Idiomas con los que se importó un proyecto: los que hay que indicar para
+/// completarlo.
+pub fn project_languages(
+    project: &Project,
+) -> Result<(SourceLanguage, TargetLanguage), PipelineError> {
+    let chapter = project.chapter()?;
+    let series = project.applied_series()?;
+    let style = series.series().style.for_chapter(&chapter.style);
+    Ok((chapter.source_language, style.target))
 }
 
 /// Quita una extensión sin distinguir mayúsculas, salvo que sea todo el
@@ -540,16 +640,15 @@ fn series_name(path: &Path) -> String {
 // -- Comparación -----------------------------------------------------------
 
 fn check_identity(project: &Project, request: &ImportRequest) -> Result<(), PipelineError> {
-    let chapter = project.chapter()?;
-    if chapter.source_language != request.source_language {
+    let (source, target) = project_languages(project)?;
+    if source != request.source_language {
         return Err(ProjectMismatch::SourceLanguage.into());
     }
-    let series = project.applied_series()?;
-    if series.series().style.for_chapter(&chapter.style).target != request.target_language {
+    if target != request.target_language {
         return Err(ProjectMismatch::TargetLanguage.into());
     }
     if let Some(path) = &request.series
-        && open_series(path)?.series().id != chapter.series_id
+        && open_series(path)?.series().id != project.chapter()?.series_id
     {
         return Err(ProjectMismatch::Series.into());
     }

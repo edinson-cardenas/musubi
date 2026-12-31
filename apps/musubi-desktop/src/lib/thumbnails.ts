@@ -1,6 +1,8 @@
-/** Tamaño máximo de una miniatura, en píxeles: el doble del que se ve. */
-const WIDTH = 208;
-const HEIGHT = 440;
+/** Tamaño máximo de una miniatura, en píxeles. */
+export interface Limit {
+  width: number;
+  height: number;
+}
 
 type Show = (thumbnail: ImageBitmap) => void;
 
@@ -15,7 +17,7 @@ export class Thumbnails {
   readonly #waiting = new Map<string, Show>();
   #working = false;
 
-  constructor(make: (image: string) => Promise<ImageBitmap> = shrink) {
+  constructor(make: (image: string) => Promise<ImageBitmap>) {
     this.#make = make;
   }
 
@@ -45,13 +47,14 @@ export class Thumbnails {
   }
 }
 
-async function shrink(source: string): Promise<ImageBitmap> {
+/** Reduce una página para que quepa en `limit`. */
+export async function shrink(source: string, limit: Limit): Promise<ImageBitmap> {
   const image = new Image();
   image.src = source;
   try {
     await image.decode();
     const { naturalWidth, naturalHeight } = image;
-    const scale = Math.min(1, WIDTH / naturalWidth, HEIGHT / naturalHeight);
+    const scale = Math.min(1, limit.width / naturalWidth, limit.height / naturalHeight);
     return await createImageBitmap(image, {
       resizeWidth: Math.max(1, Math.round(naturalWidth * scale)),
       resizeHeight: Math.max(1, Math.round(naturalHeight * scale)),

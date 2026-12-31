@@ -1,7 +1,10 @@
 //! Errores que recibe la interfaz. Ninguno contiene rutas, nombres de archivo,
 //! texto editorial ni detalles internos (§3.2).
 
-use musubi_pipeline::{OpenFailure, PageImageFailure, PipelineError, StoreError};
+use musubi_pipeline::{
+    IngestFailure, OpenFailure, OptionsError, PageImageFailure, PipelineError, ProjectMismatch,
+    StoreError,
+};
 use serde::Serialize;
 use ts_rs::TS;
 
@@ -23,6 +26,10 @@ pub enum ErrorCode {
     /// Otro programa ocupa el proyecto o el portapapeles. Puede funcionar más
     /// tarde.
     Busy,
+    /// La carpeta de imágenes elegida no sirve para esa importación.
+    Import,
+    /// El proyecto se creó, pero no se pudo abrir.
+    Unopened,
     /// Falló el disco o el proyecto está dañado.
     Storage,
     Internal,
@@ -75,6 +82,29 @@ impl CommandError {
         )
     }
 
+    /// Este error impidió abrir un proyecto recién creado. Lo que había que
+    /// contar de su importación solo se puede decir aquí. `incomplete`: le
+    /// faltan páginas.
+    pub fn unopened(self, incomplete: bool, reused_series: bool) -> Self {
+        let mut hint = format!("{} Ábrelo después con «Abrir un proyecto».", self.message);
+        if incomplete {
+            hint.push_str(" Le faltan páginas: complétalas en Páginas.");
+        }
+        if reused_series {
+            hint.push_str(" Usa la serie que ya había junto a él con su mismo nombre.");
+        }
+        Self::new(
+            ErrorCode::Unopened,
+            "El proyecto está guardado, pero no se pudo abrir.",
+        )
+        .with_hint(hint)
+    }
+
+    pub fn taken() -> Self {
+        Self::rejected("Ya hay un proyecto o una carpeta con ese nombre.")
+            .with_hint("Usa otro nombre o guárdalo en otra carpeta.")
+    }
+
     pub fn forgotten() -> Self {
         Self::new(ErrorCode::Open, "Ese proyecto ya no está en la lista.")
             .with_hint("Ábrelo desde su carpeta.")
@@ -123,6 +153,16 @@ impl CommandError {
             .with_hint("Espera a que termine e inténtalo de nuevo.")
     }
 
+    pub fn storage() -> Self {
+        Self::new(
+            ErrorCode::Storage,
+            "No se pudo leer o escribir en la carpeta del proyecto.",
+        )
+        .with_hint(
+            "Comprueba que el disco esté conectado, que tenga espacio y que puedas escribir en él.",
+        )
+    }
+
     pub fn clipboard_busy() -> Self {
         Self::new(
             ErrorCode::Busy,
@@ -141,10 +181,17 @@ impl From<PipelineError> for CommandError {
     fn from(error: PipelineError) -> Self {
         match error {
             PipelineError::OpenProject(failure) => open_failure(failure),
+            PipelineError::ProjectExists => Self::taken(),
             PipelineError::Store(error) | PipelineError::Element { error, .. } => error.into(),
             PipelineError::PageImage(failure) => page_image(failure),
             PipelineError::UnstableSnapshot => Self::busy(),
-            PipelineError::Project { .. } => storage(),
+            PipelineError::Project { .. } => Self::storage(),
+            PipelineError::Ingest(failure) => ingest_failure(&failure),
+            PipelineError::Mismatch(mismatch) => project_mismatch(&mismatch),
+            PipelineError::OpenSeries(failure) => series_failure(failure),
+            PipelineError::InvalidOptions(OptionsError::ProjectName) => {
+                Self::rejected("Escribe un nombre para el proyecto.")
+            }
             _ => Self::internal(),
         }
     }
@@ -168,7 +215,7 @@ impl From<StoreError> for CommandError {
             StoreError::ProjectInUse => Self::busy(),
             // SQLITE_BUSY y SQLITE_LOCKED: el código primario es el byte bajo.
             StoreError::Database { code } if matches!(code & 0xff, 5 | 6) => Self::busy(),
-            StoreError::Io { .. } | StoreError::Database { .. } => storage(),
+            StoreError::Io { .. } | StoreError::Database { .. } => Self::storage(),
             StoreError::MissingAsset | StoreError::CorruptAsset | StoreError::InvalidAsset => {
                 Self::new(
                     ErrorCode::Storage,
@@ -204,14 +251,80 @@ fn page_image(failure: PageImageFailure) -> CommandError {
     CommandError::new(ErrorCode::Storage, message).with_hint(hint)
 }
 
-fn storage() -> CommandError {
-    CommandError::new(
-        ErrorCode::Storage,
-        "No se pudo leer o escribir en la carpeta del proyecto.",
+/// Por qué no sirve la carpeta de imágenes.
+fn ingest_failure(failure: &IngestFailure) -> CommandError {
+    let (message, hint) = match failure {
+        IngestFailure::NoPages => (
+            "En esa carpeta no hay páginas.".to_owned(),
+            "Elige la carpeta que tiene dentro las imágenes PNG, JPG o WEBP del capítulo.",
+        ),
+        IngestFailure::UnsupportedImages { .. } => (
+            format!("No se cambió nada: {failure}."),
+            "Convierte esas imágenes a PNG, JPG o WEBP, sustituye los enlaces por copias o saca de \
+             la carpeta lo que no sea una página.",
+        ),
+        IngestFailure::Page { page, .. } => (
+            format!(
+                "No se pudo comprobar la página {}, que ya está importada.",
+                page.number
+            ),
+            "No se cambió nada. Comprueba que ningún programa tenga abierto su archivo y que \
+             puedas leerlo.",
+        ),
+        // Desktop no importa PDF.
+        IngestFailure::ReadInput | IngestFailure::Pdf(_) => (
+            "No se pudo leer la carpeta de las páginas.".to_owned(),
+            "Comprueba que exista, que su disco esté conectado y que puedas abrirla.",
+        ),
+    };
+    CommandError::new(ErrorCode::Import, message).with_hint(hint)
+}
+
+/// Por qué una carpeta no puede completar el proyecto.
+fn project_mismatch(mismatch: &ProjectMismatch) -> CommandError {
+    let message = match mismatch {
+        ProjectMismatch::PageCount { project, input } => {
+            let pages = if *input == 1 { "página" } else { "páginas" };
+            format!("La carpeta tiene {input} {pages} y el proyecto, {project}.")
+        }
+        ProjectMismatch::Page { page } => format!(
+            "La página {} de la carpeta no es la que ya estaba importada.",
+            page.number
+        ),
+        ProjectMismatch::SourceLanguage
+        | ProjectMismatch::TargetLanguage
+        | ProjectMismatch::Series => "El proyecto cambió mientras se importaba.".to_owned(),
+    };
+    CommandError::new(ErrorCode::Import, message).with_hint(
+        "No se cambió nada. Elige la carpeta con la que se creó el proyecto. Puedes sustituir los \
+         archivos de las páginas que faltan, pero no los demás.",
     )
-    .with_hint(
-        "Comprueba que el disco esté conectado, que tenga espacio y que puedas escribir en él.",
-    )
+}
+
+/// La serie es un archivo que está junto al proyecto y se llama como él.
+fn series_failure(failure: OpenFailure) -> CommandError {
+    let (message, hint) = match failure {
+        OpenFailure::InUse => (
+            "Otro programa está usando la serie que hay con ese nombre.",
+            "Espera a que termine e inténtalo de nuevo.",
+        ),
+        OpenFailure::NewerVersion => (
+            "La serie que hay con ese nombre la guardó una versión posterior de Musubi.",
+            "Actualiza Musubi o usa otro nombre.",
+        ),
+        OpenFailure::OrphanedFiles => (
+            "Junto al proyecto quedan restos de otra serie con ese nombre.",
+            "Usa otro nombre o guárdalo en otra carpeta.",
+        ),
+        OpenFailure::Missing
+        | OpenFailure::NotMusubi
+        | OpenFailure::Damaged
+        | OpenFailure::Unreadable { .. } => (
+            "La serie que hay con ese nombre no se puede usar.",
+            "Usa otro nombre o guárdalo en otra carpeta.",
+        ),
+    };
+    CommandError::new(ErrorCode::Open, message).with_hint(hint)
 }
 
 fn open_failure(failure: OpenFailure) -> CommandError {

@@ -1,11 +1,13 @@
 import type {
   Bounds,
   CommandError,
+  DraftView,
   EditRequest,
   EditResult,
   Geometry,
   HistoryStep,
   HomeView,
+  ImportView,
   PageEdit,
   PageView,
   PanelView,
@@ -93,7 +95,7 @@ export class FakeBackend implements Backend {
     await this.choosing;
     const error = this.openErrors.shift();
     if (error) throw error;
-    return this.#project();
+    return this.project();
   }
 
   async forgetRecent(): Promise<RecentProject[]> {
@@ -102,22 +104,51 @@ export class FakeBackend implements Backend {
 
   async chooseProject(): Promise<ProjectView | null> {
     await this.choosing;
-    return this.cancelled ? null : this.#project();
+    return this.cancelled ? null : this.project();
   }
 
-  #project(): ProjectView {
+  project(): ProjectView {
     const pages = [...this.saved].map(([id, { number }]) => ({
       id,
       number,
       regions: 0,
       panels: 0,
       image: `imagen-${number}`,
+      size: { width: 400, height: 600 },
+      notice: null,
       unavailable: null,
     }));
     const unavailable = { reason: "Falta", recovery: "repeat" as const };
-    const missing = { id: "falta", number: 3, regions: 0, panels: 0, image: null, unavailable };
+    const missing = {
+      id: "falta",
+      number: 3,
+      regions: 0,
+      panels: 0,
+      image: null,
+      size: null,
+      notice: null,
+      unavailable,
+    };
     return { name: "cap01", sourceLanguage: "ja", pages: [...pages, missing], synced: this.synced };
   }
+
+  async choosePages(): Promise<DraftView | null> {
+    return null;
+  }
+
+  async chooseDestination(): Promise<DraftView | null> {
+    return null;
+  }
+
+  async createProject(): Promise<ImportView | null> {
+    return null;
+  }
+
+  async completeImport(): Promise<ImportView | null> {
+    return null;
+  }
+
+  async cancelImport() {}
 
   async closeProject() {}
 

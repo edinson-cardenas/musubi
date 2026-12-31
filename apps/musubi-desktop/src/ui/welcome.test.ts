@@ -10,8 +10,10 @@ const render = (version: string | null, recents: RecentProject[] | null) =>
       version,
       recents,
       opening: false,
+      locked: false,
       error: null,
       onOpen: () => {},
+      onCreate: () => {},
       onForget: () => {},
     }),
   );
@@ -27,7 +29,7 @@ it("el título se llama Musubi aunque sea un dibujo", () => {
 
 it("la lista vacía lo dice solo cuando se ha leído", () => {
   expect(render("0.1.0", null)).not.toContain("Aquí aparecerán");
-  expect(render("0.1.0", [])).toContain("Aquí aparecerán los proyectos que abras.");
+  expect(render("0.1.0", [])).toContain("Aquí aparecerán los proyectos que crees o abras.");
 });
 
 it("cada proyecto dice cuál es y tiene un botón para quitarlo", () => {

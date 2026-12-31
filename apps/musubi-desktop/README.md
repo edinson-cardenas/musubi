@@ -1,8 +1,8 @@
 # Musubi Desktop
 
-Aplicación de escritorio con Tauri 2 y React. Por ahora es el anotador del
-Sprint 2: abre un proyecto creado con `musubi run` y marca sus regiones, viñetas
-y textos.
+Aplicación de escritorio con Tauri 2 y React. Por ahora crea proyectos con una
+carpeta de imágenes, abre los que ya existen y marca sus regiones, viñetas y
+textos.
 
 Hace falta Windows con WebView2, Node 24 o posterior y el Rust que fija
 `rust-toolchain.toml`. Las órdenes se ejecutan en esta carpeta.
@@ -16,10 +16,12 @@ npm run tauri -- dev
 
 En una compilación de depuración, `MUSUBI_DESKTOP_PROJECT` indica la carpeta
 `.musubi` que abre el botón «Abrir un proyecto», sin mostrar el selector.
+`MUSUBI_DESKTOP_PAGES` y `MUSUBI_DESKTOP_DESTINATION` hacen lo mismo con la
+carpeta de las imágenes y la de destino de un proyecto nuevo.
 `MUSUBI_DESKTOP_DEBUG_PORT` abre las herramientas de desarrollo de WebView2 en
 ese puerto y `MUSUBI_DESKTOP_PROFILE` elige la carpeta de su perfil, donde
 también quedan los proyectos recientes. La versión
-de publicación no lee ninguna de las tres.
+de publicación no lee ninguna de ellas.
 
 | Orden | Qué hace |
 | --- | --- |

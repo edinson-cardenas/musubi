@@ -7,14 +7,16 @@ import {
   useSyncExternalStore,
 } from "react";
 import { flushSync } from "react-dom";
-import { backend, finishClosing, keepOpen, onCloseRequested } from "./backend";
+import { backend, finishClosing, keepOpen, onCloseRequested, onImportStep } from "./backend";
 import type { CommandError, HomeView, Point, RegionKind, Shape } from "./generated/types";
 import { addPoint, draftProblem, PROBLEMS, removeLast, removeVertex } from "./lib/contour";
 import { contourShape } from "./lib/geometry";
+import { Importer } from "./lib/importer";
 import { ALL_LAYERS, layersFor, textProgress } from "./lib/layers";
 import { Leaving } from "./lib/leaving";
 import { type Session, toCommandError } from "./lib/session";
 import { type Action, actionFor, isControl, isTyping, type Tool } from "./lib/shortcuts";
+import type { Screen } from "./lib/steps";
 import { fit, scaleFor, type Size, type Viewport, zoomLevel, zoomTo } from "./lib/viewport";
 import { Canvas, type CanvasHandle } from "./ui/Canvas";
 import { Dialog, type Question } from "./ui/Dialog";
@@ -22,7 +24,9 @@ import type { TextFieldHandle } from "./ui/Fields";
 import { Inspector } from "./ui/Inspector";
 import { LayerPicker } from "./ui/Layers";
 import { Messages } from "./ui/Messages";
+import { ImportProgress, NewProject } from "./ui/NewProject";
 import { PageList } from "./ui/PageList";
+import { Pages } from "./ui/Pages";
 import { StatusBar } from "./ui/StatusBar";
 import { Toolbar } from "./ui/Toolbar";
 import { TopBar } from "./ui/TopBar";
@@ -62,6 +66,11 @@ export function App({ session }: { session: Session }) {
   const [announcement, setAnnouncement] = useState("");
   const [home, setHome] = useState<HomeView | null>(null);
   const [homeError, setHomeError] = useState<CommandError | null>(null);
+  const [importer] = useState(() => new Importer(backend, session));
+  const importing = useSyncExternalStore(importer.subscribe, importer.snapshot);
+  /** Pantalla a la que se ha ido. Sin ella, la de entrada del proyecto. */
+  const [visited, setVisited] = useState<Screen | null>(null);
+  const screen = visited ?? state.entry;
   const canvas = useRef<CanvasHandle>(null);
   const textField = useRef<TextFieldHandle>(null);
   /** Se está terminando de guardar para salir de la página. */
@@ -214,10 +223,27 @@ export function App({ session }: { session: Session }) {
     if (id !== page?.id && (await leaving.leave())) await session.show(id);
   };
   const open = async (recent?: number) => {
+    importer.dismiss();
     if (await leaving.leave()) await session.open(recent);
   };
   const close = async () => {
-    if (await leaving.leave()) await session.close();
+    if (!(await leaving.leave())) return;
+    await session.close();
+    if (session.snapshot().project) return;
+    importer.dismiss();
+    setVisited(null);
+  };
+  /** Cambia de pantalla. Antes termina lo que esté a medias en la página. */
+  const go = async (next: Screen) => {
+    if (await leaving.leave()) setVisited(next);
+  };
+  const openPage = async (id: string) => {
+    await show(id);
+    // Si no se pudo leer, Páginas dice por qué.
+    if (session.snapshot().page?.id === id) setVisited("balloons");
+  };
+  const complete = async () => {
+    if (await leaving.leave()) await importer.complete();
   };
 
   // El Inicio se lee al entrar en él: al arrancar y al cerrar un proyecto.
@@ -254,7 +280,17 @@ export function App({ session }: { session: Session }) {
     if (next) void show(next.id);
   };
 
-  useEffect(() => onCloseRequested(() => leaving.close()), [leaving]);
+  useEffect(
+    () =>
+      onCloseRequested(() => {
+        if (!importer.snapshot().busy) return leaving.close();
+        // Rust no espera: si tarda, otro intento cierra la ventana. Lo importado
+        // ya está guardado.
+        void importer.finish().then(() => leaving.close());
+      }),
+    [importer, leaving],
+  );
+  useEffect(() => onImportStep(importer.step), [importer]);
 
   // Al bloquear el editor se pierde el foco. Después vuelve a donde estaba o,
   // si ya no existe, al lienzo.
@@ -271,7 +307,7 @@ export function App({ session }: { session: Session }) {
       if (!before.classList.contains("canvas")) return before.focus({ preventScroll: true });
     }
     canvas.current?.focus();
-  }, [locked, page]);
+  }, [locked, page, screen]);
 
   // -- Teclado ---------------------------------------------------------------
 
@@ -344,7 +380,7 @@ export function App({ session }: { session: Session }) {
   const onKey = useRef((_: KeyboardEvent) => {});
   useEffect(() => {
     onKey.current = (event) => {
-      if (question || !page || isTyping(event.target) || event.isComposing) return;
+      if (question || !page || screen !== "balloons" || isTyping(event.target) || event.isComposing) return;
       const action = actionFor(event);
       // Con algo a medio arrastrar solo se puede abandonar. Mientras se lee una
       // página solo se puede pasar a otra.
@@ -388,7 +424,11 @@ export function App({ session }: { session: Session }) {
 
   /** Encadenar varios pasos del historial no hace falta impedirlo. */
   const noHistory = locked && (busy || !state.travelling);
-  const dialog = question && <Dialog question={question} onAnswer={question.answer} />;
+  const dialog = question ? (
+    <Dialog question={question} onAnswer={question.answer} />
+  ) : importing.progress ? (
+    <ImportProgress progress={importing.progress} onCancel={() => importer.cancel()} />
+  ) : null;
   if (!project) {
     return (
       <>
@@ -396,41 +436,103 @@ export function App({ session }: { session: Session }) {
           version={home?.version ?? null}
           recents={home?.recents ?? null}
           opening={state.opening}
-          error={homeError ?? state.notice?.error ?? null}
+          locked={state.opening || importing.busy}
+          error={
+            homeError ?? state.notice?.error ?? (importing.draft === null ? importing.error : null)
+          }
           onOpen={(recent) => {
             setHomeError(null);
             void open(recent);
           }}
+          onCreate={() => {
+            setHomeError(null);
+            session.dismiss();
+            void importer.choosePages();
+          }}
           onForget={(recent) => void forget(recent)}
         />
+        {importing.draft && (
+          <NewProject
+            draft={importing.draft}
+            error={importing.error}
+            busy={importing.busy}
+            importing={importing.progress !== null}
+            onPages={() => void importer.choosePages()}
+            onDestination={() => void importer.chooseDestination()}
+            onCreate={(request) => void importer.create(request)}
+            onCancel={() => importer.dismiss()}
+          />
+        )}
         {dialog}
       </>
     );
   }
+  const topBar = (
+    <TopBar
+      name={project.name}
+      pages={project.pages}
+      screen={screen}
+      saving={state.saving}
+      undo={
+        noHistory || screen !== "balloons"
+          ? null
+          : draft
+            ? "Quitar el último punto"
+            : state.failure
+              ? "Descartar el cambio sin guardar"
+              : state.canUndo && `Deshacer: ${state.canUndo.label}`
+      }
+      redo={
+        noHistory || screen !== "balloons" || draft || state.failure
+          ? null
+          : state.canRedo && `Rehacer: ${state.canRedo.label}`
+      }
+      onUndo={() => travel("undo")}
+      onRedo={() => travel("redo")}
+      onHome={() => void close()}
+      onScreen={(next) => void go(next)}
+    />
+  );
+  const messages = (
+    <Messages
+      failure={state.failure}
+      notice={state.notice}
+      unread={state.unread}
+      synced={state.synced}
+      tip={tip}
+      onCopy={(text) => backend.copyText(text)}
+      onRetry={() => session.retry()}
+      onDiscard={() => session.discard()}
+      onDismiss={() => session.dismiss()}
+      onOpenPage={(id) => void openPage(id)}
+      onReload={() => session.reload()}
+      onSyncedSeen={() => session.acknowledgeSync()}
+    />
+  );
+  if (screen === "pages") {
+    return (
+      <div className="editor whole">
+        {topBar}
+        <Pages
+          pages={project.pages}
+          current={page?.id ?? null}
+          importer={importing}
+          onOpen={(id) => void openPage(id)}
+          onComplete={() => void complete()}
+          onDismiss={() => importer.dismiss()}
+        >
+          {messages}
+        </Pages>
+        <footer className="statusbar">
+          <p className="hint">Doble clic o Intro abre una página en Globos</p>
+        </footer>
+        {dialog}
+      </div>
+    );
+  }
   return (
     <div className={bare ? "editor bare" : "editor"}>
-      <TopBar
-        name={project.name}
-        pages={project.pages}
-        saving={state.saving}
-        undo={
-          noHistory
-            ? null
-            : draft
-              ? "Quitar el último punto"
-              : state.failure
-                ? "Descartar el cambio sin guardar"
-                : state.canUndo && `Deshacer: ${state.canUndo.label}`
-        }
-        redo={
-          noHistory || draft || state.failure
-            ? null
-            : state.canRedo && `Rehacer: ${state.canRedo.label}`
-        }
-        onUndo={() => travel("undo")}
-        onRedo={() => travel("redo")}
-        onHome={() => void close()}
-      />
+      {topBar}
       <Toolbar tool={chosenTool} disabled={!page || locked} onTool={changeTool} />
       <PageList
         pages={project.pages}
@@ -478,20 +580,7 @@ export function App({ session }: { session: Session }) {
               </p>
             )
           )}
-          <Messages
-            failure={state.failure}
-            notice={state.notice}
-            unread={state.unread}
-            synced={state.synced}
-            tip={tip}
-            onCopy={(text) => backend.copyText(text)}
-            onRetry={() => session.retry()}
-            onDiscard={() => session.discard()}
-            onDismiss={() => session.dismiss()}
-            onOpenPage={(id) => void show(id)}
-            onReload={() => session.reload()}
-            onSyncedSeen={() => session.acknowledgeSync()}
-          />
+          {messages}
         </div>
       </main>
       {page ? (

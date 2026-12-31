@@ -24,9 +24,19 @@ export type PageItem = { id: string, number: number, regions: number, panels: nu
  */
 image: string | null, 
 /**
+ * Tamaño de su imagen. `null` si no está disponible.
+ */
+size: PageSize | null, 
+/**
+ * Qué cambió al importarla y conviene comprobar.
+ */
+notice: string | null, 
+/**
  * Por qué no se puede abrir. `null` si está disponible.
  */
 unavailable: Unavailable | null, };
+
+export type PageSize = { width: number, height: number, };
 
 export type Unavailable = { reason: string, recovery: Recovery, };
 
@@ -105,7 +115,7 @@ export type CommandError = { code: ErrorCode, message: string,
  */
 hint: string | null, };
 
-export type ErrorCode = "noProject" | "open" | "stale" | "missing" | "rejected" | "busy" | "storage" | "internal";
+export type ErrorCode = "noProject" | "open" | "stale" | "missing" | "rejected" | "busy" | "import" | "unopened" | "storage" | "internal";
 
 export type HomeView = { 
 /**
@@ -134,3 +144,64 @@ sourceLanguage: string,
  * Páginas que tenía la última vez que se abrió.
  */
 pages: number, };
+
+export type DraftView = { 
+/**
+ * Carpeta de las imágenes.
+ */
+pages: string, 
+/**
+ * Imágenes que tiene.
+ */
+count: number, 
+/**
+ * Nombre propuesto, que no está ocupado.
+ */
+name: string, 
+/**
+ * `null` si aún no hay ninguna carpeta donde guardarlo.
+ */
+destination: DestinationView | null, };
+
+export type DestinationView = { folder: string, 
+/**
+ * Es una carpeta de OneDrive, que puede dañar la base del proyecto.
+ */
+synced: boolean, };
+
+export type CreateRequest = { name: string, sourceLanguage: SourceLanguage, targetLanguage: TargetLanguage, };
+
+export type SourceLanguage = "ja" | "en";
+
+export type TargetLanguage = "es-419" | "es-ES";
+
+export type ImportStep = { 
+/**
+ * Páginas ya guardadas, o que no se pudieron importar.
+ */
+settled: number, 
+/**
+ * 0 mientras se comprueba la carpeta.
+ */
+total: number, };
+
+export type ImportView = { project: ProjectView, 
+/**
+ * Usa la serie que ya había junto a él con su nombre.
+ */
+reusedSeries: boolean, 
+/**
+ * Archivos que hay que revisar. Solo se saben al importar: el proyecto no
+ * los guarda.
+ */
+files: Array<InputFile>, 
+/**
+ * Por qué no terminó. `null` si terminó o se canceló.
+ */
+problem: CommandError | null, };
+
+export type InputFile = { page: number, 
+/**
+ * Nombre, sin su carpeta.
+ */
+file: string, };

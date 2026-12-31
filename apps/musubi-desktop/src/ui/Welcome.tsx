@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { CommandError, RecentProject } from "../generated/types";
 import { recentDetail, type RecentOrder, visibleRecents } from "../lib/recents";
 import { STEPS } from "../lib/steps";
@@ -15,23 +15,43 @@ export function Welcome({
   version,
   recents,
   opening,
+  locked,
   error,
   onOpen,
+  onCreate,
   onForget,
 }: {
   /** `null` hasta que se lee. */
   version: string | null;
   recents: RecentProject[] | null;
   opening: boolean;
+  /** Se está abriendo o creando un proyecto. */
+  locked: boolean;
   error: CommandError | null;
   /** Sin `recent`, pregunta cuál. */
   onOpen: (recent?: number) => void;
+  /** Empieza un proyecto nuevo. */
+  onCreate: () => void;
   onForget: (recent: number) => void;
 }) {
   const [search, setSearch] = useState("");
   const [order, setOrder] = useState<RecentOrder>("recent");
   const shown = visibleRecents(recents ?? [], search, order);
-  const openLabel = opening ? "Abriendo…" : "Abrir un proyecto";
+  const create = useRef(onCreate);
+  useEffect(() => {
+    create.current = onCreate;
+  });
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const isNew = event.key.toLowerCase() === "n" && (event.ctrlKey || event.metaKey);
+      if (!isNew || event.altKey || event.shiftKey || event.repeat) return;
+      event.preventDefault();
+      // Con una ventana abierta, el Inicio no responde.
+      if (!document.querySelector("dialog[open]")) create.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   return (
     <div className="welcome">
       <aside className="projects" aria-label="Proyectos">
@@ -44,9 +64,20 @@ export function Welcome({
             </span>
           )}
         </p>
-        <button type="button" className="button" disabled={opening} onClick={() => onOpen()}>
+        <button
+          type="button"
+          className="button"
+          aria-keyshortcuts="Control+N"
+          disabled={locked}
+          onClick={onCreate}
+        >
+          <Icon name="plus" />
+          Nuevo proyecto
+          <kbd>Ctrl N</kbd>
+        </button>
+        <button type="button" className="button" disabled={locked} onClick={() => onOpen()}>
           <Icon name="folder" />
-          {openLabel}
+          {opening ? "Abriendo…" : "Abrir un proyecto"}
         </button>
         <div className="search">
           <Icon name="search" />
@@ -81,7 +112,7 @@ export function Welcome({
                 <button
                   type="button"
                   className="open"
-                  disabled={opening}
+                  disabled={locked}
                   onClick={() => onOpen(recent.id)}
                 >
                   <span className="language" aria-hidden="true">
@@ -97,7 +128,7 @@ export function Welcome({
                   className="tool small"
                   title="Quitar de la lista. No borra el proyecto"
                   aria-label={`Quitar ${recent.name} de la lista`}
-                  disabled={opening}
+                  disabled={locked}
                   onClick={() => onForget(recent.id)}
                 >
                   <Icon name="close" />
@@ -110,7 +141,7 @@ export function Welcome({
             <p className="empty">
               {recents.length > 0
                 ? "Ningún proyecto coincide con la búsqueda."
-                : "Aquí aparecerán los proyectos que abras."}
+                : "Aquí aparecerán los proyectos que crees o abras."}
             </p>
           )
         )}
@@ -126,12 +157,12 @@ export function Welcome({
             <button
               type="button"
               className="button primary large"
-              disabled={opening}
-              onClick={() => onOpen()}
+              disabled={locked}
+              onClick={onCreate}
               autoFocus
             >
-              <Icon name="folder" />
-              {openLabel}
+              <Icon name="plus" />
+              Nuevo proyecto
             </button>
           </div>
         </section>
@@ -160,15 +191,15 @@ export function Welcome({
           </ol>
         </section>
         <section className="create">
-          <h2>Crear un proyecto</h2>
+          <h2>Si tu capítulo está en un PDF</h2>
           <p>
-            Por ahora se crea desde la consola, con el programa musubi, que se compila aparte. Las
-            páginas del capítulo pueden estar en una carpeta de imágenes o en un PDF:
+            Por ahora se importa desde la consola, con el programa musubi, que se compila aparte.
+            Después abre aquí la carpeta que termina en .musubi.
           </p>
           <code>
-            musubi run --project cap01.musubi --input <var>páginas</var> --lang ja --target es-419
+            musubi run --project cap01.musubi --input <var>capítulo.pdf</var> --lang ja --target
+            es-419
           </code>
-          <p>Después abre aquí la carpeta que termina en .musubi.</p>
         </section>
       </main>
     </div>

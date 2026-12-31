@@ -70,20 +70,29 @@ La interfaz nueva se va integrando en la aplicación, sin esperar al Sprint 7. C
 
 | Parte | Estado | Qué le falta |
 |---|---|---|
-| Inicio: lista de proyectos, buscador, orden, logo y versión | Integrada | |
-| Inicio: «Nuevo proyecto», banner y capítulos de la obra, glosario, ajustes | Pendiente | Crear proyectos desde la aplicación, agrupar capítulos por obra, portada y preferencias (S7.1) |
+| Inicio: lista de proyectos, buscador, orden, logo, versión y «Nuevo proyecto» | Integrada | |
+| Inicio: banner y capítulos de la obra, glosario, ajustes | Pendiente | Agrupar capítulos por obra, portada y preferencias (S7.1) |
 | Globos: pasos, miniaturas, orden de lectura, capas y ocultar paneles | Integrada | |
 | Globos: color de la obra, mover y plegar paneles, agentes y «Pasar a Guion» | Pendiente | Portada, Personalizar y los pasos siguientes (S7) |
-| Páginas | Pendiente | Importar desde la aplicación (S7.1) |
+| Páginas: cuadrícula, tamaño de las miniaturas, crear desde una carpeta y completar la importación | Integrada | |
+| Páginas: importar un PDF, elegir la serie o entre agentes y a mano, y evitar la suspensión del equipo al importar | Pendiente | PDFium en un proceso aparte (S7.1), agrupar capítulos por obra (S7.1) y los agentes (S5) |
 | Los demás pasos y Personalizar | Pendiente | Su etapa en el pipeline (S3 a S7) |
 
 Globos sustituye al aspecto que tenía el anotador de S2.3 y conserva sus funciones. Para abrir otro proyecto se vuelve al Inicio. Se aparta del boceto en esto:
 
-- **Pasos:** indican dónde está el capítulo, sin poder pulsarse, porque Globos es la única pantalla que existe. El texto original se escribe aquí hasta que llegue Guion.
+- **Pasos:** solo se pueden pulsar Páginas y Globos, que son las pantallas que existen. El texto original se escribe en Globos hasta que llegue Guion.
 - **Color:** usa el azul del Inicio. El de la obra necesita una portada.
 - **Viñetas:** se ven de partida, porque también se marcan en este paso.
 - **Miniaturas:** debajo dicen cuántas regiones tiene la página o si está sin marcar.
 - **Panel derecho:** añade las viñetas, los seis tipos de región y la ruta de la imagen, que hacen falta para anotar.
+
+Páginas sigue el boceto, con estas diferencias, que son precisiones de implementación:
+
+- **Crear:** «Nuevo proyecto» pide primero la carpeta de las imágenes y después muestra lo que falta: nombre, idioma original, variante de español y dónde se guarda. Propone el nombre de esa carpeta y guardarlo junto a ella.
+- **Durante la importación** se ve cuántas páginas van y se puede cancelar. Lo importado se conserva.
+- **Panel derecho:** en lugar de elegir entre agentes o a mano, que aún no se puede, muestra la página elegida, lo que quede por importar, con el nombre de los archivos que hay que revisar, y las páginas que cambiaron al importarse, por ejemplo por un perfil de color dañado.
+- **Entrada:** un proyecto se abre en Páginas si le falta alguna o no tiene nada marcado. Si no, en Globos.
+- **Sentido de lectura:** no se indica, porque el proyecto todavía no lo guarda.
 
 **Medida de Globos** (2026-12-30, 60 páginas sintéticas de 2150 × 3035, compilación de depuración, memoria privada de la aplicación y WebView2). La página se ve a los 222 ms de abrir el proyecto. Recorrer la lista y hacer las 60 miniaturas tarda 5 s, sin tareas de más de 50 ms en la interfaz, y la memoria pasa de 268 a 302 MB. Es una sola ejecución.
 

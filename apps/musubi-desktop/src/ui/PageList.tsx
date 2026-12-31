@@ -1,12 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import type { PageItem } from "../generated/types";
-import { Thumbnails } from "../lib/thumbnails";
+import { shrink, Thumbnails } from "../lib/thumbnails";
 import { Icon } from "./Icon";
+import { Thumbnail } from "./Thumbnail";
+
+/** El doble de lo que se ve. */
+const LIMIT = { width: 208, height: 440 };
 
 export const plural = (count: number, one: string, many: string): string =>
   `${count} ${count === 1 ? one : many}`;
 
-function summary(page: PageItem): string {
+export function summary(page: PageItem): string {
   const parts = [
     page.regions > 0 && plural(page.regions, "región", "regiones"),
     page.panels > 0 && plural(page.panels, "viñeta", "viñetas"),
@@ -15,12 +19,18 @@ function summary(page: PageItem): string {
 }
 
 /** Lo mismo, en lo que cabe bajo la miniatura. */
-function state({ regions, panels }: PageItem): string {
+export function state({ regions, panels }: PageItem): string {
   if (regions > 0) return plural(regions, "región", "regiones");
   return panels > 0 ? plural(panels, "viñeta", "viñetas") : "sin marcar";
 }
 
-/** Cómo conseguir las páginas que faltan, según por qué faltan. */
+/** Lo mismo, con lo que cambió al importarla. */
+export const describe = (page: PageItem): string =>
+  [`Página ${page.number}, ${page.unavailable?.reason ?? summary(page)}`, page.notice]
+    .filter(Boolean)
+    .join(". ");
+
+/** Cómo completar la importación, según por qué faltan páginas. */
 export function missingNote(pages: readonly PageItem[]): string | null {
   const missing = pages.flatMap((page) => (page.unavailable ? [page.unavailable.recovery] : []));
   if (missing.length === 0) return null;
@@ -29,8 +39,8 @@ export function missingNote(pages: readonly PageItem[]): string | null {
   const replace =
     damaged === 1 ? "Sustituye el archivo que no sirve" : "Sustituye los archivos que no sirven";
   return damaged > 0
-    ? `${count} ${replace}, sin cambiar los demás, y repite la orden «musubi run» con la que creaste el proyecto.`
-    : `${count} La importación no terminó: repite la orden «musubi run» con la que creaste el proyecto.`;
+    ? `${count} ${replace}, sin cambiar los demás, y completa la importación.`
+    : `${count} La importación no terminó: complétala con la misma carpeta.`;
 }
 
 export function PageList({
@@ -48,8 +58,9 @@ export function PageList({
   onShow: (page: string) => void;
 }) {
   const list = useRef<HTMLOListElement>(null);
-  const [thumbnails] = useState(() => new Thumbnails());
+  const [thumbnails] = useState(() => new Thumbnails((image) => shrink(image, LIMIT)));
   const note = missingNote(pages);
+  const noticed = pages.filter((page) => page.notice !== null).length;
   useEffect(() => {
     list.current?.querySelector("[aria-current]")?.scrollIntoView({ block: "nearest" });
   }, [current, hidden]);
@@ -72,21 +83,23 @@ export function PageList({
             ) : (
               <button
                 type="button"
-                title={`Página ${page.number}, ${summary(page)}`}
-                aria-label={`Página ${page.number}, ${summary(page)}`}
+                title={describe(page)}
+                aria-label={describe(page)}
                 aria-current={page.id === current ? "page" : undefined}
                 aria-busy={page.id === loading}
                 onClick={() => onShow(page.id)}
               >
-                {page.image && (
+                {page.image && page.size && (
                   <Thumbnail
                     image={page.image}
+                    size={page.size}
                     thumbnails={thumbnails}
                     current={page.id === current}
                   />
                 )}
                 <span className="caption">
                   <span className="number">{page.number}</span>
+                  {page.notice && <Icon name="alert" />}
                   <span className="state">{state(page)}</span>
                 </span>
               </button>
@@ -94,46 +107,13 @@ export function PageList({
           </li>
         ))}
       </ol>
-      {note && <p className="note">{note}</p>}
+      {note && <p className="note">{note} Se hace en Páginas.</p>}
+      {noticed > 0 && (
+        <p className="note">
+          {noticed === 1 ? "Una página cambió" : `${noticed} páginas cambiaron`} al importarse. Se
+          explica en Páginas.
+        </p>
+      )}
     </nav>
   );
-}
-
-/** Miniatura que se pide cuando va a verse. Hasta entonces, un hueco. */
-function Thumbnail({
-  image,
-  thumbnails,
-  current,
-}: {
-  image: string;
-  thumbnails: Thumbnails;
-  /** Al abrir la página se reintenta, si había fallado. */
-  current: boolean;
-}) {
-  const canvas = useRef<HTMLCanvasElement>(null);
-  useEffect(() => {
-    const element = canvas.current;
-    if (!element || element.classList.contains("ready")) return;
-    let leave = () => {};
-    const observer = new IntersectionObserver(
-      (entries) => {
-        leave();
-        if (!entries.at(-1)?.isIntersecting) return;
-        leave = thumbnails.request(image, (thumbnail) => {
-          observer.disconnect();
-          element.width = thumbnail.width;
-          element.height = thumbnail.height;
-          element.getContext("2d")?.drawImage(thumbnail, 0, 0);
-          element.classList.add("ready");
-        });
-      },
-      { root: element.closest("ol"), rootMargin: "240px 0px" },
-    );
-    observer.observe(element);
-    return () => {
-      observer.disconnect();
-      leave();
-    };
-  }, [image, thumbnails, current]);
-  return <canvas ref={canvas} className="thumbnail" width={104} height={148} />;
 }

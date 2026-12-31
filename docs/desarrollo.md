@@ -149,13 +149,23 @@ Para conservar el resultado sintético de la primera, define `MUSUBI_S0_DRAFT_AR
 
 ## Anotar páginas en Desktop
 
-El anotador abre un proyecto ya creado con `run` y marca regiones, viñetas y textos. No crea proyectos, traduce ni aprueba. Hace falta WebView2, que Windows 11 ya incluye, y Node 24. Las órdenes de desarrollo están en el [README de la aplicación](../apps/musubi-desktop/README.md).
+La aplicación crea proyectos con una carpeta de imágenes, abre los que ya existen y marca regiones, viñetas y textos. Los PDF se importan desde la consola, que es también la que detecta textos y viñetas. Traducir y aprobar todavía no se puede. Hace falta WebView2, que Windows 11 ya incluye, y Node 24. Las órdenes de desarrollo están en el [README de la aplicación](../apps/musubi-desktop/README.md).
 
 ```powershell
 cd apps/musubi-desktop
 npm ci --ignore-scripts
 npm run tauri -- dev
 ```
+
+### Crear un proyecto
+
+1. Pulsa «Nuevo proyecto» (`Ctrl+N`) y elige la carpeta con las imágenes PNG, JPG o WEBP del capítulo. Tienen que ordenarse bien por su nombre. La carpeta puede estar en una red.
+2. Revisa el nombre, el idioma original, la variante de español y dónde se guarda. Tiene que ser un disco de este equipo. Los idiomas no se pueden cambiar después.
+3. Pulsa «Crear el proyecto». Las imágenes se copian dentro de él. Junto a la carpeta `.musubi` se guarda su serie, `.series.sqlite`, con el mismo nombre. Para usar la serie de otro capítulo, crea el proyecto desde la consola con `--series`.
+
+Solo importa las páginas. Para detectar sus textos y viñetas, cierra Musubi y ejecuta `musubi run --project <carpeta .musubi>`. Un PDF se importa desde la consola, con `--input`.
+
+En Páginas, un clic o las flechas eligen una página, y doble clic o Intro la abren en Globos. Los pasos de arriba llevan de una pantalla a la otra.
 
 ### Anotar una página
 
@@ -176,7 +186,7 @@ Con `V` se eligen, mueven y redimensionan los elementos. En un contorno se arras
 - `Ctrl+Z` y `Ctrl+Mayús+Z` deshacen y rehacen, también después de cerrar y volver a abrir el proyecto. Quitar un elemento se puede deshacer.
 - Si otro programa cambió la página, aparece «Sin guardar». La página se actualiza y el cambio pendiente se conserva: se puede guardar encima, copiar si es un texto, o descartar.
 - Si Musubi se cierra de golpe, se pierden los cambios que no habían llegado a «Guardado», el texto que se estaba escribiendo y el contorno sin cerrar.
-- Si una página no se pudo importar porque su archivo está dañado, sustituye solo ese archivo, o el PDF por otra copia, y repite la orden `run` con la que se creó el proyecto. Si la importación se interrumpió, basta con repetir la orden. Después vuelve a abrir el proyecto.
+- Si una página no se pudo importar porque su archivo está dañado, sustituye solo ese archivo y pulsa «Completar la importación» en Páginas. Pide otra vez la carpeta de las imágenes, porque el proyecto no guarda dónde está. Si la importación se interrumpió, basta con completarla. Un proyecto creado con un PDF se completa repitiendo la orden `run` con la que se creó.
 - Para tener una copia de seguridad, cierra Musubi y copia juntas la carpeta `.musubi` y su archivo `.series.sqlite`.
 
 ### Máscaras de texto y de globos

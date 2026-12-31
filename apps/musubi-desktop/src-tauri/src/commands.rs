@@ -6,24 +6,47 @@
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use tauri::{AppHandle, Manager, WebviewWindow};
+use musubi_pipeline::ImportProgress;
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::clipboard::Clipboard;
 use crate::closing::Closing;
 use crate::dto::{
-    EditRequest, EditResult, HistoryStep, HomeView, PageView, ProjectView, RecentProject,
+    CreateRequest, DraftView, EditRequest, EditResult, HistoryStep, HomeView, ImportStep,
+    ImportView, PageView, ProjectView, RecentProject,
 };
 use crate::error::{CommandError, ErrorCode};
+use crate::importing::{Importing, Report};
 use crate::recents::Recents;
 use crate::workspace::{Travel, Workspace};
 
 type Result<T> = std::result::Result<T, CommandError>;
 
-/// En una compilación de depuración, carpeta que se abre sin mostrar el
-/// selector. La usan las pruebas de extremo a extremo.
-#[cfg(debug_assertions)]
-const DEBUG_PROJECT: &str = "MUSUBI_DESKTOP_PROJECT";
+/// Evento con el que se cuenta por dónde va una importación.
+const IMPORT_PROGRESS: &str = "import-progress";
+
+/// Carpeta que se le pide al usuario.
+struct Picker {
+    title: &'static str,
+    /// En una compilación de depuración, variable con la carpeta que se usa sin
+    /// mostrar el selector. La usan las pruebas de extremo a extremo.
+    #[cfg_attr(not(debug_assertions), expect(dead_code))]
+    debug: &'static str,
+}
+
+const PROJECT: Picker = Picker {
+    title: "Abrir un proyecto de Musubi",
+    debug: "MUSUBI_DESKTOP_PROJECT",
+};
+const PAGES: Picker = Picker {
+    title: "Carpeta con las imágenes del capítulo",
+    debug: "MUSUBI_DESKTOP_PAGES",
+};
+const DESTINATION: Picker = Picker {
+    title: "Dónde guardar el proyecto",
+    debug: "MUSUBI_DESKTOP_DESTINATION",
+};
 
 #[derive(Default)]
 pub struct Shared(Mutex<Workspace>);
@@ -88,16 +111,122 @@ pub async fn forget_recent(app: AppHandle, id: u32) -> Result<Vec<RecentProject>
 /// Pregunta qué proyecto abrir y lo abre. `None` si se cancela.
 #[tauri::command]
 pub async fn choose_project(app: AppHandle, window: WebviewWindow) -> Result<Option<ProjectView>> {
-    let chosen = {
-        let window = window.clone();
-        tauri::async_runtime::spawn_blocking(move || ask_directory(&window))
-            .await
-            .map_err(|_| CommandError::internal())??
-    };
-    let Some(directory) = chosen else {
+    let Some(directory) = ask(&window, &PROJECT).await? else {
         return Ok(None);
     };
     open(app, &window, directory).await.map(Some)
+}
+
+/// Pregunta en qué carpeta están las páginas de un proyecto nuevo. `None` si se
+/// cancela.
+#[tauri::command]
+pub async fn choose_pages(app: AppHandle, window: WebviewWindow) -> Result<Option<DraftView>> {
+    let Some(folder) = ask(&window, &PAGES).await? else {
+        return Ok(None);
+    };
+    blocking("pages", move || {
+        app.state::<Importing>().choose_pages(&folder)
+    })
+    .await
+    .map(Some)
+}
+
+/// Pregunta dónde guardar el proyecto nuevo. `None` si se cancela.
+#[tauri::command]
+pub async fn choose_destination(
+    app: AppHandle,
+    window: WebviewWindow,
+) -> Result<Option<DraftView>> {
+    let Some(folder) = ask(&window, &DESTINATION).await? else {
+        return Ok(None);
+    };
+    blocking("destination", move || {
+        app.state::<Importing>().choose_destination(&folder)
+    })
+    .await
+    .map(Some)
+}
+
+/// Crea el proyecto con las carpetas elegidas y lo abre. `None` si se canceló
+/// antes de crearlo.
+#[tauri::command]
+pub async fn create_project(
+    app: AppHandle,
+    window: WebviewWindow,
+    request: CreateRequest,
+) -> Result<Option<ImportView>> {
+    let importer = app.clone();
+    let created = blocking("create", move || {
+        importer
+            .state::<Importing>()
+            .create(&request, |progress| show_progress(&importer, progress))
+    })
+    .await?;
+    let Some((directory, report)) = created else {
+        return Ok(None);
+    };
+    log_problem(&report);
+    let project = open(app, &window, directory).await.map_err(|error| {
+        let incomplete = report.problem.is_some() || !report.files.is_empty();
+        error.unopened(incomplete, report.reused_series)
+    })?;
+    Ok(Some(import_view(project, report)))
+}
+
+/// Pregunta por la carpeta de las páginas e importa las que faltan en el
+/// proyecto abierto. `None` si no se elige ninguna.
+#[tauri::command]
+pub async fn complete_import(app: AppHandle, window: WebviewWindow) -> Result<Option<ImportView>> {
+    let target = with_workspace(app.clone(), "target", |workspace| workspace.target()).await?;
+    let Some(folder) = ask(&window, &PAGES).await? else {
+        return Ok(None);
+    };
+    blocking("complete", move || {
+        // Ya hay carpeta: desde aquí se puede cancelar. Aún no se sabe cuántas
+        // páginas tiene.
+        show_progress(
+            &app,
+            ImportProgress {
+                settled: 0,
+                total: 0,
+            },
+        );
+        let report = app
+            .state::<Importing>()
+            .complete(&target, &folder, |progress| show_progress(&app, progress))?;
+        log_problem(&report);
+        let project = app.state::<Shared>().lock().refresh(&target.directory)?;
+        app.state::<Recents>().remember(&target.directory, &project);
+        Ok(Some(import_view(project, report)))
+    })
+    .await
+}
+
+/// Detiene la importación en curso, que contesta por su cuenta.
+#[tauri::command]
+pub fn cancel_import(app: AppHandle) {
+    app.state::<Importing>().cancel();
+}
+
+fn show_progress(app: &AppHandle, ImportProgress { settled, total }: ImportProgress) {
+    let [settled, total] = [settled, total].map(|pages| u32::try_from(pages).unwrap_or(u32::MAX));
+    // Sin este aviso, la importación termina igual.
+    let _ = app.emit(IMPORT_PROGRESS, ImportStep { settled, total });
+}
+
+fn log_problem(report: &Report) {
+    if let Some(problem) = &report.problem {
+        tracing::warn!(code = ?problem.code, "la importación no terminó");
+    }
+}
+
+fn import_view(project: ProjectView, report: Report) -> ImportView {
+    ImportView {
+        project,
+        reused_series: report.reused_series,
+        files: report.files,
+        problem: report.problem,
+    }
 }
 
 /// Abre el proyecto de `directory` y lo apunta como el más reciente.
@@ -115,16 +244,24 @@ async fn open(app: AppHandle, window: &WebviewWindow, directory: PathBuf) -> Res
     Ok(project)
 }
 
-fn ask_directory(window: &WebviewWindow) -> Result<Option<PathBuf>> {
+/// Pide una carpeta al usuario. `None` si no elige ninguna.
+async fn ask(window: &WebviewWindow, picker: &'static Picker) -> Result<Option<PathBuf>> {
+    let window = window.clone();
+    tauri::async_runtime::spawn_blocking(move || ask_directory(&window, picker))
+        .await
+        .map_err(|_| CommandError::internal())?
+}
+
+fn ask_directory(window: &WebviewWindow, picker: &Picker) -> Result<Option<PathBuf>> {
     #[cfg(debug_assertions)]
-    if let Some(directory) = std::env::var_os(DEBUG_PROJECT) {
+    if let Some(directory) = std::env::var_os(picker.debug) {
         return Ok(Some(directory.into()));
     }
     let chosen = window
         .dialog()
         .file()
         .set_parent(window)
-        .set_title("Abrir un proyecto de Musubi")
+        .set_title(picker.title)
         .blocking_pick_folder();
     chosen
         .map(|directory| {

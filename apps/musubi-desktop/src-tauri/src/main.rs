@@ -12,6 +12,7 @@ mod commands;
 mod dto;
 mod error;
 mod images;
+mod importing;
 mod recents;
 mod workspace;
 
@@ -31,6 +32,7 @@ use tracing_subscriber::EnvFilter;
 use clipboard::Clipboard;
 use closing::{CLOSE_REQUESTED, Closing};
 use commands::Shared;
+use importing::Importing;
 use recents::Recents;
 
 const MAIN_WINDOW: &str = "main";
@@ -50,6 +52,7 @@ fn main() -> tauri::Result<()> {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Shared::default())
+        .manage(Importing::default())
         .manage(Closing::default())
         .manage(Clipboard::default())
         .register_asynchronous_uri_scheme_protocol(images::SCHEME, |context, request, responder| {
@@ -67,6 +70,11 @@ fn main() -> tauri::Result<()> {
             commands::open_recent,
             commands::forget_recent,
             commands::choose_project,
+            commands::choose_pages,
+            commands::choose_destination,
+            commands::create_project,
+            commands::complete_import,
+            commands::cancel_import,
             commands::close_project,
             commands::read_page,
             commands::explain_image,

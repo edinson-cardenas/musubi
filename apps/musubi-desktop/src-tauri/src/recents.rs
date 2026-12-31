@@ -245,6 +245,8 @@ mod tests {
             regions: 0,
             panels: 0,
             image: None,
+            size: None,
+            notice: None,
             unavailable: None,
         };
         ProjectView {

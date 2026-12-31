@@ -82,8 +82,8 @@ pub use error::{
 pub use fingerprint::compute_plan;
 pub use images::WorkImageFailure;
 pub use import::{
-    FailedPage, ImportOutcome, ImportRequest, ImportedProject, InputPage, NoticedPage,
-    default_series_path, open_project, resume_project,
+    FailedPage, ImportOutcome, ImportProgress, ImportRequest, ImportedProject, InputPage,
+    NoticedPage, default_series_path, open_project, project_languages, resume_project,
 };
 pub use interval::{MissingInputs, MissingStage};
 pub use location::{Location, Locations, is_device_path};

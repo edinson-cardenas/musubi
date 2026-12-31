@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { Modal } from "./Modal";
 
 export interface Question {
   title: string;
@@ -16,23 +17,13 @@ export function Dialog({
   question: Question;
   onAnswer: (confirmed: boolean) => void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const safe = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    dialog.current?.showModal();
-    // `showModal` enfoca el primer botón, que es el que pierde algo.
+    // Al abrirse, un `dialog` enfoca el primer botón, que es el que pierde algo.
     safe.current?.focus();
   }, []);
   return (
-    <dialog
-      ref={dialog}
-      aria-labelledby="question"
-      onCancel={(event) => {
-        event.preventDefault();
-        onAnswer(false);
-      }}
-    >
-      <h2 id="question">{question.title}</h2>
+    <Modal title={question.title} onCancel={() => onAnswer(false)}>
       <p>{question.message}</p>
       <div className="answers">
         <button type="button" className="button" onClick={() => onAnswer(true)}>
@@ -42,6 +33,6 @@ export function Dialog({
           {question.cancel}
         </button>
       </div>
-    </dialog>
+    </Modal>
   );
 }

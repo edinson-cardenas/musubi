@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import type { ImportStep } from "./generated/types";
 import type { Backend } from "./lib/session";
 
 /** Comandos de `src-tauri/src/commands.rs`. */
@@ -8,6 +9,11 @@ export const backend: Backend = {
   openRecent: (id) => invoke("open_recent", { id }),
   forgetRecent: (id) => invoke("forget_recent", { id }),
   chooseProject: () => invoke("choose_project"),
+  choosePages: () => invoke("choose_pages"),
+  chooseDestination: () => invoke("choose_destination"),
+  createProject: (request) => invoke("create_project", { request }),
+  completeImport: () => invoke("complete_import"),
+  cancelImport: () => invoke("cancel_import"),
   closeProject: () => invoke("close_project"),
   readPage: (page) => invoke("read_page", { page }),
   explainImage: (page) => invoke("explain_image", { page }),
@@ -21,6 +27,12 @@ export const backend: Backend = {
 /** El usuario quiere cerrar la ventana. */
 export function onCloseRequested(handler: () => void): () => void {
   const listening = listen("close-requested", handler);
+  return () => void listening.then((stop) => stop());
+}
+
+/** Una importación ha guardado otra página. */
+export function onImportStep(handler: (step: ImportStep) => void): () => void {
+  const listening = listen<ImportStep>("import-progress", ({ payload }) => handler(payload));
   return () => void listening.then((stop) => stop());
 }
 

@@ -20,16 +20,20 @@
 
 import type {
   CommandError,
+  CreateRequest,
+  DraftView,
   EditRequest,
   EditResult,
   HistoryStep,
   HomeView,
+  ImportView,
   PageEdit,
   PageView,
   ProjectView,
   RecentProject,
 } from "../generated/types";
 import type { ContourDraft } from "./contour";
+import { firstScreen, type Screen } from "./steps";
 import { complete, elementOf, keyOf, mapIds, preview, rename, without } from "./edits";
 
 export interface Backend {
@@ -38,6 +42,16 @@ export interface Backend {
   /** Devuelve los que quedan. No borra nada del proyecto. */
   forgetRecent(id: number): Promise<RecentProject[]>;
   chooseProject(): Promise<ProjectView | null>;
+  /** Pregunta por las imágenes de un proyecto nuevo. `null` si no se elige nada. */
+  choosePages(): Promise<DraftView | null>;
+  /** Pregunta dónde guardarlo. */
+  chooseDestination(): Promise<DraftView | null>;
+  /** Crea el proyecto y lo abre. `null` si se canceló antes de crearlo. */
+  createProject(request: CreateRequest): Promise<ImportView | null>;
+  /** Pregunta por las imágenes del proyecto abierto e importa las que faltan. */
+  completeImport(): Promise<ImportView | null>;
+  /** La importación en curso termina en cuanto puede y contesta como siempre. */
+  cancelImport(): Promise<void>;
   closeProject(): Promise<void>;
   readPage(page: string): Promise<PageView>;
   /** Falla con el motivo por el que no se puede mostrar la imagen. */
@@ -55,6 +69,8 @@ export type Saving = "saved" | "saving" | "failed";
 
 export interface Snapshot {
   project: ProjectView | null;
+  /** Pantalla con la que se entra en el proyecto. */
+  entry: Screen;
   /** Página con los cambios pendientes ya aplicados. */
   page: PageView | null;
   /** Página que se está leyendo. */
@@ -132,6 +148,7 @@ export class Session {
   readonly #backend: Backend;
   readonly #listeners = new Set<() => void>();
   #project: ProjectView | null = null;
+  #entry: Screen = "pages";
   /** Lo último que confirmó Rust. */
   #page: PageView | null = null;
   #queue: Operation[] = [];
@@ -180,19 +197,40 @@ export class Session {
    * Abre un proyecto reciente o, sin `recent`, el que se elija. Muestra su
    * primera página disponible.
    */
-  async open(recent?: number): Promise<void> {
+  open(recent?: number): Promise<void> {
+    return this.#start(() =>
+      recent === undefined ? this.#backend.chooseProject() : this.#backend.openRecent(recent),
+    );
+  }
+
+  /** Muestra un proyecto que Rust acaba de crear y ya tiene abierto. */
+  adopt(project: ProjectView): Promise<void> {
+    return this.#start(async () => project);
+  }
+
+  /** El proyecto abierto tiene páginas nuevas. La que se ve sigue igual. */
+  async update(project: ProjectView): Promise<void> {
+    if (!this.#project) return;
+    this.#project = project;
+    this.#publish();
+    if (!this.#page) await this.#loadFirst();
+  }
+
+  async #loadFirst(): Promise<void> {
+    const first = this.#project?.pages.find((page) => page.unavailable === null);
+    if (first) await this.#load(first.id);
+  }
+
+  async #start(read: () => Promise<ProjectView | null>): Promise<void> {
     if (this.#opening) return;
     this.#opening = true;
     this.#notice = null;
     this.#publish();
     try {
-      const project = await (recent === undefined
-        ? this.#backend.chooseProject()
-        : this.#backend.openRecent(recent));
+      const project = await read();
       if (project) {
         this.#reset(project);
-        const first = project.pages.find((page) => page.unavailable === null);
-        if (first) await this.#load(first.id);
+        await this.#loadFirst();
       }
     } catch (error) {
       this.#notice = { error: toCommandError(error), page: null };
@@ -493,6 +531,7 @@ export class Session {
 
   #reset(project: ProjectView | null): void {
     this.#project = project;
+    if (project) this.#entry = firstScreen(project);
     this.#syncSeen = false;
     this.#page = null;
     this.#queue = [];
@@ -574,6 +613,7 @@ export class Session {
       this.#failure && head?.type === "edit" ? { ...this.#failure, edit: head.edit } : null;
     return {
       project: this.#project,
+      entry: this.#entry,
       page: this.#visible(),
       loading: this.#loading,
       opening: this.#opening,

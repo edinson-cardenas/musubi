@@ -1,7 +1,7 @@
 // Recorre la aplicación real en WebView2 con el protocolo de DevTools. Hace
 // falta la compilación de depuración: es la única que lee las variables
-// `MUSUBI_DESKTOP_*`, con el puerto, el perfil y el proyecto que se abre sin
-// mostrar el selector. Las de WebView2 no sirven, porque las ignora si se
+// `MUSUBI_DESKTOP_*`, con el puerto, el perfil y las carpetas que se usan sin
+// mostrar los selectores. Las de WebView2 no sirven, porque las ignora si se
 // ejecuta como administrador, como en la CI.
 //
 //   node scripts/e2e.mjs <musubi-desktop.exe> <proyecto.musubi> <carpeta de capturas>
@@ -12,7 +12,14 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -35,6 +42,8 @@ const KEYS = {
   Backspace: { code: "Backspace", windowsVirtualKeyCode: 8 },
   PageDown: { code: "PageDown", windowsVirtualKeyCode: 34 },
   PageUp: { code: "PageUp", windowsVirtualKeyCode: 33 },
+  End: { code: "End", windowsVirtualKeyCode: 35 },
+  ArrowLeft: { code: "ArrowLeft", windowsVirtualKeyCode: 37 },
   ArrowUp: { code: "ArrowUp", windowsVirtualKeyCode: 38 },
   ArrowDown: { code: "ArrowDown", windowsVirtualKeyCode: 40 },
   Tab: { code: "Tab", windowsVirtualKeyCode: 9 },
@@ -50,8 +59,11 @@ const SHIFT = 8;
 
 /** Una ejecución de la aplicación. */
 class App {
-  /** `recents` es la lista de proyectos que ya había en el perfil. */
-  static async start(recents = []) {
+  /**
+   * `recents` es la lista de proyectos que ya había en el perfil. `folders`, lo
+   * que contestan los selectores: `project`, `pages` y `destination`.
+   */
+  static async start(recents = [], folders = {}) {
     const app = new App();
     const port = await freePort();
     // Un perfil nuevo: nada depende de una caché anterior.
@@ -66,7 +78,9 @@ class App {
     app.process = spawn(resolve(executable), [], {
       env: {
         ...process.env,
-        MUSUBI_DESKTOP_PROJECT: resolve(project),
+        MUSUBI_DESKTOP_PROJECT: folders.project ?? resolve(project),
+        ...(folders.pages && { MUSUBI_DESKTOP_PAGES: folders.pages }),
+        ...(folders.destination && { MUSUBI_DESKTOP_DESTINATION: folders.destination }),
         MUSUBI_DESKTOP_DEBUG_PORT: port,
         MUSUBI_DESKTOP_PROFILE: app.profile,
       },
@@ -152,10 +166,10 @@ class App {
     });
   }
 
-  async click(at) {
+  async click(at, clickCount = 1) {
     await this.mouse("mouseMoved", at);
-    await this.mouse("mousePressed", at, { buttons: 1 });
-    await this.mouse("mouseReleased", at);
+    await this.mouse("mousePressed", at, { buttons: 1, clickCount });
+    await this.mouse("mouseReleased", at, { clickCount });
   }
 
   async drag(from, to, steps = 6) {
@@ -183,14 +197,19 @@ class App {
     return this.send("Input.insertText", { text });
   }
 
-  async press(selector) {
+  async press(selector, clickCount = 1) {
     const at = await this.evaluate(`(() => {
       const element = ${selector};
       element.scrollIntoView({ block: "nearest" });
       const box = element.getBoundingClientRect();
       return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
     })()`);
-    await this.click(at);
+    await this.click(at, clickCount);
+  }
+
+  async doubleClick(selector) {
+    await this.press(selector);
+    await this.press(selector, 2);
   }
 
   button(text) {
@@ -223,6 +242,13 @@ class App {
   }
 
   // -- Comprobación ----------------------------------------------------------
+
+  /** Entra en la primera página desde la pantalla de Páginas. */
+  async enter() {
+    await this.until("la pantalla de Páginas", `!!document.querySelector(".overview .tile")`);
+    await this.doubleClick(`document.querySelector(".overview .tile")`);
+    await this.ready();
+  }
 
   ready() {
     return this.until("la imagen", `!!document.querySelector(".canvas img.ready")`);
@@ -410,7 +436,7 @@ async function annotate(app) {
   await app.theme("light");
 
   await app.button("Abrir un proyecto");
-  await app.ready();
+  await app.enter();
   await app.capture("03-pagina-vacia");
 
   // Viñetas.
@@ -1143,7 +1169,8 @@ try {
   await first.theme("light");
   await first.resize(LARGE);
   await first.press(`document.querySelector(".recents .open")`);
-  await first.ready();
+  // Como falta una página, se entra por Páginas aunque ya se haya empezado.
+  await first.enter();
   await first.thumbnails();
 
   // Con una pregunta abierta, insistir en cerrar ni cierra ni la repite.
@@ -1180,7 +1207,7 @@ const second = await App.start([MOVED]);
 try {
   await second.resize(LARGE);
   await second.button("Abrir un proyecto");
-  await second.ready();
+  await second.enter();
   await second.capture("16-reabierta");
   const reopened = shapes(await second.stored(1));
   const [last] = reopened.regions;
@@ -1209,7 +1236,7 @@ try {
   await second.until("un solo reciente", `${names} === ${JSON.stringify(name)}`);
   assert.equal(await second.evaluate(`document.querySelector("[role=alert]").textContent`), "");
   await second.button("Abrir un proyecto");
-  await second.ready();
+  await second.enter();
   await second.key("z", CONTROL);
   await second.saved();
   assert.deepEqual(shapes(await second.stored(1)), saved);
@@ -1222,6 +1249,186 @@ try {
   throw error;
 } finally {
   await second.stop();
+}
+
+/** Crea un proyecto con una página dañada, la sustituye y lo completa. */
+async function create(app, { pages, destination }) {
+  const text = (selector) => app.evaluate(`document.querySelector(${JSON.stringify(selector)})?.textContent`);
+  const tiles = `[...document.querySelectorAll(".overview .tile")]`;
+  await app.resize(LARGE);
+  await app.theme("light");
+  await app.key("n", CONTROL);
+  await app.until("el formulario", `!!document.querySelector(".new-project")`);
+  assert.ok((await text(".new-project .value")).startsWith(`${basename(pages)}, 4 imágenes`));
+  // El nombre propuesto está elegido: al escribir se sustituye.
+  await app.write("con/barra");
+  await app.press(`document.querySelector('[aria-label="Cambiar dónde se guarda"]')`);
+  await app.until("el destino", `document.querySelector(".new-project").textContent.includes(${JSON.stringify(basename(destination))})`);
+  assert.equal(await app.evaluate(`document.querySelector(".new-project input").value`), "con/barra");
+  await app.button("Inglés");
+  await app.button("Crear el proyecto");
+  await app.until("el aviso del nombre", `document.querySelector(".new-project [role=alert]").textContent.includes("no puede llevar")`);
+  assert.deepEqual(readdirSync(destination), []);
+  await app.capture("23-proyecto-nuevo-con-error");
+  await app.evaluate(`document.querySelector(".new-project input").select()`);
+  await app.write("cap02");
+  await app.capture("24-proyecto-nuevo");
+  await app.key("Enter");
+
+  await app.until("las páginas", `${tiles}.length === 4`);
+  assert.deepEqual(readdirSync(destination).sort(), ["cap02.musubi", "cap02.series.sqlite"]);
+  const drawn = (count) =>
+    app.until("las miniaturas", `document.querySelectorAll(".overview .thumbnail.ready").length === ${count}`);
+  await drawn(3);
+  const pending = await text(".pending");
+  assert.ok(pending.includes("Falta una página.") && pending.includes("Página 2: 002.png"), pending);
+  await app.capture("25-paginas-falta-una");
+  await app.theme("dark");
+  await app.capture("26-paginas-oscuro");
+  await app.theme("light");
+
+  // Con otra página cambiada no se importa nada.
+  const original = readFileSync(join(pages, "001.png"));
+  writeFileSync(join(pages, "001.png"), readFileSync(join(pages, "003.png")));
+  await app.button("Completar la importación");
+  await app.until("el aviso", `document.querySelector(".pending").textContent.includes("no es la que ya estaba")`);
+  assert.ok((await text(".pending")).includes("Página 1: 001.png"));
+  writeFileSync(join(pages, "001.png"), original);
+  writeFileSync(join(pages, "002.png"), readFileSync(join(pages, "003.png")));
+  await app.button("Completar la importación");
+  await app.until("todas las páginas", `!document.querySelector(".tile.missing, .pending")`);
+  await drawn(4);
+  await app.capture("27-paginas-completas");
+
+  // Las flechas eligen y el deslizador cambia cuántas caben.
+  await app.evaluate(`document.querySelector(".tile[aria-pressed=true]").focus()`);
+  const chosen = `${tiles}.findIndex((tile) => tile.getAttribute("aria-pressed") === "true")`;
+  await app.key("End");
+  await app.key("ArrowLeft");
+  assert.equal(await app.evaluate(chosen), 2);
+  assert.equal(await app.evaluate(`document.activeElement === ${tiles}[2]`), true);
+  const width = `${tiles}[0].getBoundingClientRect().width`;
+  const before = await app.evaluate(width);
+  await app.evaluate(`document.querySelector(".tile-size input").focus()`);
+  await app.key("End");
+  await app.until("miniaturas mayores", `${width} > ${before + 40}`);
+  // Un clic elige. Intro abre, y al volver se conserva dónde se estaba.
+  await app.press(`${tiles}[1]`);
+  assert.equal(await app.evaluate(`!!document.querySelector(".overview")`), true);
+  await app.key("Enter");
+  await app.ready();
+  assert.equal((await app.current()).number, 2);
+  assert.equal(await app.evaluate(`document.activeElement.matches(".canvas")`), true);
+  await app.key("m");
+  await app.box(200, 200, 300, 300);
+  // Un contorno a medias se pregunta antes de salir.
+  await app.key("p");
+  await app.click(await app.at(700, 700));
+  await app.press(`document.querySelector(".path button")`);
+  await app.until("la pregunta", `!!document.querySelector("dialog[open]")`);
+  await app.button("Descartarlo");
+  await app.until("Páginas", `!!document.querySelector(".overview")`);
+  assert.equal(await app.evaluate(chosen), 1);
+  assert.ok((await app.evaluate(`${tiles}[1].textContent`)).includes("1 región"));
+  // Las teclas de Globos no hacen nada aquí.
+  await app.key("z", CONTROL);
+  await app.key("Delete");
+  await app.press(`document.querySelectorAll(".path button")[1]`);
+  await app.ready();
+  assert.equal((await app.current()).regions.length, 1);
+  await app.press(`document.querySelector('[aria-label="Volver al Inicio"]')`);
+  await app.until("el reciente", `document.querySelector(".recents .name")?.textContent === "cap02"`);
+}
+
+/** Cancela una importación larga y cierra la ventana durante la siguiente. */
+async function interrupt(app, { count }) {
+  await app.resize(LARGE);
+  const settled = `Number(document.querySelector(".importing [role=status]")?.textContent.match(/^(\\d+) de/)?.[1] ?? 0)`;
+  await app.button("Nuevo proyecto");
+  await app.until("el formulario", `!!document.querySelector(".new-project")`);
+  await app.key("Enter");
+  await app.until("el avance", `${settled} > 0`);
+  // El avance ocupa el lugar del formulario.
+  assert.equal(await app.evaluate(`document.querySelectorAll("dialog").length`), 1);
+  await app.capture("28-importando");
+  // Repetir Esc no cierra la ventana mientras termina la página en curso.
+  await app.key("Escape");
+  await app.key("Escape");
+  await app.key("Escape");
+  assert.equal(await app.evaluate(`!!document.querySelector("dialog[open], .overview")`), true);
+  await app.until("Páginas", `!!document.querySelector(".overview")`);
+  const missing = `document.querySelectorAll(".tile.missing").length`;
+  const left = await app.evaluate(missing);
+  assert.ok(left > 0 && left < count, `quedaron ${left} de ${count}`);
+  await app.capture("29-importacion-cancelada");
+  await app.button("Completar la importación");
+  await app.until("el avance", `${settled} > ${count - left}`);
+  await app.requestClose();
+  const closed = await Promise.race([app.exited.then(() => true), sleep(15_000, false)]);
+  assert.equal(closed, true, "la ventana no se cerró");
+  return left;
+}
+
+/** Imágenes que se importan y proyectos que se crean con ellas. */
+const work = mkdtempSync(join(tmpdir(), "musubi-importar-"));
+const small = { pages: join(work, "Tren 02"), destination: join(work, "Manga") };
+mkdirSync(small.destination, { recursive: true });
+mkdirSync(small.pages);
+const sheet = (width, height, number) =>
+  png(width, height, (x, y) => ((x >> 5) + (y >> 5) + number) % 3 === 0 ? 40 * number : 255);
+for (const number of [1, 2, 3, 4]) {
+  const file = join(small.pages, `00${number}.png`);
+  writeFileSync(file, number === 2 ? "esto no es un PNG" : sheet(900, 1280, number));
+}
+// Pase lo que pase, no queda nada en la carpeta temporal.
+process.once("exit", () => rmSync(work, { recursive: true, force: true, maxRetries: 5 }));
+const third = await App.start([], small);
+try {
+  await create(third, small);
+  const project = await third.evaluate(`window.__TAURI_INTERNALS__.invoke("open_recent", { id: 1 })`);
+  assert.equal(project.name, "cap02");
+  assert.equal(project.sourceLanguage, "en");
+  assert.deepEqual(third.problems, []);
+  console.log("Creado y completado desde la aplicación.");
+} catch (error) {
+  await third.capture("error").catch(() => {});
+  throw error;
+} finally {
+  await third.stop();
+}
+
+const large = { pages: join(work, "Largo"), count: 120 };
+mkdirSync(large.pages);
+const heavy = sheet(2400, 3400, 1);
+for (let number = 1; number <= large.count; number++) {
+  writeFileSync(join(large.pages, `${number}.png`), heavy);
+}
+const fourth = await App.start([], large);
+let left;
+try {
+  left = await interrupt(fourth, large);
+  assert.deepEqual(fourth.problems, []);
+} catch (error) {
+  await fourth.capture("error").catch(() => {});
+  throw error;
+} finally {
+  await fourth.stop();
+}
+
+// Lo que dio tiempo a importar antes de cerrar sigue ahí, y no se importó todo.
+const fifth = await App.start([], { project: join(work, "Largo.musubi") });
+try {
+  await fifth.button("Abrir un proyecto");
+  await fifth.until("Páginas", `!!document.querySelector(".overview")`);
+  const missing = await fifth.evaluate(`document.querySelectorAll(".tile.missing").length`);
+  assert.ok(missing > 0 && missing < left, `faltaban ${left} y ahora ${missing}`);
+  assert.deepEqual(fifth.problems, []);
+  console.log(`Cancelado con ${left} páginas pendientes y cerrado con ${missing}.`);
+} catch (error) {
+  await fifth.capture("error").catch(() => {});
+  throw error;
+} finally {
+  await fifth.stop();
 }
 // Solo se llega aquí si no falló nada, incluida la revisión de los perfiles.
 console.log("Recorrido completo: todas las comprobaciones pasaron.");

@@ -208,6 +208,9 @@ pub enum PipelineError {
     OpenProject(OpenFailure),
     #[error("no se pudo abrir la serie: {0}")]
     OpenSeries(OpenFailure),
+    /// Se pidió uno nuevo con [`crate::Orchestrator::create_project`].
+    #[error("ya existe un proyecto en esa carpeta")]
+    ProjectExists,
     #[error("el proyecto ya existe y no coincide con lo que se quiere importar: {0}")]
     Mismatch(#[from] ProjectMismatch),
     #[error("el proyecto no tiene páginas: su importación no terminó")]
@@ -285,6 +288,7 @@ impl fmt::Debug for PipelineError {
             Self::Project { .. } => "PipelineError::Project",
             Self::OpenProject(_) => "PipelineError::OpenProject",
             Self::OpenSeries(_) => "PipelineError::OpenSeries",
+            Self::ProjectExists => "PipelineError::ProjectExists",
             Self::Mismatch(_) => "PipelineError::Mismatch",
             Self::NoPages => "PipelineError::NoPages",
             Self::IncompleteImport { .. } => "PipelineError::IncompleteImport",

@@ -6,9 +6,13 @@
 
 use std::collections::BTreeMap;
 
-use musubi_pipeline::RegionKind as DomainKind;
+use musubi_pipeline::{
+    RegionKind as DomainKind, SourceLanguage as DomainSource, TargetLanguage as DomainTarget,
+};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
+
+use crate::error::CommandError;
 
 /// Lo que muestra la aplicación antes de abrir un proyecto.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
@@ -47,6 +51,105 @@ pub struct ProjectView {
     pub synced: bool,
 }
 
+/// Proyecto que se está preparando. Las carpetas solo llevan su nombre.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftView {
+    /// Carpeta de las imágenes.
+    pub pages: String,
+    /// Imágenes que tiene.
+    pub count: u32,
+    /// Nombre propuesto, que no está ocupado.
+    pub name: String,
+    /// `null` si aún no hay ninguna carpeta donde guardarlo.
+    pub destination: Option<DestinationView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DestinationView {
+    pub folder: String,
+    /// Es una carpeta de OneDrive, que puede dañar la base del proyecto.
+    pub synced: bool,
+}
+
+/// Proyecto que se crea con las carpetas ya elegidas.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreateRequest {
+    pub name: String,
+    pub source_language: SourceLanguage,
+    pub target_language: TargetLanguage,
+}
+
+/// Idiomas de los que se puede traducir en esta versión.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, TS)]
+pub enum SourceLanguage {
+    #[serde(rename = "ja")]
+    Japanese,
+    #[serde(rename = "en")]
+    English,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, TS)]
+pub enum TargetLanguage {
+    #[serde(rename = "es-419")]
+    LatinAmericanSpanish,
+    #[serde(rename = "es-ES")]
+    EuropeanSpanish,
+}
+
+impl From<SourceLanguage> for DomainSource {
+    fn from(language: SourceLanguage) -> Self {
+        match language {
+            SourceLanguage::Japanese => Self::Japanese,
+            SourceLanguage::English => Self::English,
+        }
+    }
+}
+
+impl From<TargetLanguage> for DomainTarget {
+    fn from(language: TargetLanguage) -> Self {
+        match language {
+            TargetLanguage::LatinAmericanSpanish => Self::LatinAmericanSpanish,
+            TargetLanguage::EuropeanSpanish => Self::EuropeanSpanish,
+        }
+    }
+}
+
+/// Por dónde va una importación.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportStep {
+    /// Páginas ya guardadas, o que no se pudieron importar.
+    pub settled: u32,
+    /// 0 mientras se comprueba la carpeta.
+    pub total: u32,
+}
+
+/// Proyecto después de importar, aunque se cancelara o fallara a mitad.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportView {
+    pub project: ProjectView,
+    /// Usa la serie que ya había junto a él con su nombre.
+    pub reused_series: bool,
+    /// Archivos que hay que revisar. Solo se saben al importar: el proyecto no
+    /// los guarda.
+    pub files: Vec<InputFile>,
+    /// Por qué no terminó. `null` si terminó o se canceló.
+    pub problem: Option<CommandError>,
+}
+
+/// Archivo del que sale una página.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct InputFile {
+    pub page: u32,
+    /// Nombre, sin su carpeta.
+    pub file: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct PageItem {
@@ -56,8 +159,20 @@ pub struct PageItem {
     pub panels: u32,
     /// Dirección de su imagen, para la miniatura. `null` si no está disponible.
     pub image: Option<String>,
+    /// Tamaño de su imagen. `null` si no está disponible.
+    pub size: Option<PageSize>,
+    /// Qué cambió al importarla y conviene comprobar.
+    pub notice: Option<String>,
     /// Por qué no se puede abrir. `null` si está disponible.
     pub unavailable: Option<Unavailable>,
+}
+
+/// Píxeles de una imagen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PageSize {
+    pub width: u32,
+    pub height: u32,
 }
 
 /// Página que no se llegó a importar.
@@ -300,7 +415,7 @@ mod tests {
     use ts_rs::Config;
 
     use super::*;
-    use crate::error::{CommandError, ErrorCode};
+    use crate::error::ErrorCode;
 
     /// Con esta variable, la prueba escribe el archivo en vez de compararlo.
     /// La usa `npm run generate:types`.
@@ -323,6 +438,7 @@ mod tests {
         declare!(
             ProjectView,
             PageItem,
+            PageSize,
             Unavailable,
             Recovery,
             PageView,
@@ -344,6 +460,14 @@ mod tests {
             ErrorCode,
             HomeView,
             RecentProject,
+            DraftView,
+            DestinationView,
+            CreateRequest,
+            SourceLanguage,
+            TargetLanguage,
+            ImportStep,
+            ImportView,
+            InputFile,
         );
         text
     }

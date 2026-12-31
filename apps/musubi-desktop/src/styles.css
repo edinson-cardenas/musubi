@@ -273,6 +273,14 @@ kbd {
     min-height: 38px;
     font-weight: 600;
 
+    & kbd {
+      margin-left: auto;
+    }
+
+    & + .button {
+      margin-top: -4px;
+    }
+
     & .icon {
       color: var(--blue);
     }
@@ -606,6 +614,11 @@ kbd {
     color-mix(in srgb, var(--desk) 35%, var(--panel))
   );
 
+  /* Páginas ocupa el sitio de las herramientas, la lista y el lienzo. */
+  &.whole {
+    grid-template-columns: minmax(0, 1fr) 304px;
+  }
+
   &.bare {
     grid-template-columns: auto minmax(0, 1fr);
 
@@ -618,6 +631,7 @@ kbd {
 
 .toolbar,
 .pages,
+.overview,
 .inspector {
   margin-top: 8px;
   border-radius: 12px;
@@ -707,6 +721,29 @@ kbd {
     color: var(--quiet);
     font-weight: 600;
     white-space: nowrap;
+  }
+
+  & li:has(button) {
+    padding: 0;
+  }
+
+  & button {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    height: 100%;
+    padding: 0 9px 0 6px;
+    border-radius: 9px;
+    font-weight: inherit;
+
+    &:hover:enabled {
+      background: var(--hover);
+      color: var(--ink);
+    }
+  }
+
+  & [aria-current] button:hover {
+    background: none;
   }
 
   & .number {
@@ -933,6 +970,197 @@ kbd {
   height: 40px;
   padding: 0 14px;
   font-weight: 700;
+}
+
+/* Páginas del capítulo */
+
+.overview {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  margin-left: 8px;
+  overflow: hidden;
+
+  & header {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 14px 18px 10px;
+
+    & h2 {
+      font-size: 19px;
+      font-weight: 700;
+      line-height: 1.25;
+    }
+
+    & p {
+      color: var(--quiet);
+      font-size: 13px;
+    }
+  }
+
+  & .tile-size {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 6px;
+    color: var(--quiet);
+
+    & input {
+      width: 120px;
+    }
+  }
+
+  & ol {
+    position: relative;
+    display: grid;
+    flex: 1;
+    grid-template-columns: repeat(auto-fill, minmax(var(--tile), 1fr));
+    gap: 10px;
+    align-content: start;
+    overflow: auto;
+    padding: 4px 14px 16px;
+  }
+
+  & .tile {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    align-items: center;
+    width: 100%;
+    padding: 8px 8px 5px;
+    border-radius: 10px;
+
+    &:hover {
+      background: var(--hover);
+    }
+
+    &[aria-pressed="true"] {
+      background: var(--blue-soft);
+      box-shadow: inset 0 0 0 2px var(--blue);
+
+      & .state {
+        color: var(--ink);
+      }
+    }
+  }
+
+  & .thumbnail {
+    display: block;
+    width: 100%;
+    max-height: calc(var(--tile) * 2.2);
+    border-radius: 3px;
+    background: var(--hover);
+    object-fit: contain;
+
+    &.ready {
+      background: none;
+    }
+  }
+
+  & .gap {
+    display: grid;
+    place-content: center;
+    justify-items: center;
+    gap: 4px;
+    width: 100%;
+    aspect-ratio: 5 / 7;
+    border: 1px dashed var(--edge);
+    border-radius: 3px;
+    color: var(--quiet);
+  }
+
+  & .caption {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    width: 100%;
+    font-size: 12px;
+    white-space: nowrap;
+
+    & .icon {
+      width: 16px;
+      height: 16px;
+    }
+  }
+
+  & .tile .icon {
+    color: var(--amber);
+  }
+
+  & .number {
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+
+  & .state {
+    margin-left: auto;
+    overflow: hidden;
+    color: var(--quiet);
+    text-overflow: ellipsis;
+  }
+
+  & .messages {
+    top: 66px;
+  }
+}
+
+.chapter-panel {
+  gap: 4px;
+  overflow: auto;
+
+  & section {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 14px 16px 16px;
+
+    & > p:not(.problem) {
+      color: var(--quiet);
+    }
+  }
+
+  & h2 {
+    font-size: 16px;
+    font-weight: 700;
+  }
+
+  & .pending {
+    background: var(--amber-soft);
+
+    & > p:not(.aside),
+    & ul {
+      color: var(--ink);
+    }
+
+    & .aside {
+      font-size: 13px;
+    }
+  }
+
+  & ul {
+    margin: 0;
+    padding-left: 18px;
+    overflow-wrap: anywhere;
+  }
+}
+
+.chapter-panel .problem,
+dialog .problem {
+  display: flex;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius);
+  background: var(--amber-soft);
+  color: var(--ink);
+
+  & .icon {
+    width: 18px;
+    height: 18px;
+    color: var(--amber);
+  }
 }
 
 /* Lienzo */
@@ -1190,6 +1418,22 @@ input {
   &::placeholder {
     color: var(--quiet);
     opacity: 1;
+  }
+}
+
+input[type="range"] {
+  height: 20px;
+  border: 0;
+  background: none;
+  accent-color: var(--blue);
+  cursor: default;
+
+  &:focus {
+    outline: none;
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--blue);
   }
 }
 
@@ -1479,11 +1723,68 @@ dialog {
   }
 }
 
+/* Proyecto nuevo */
+
+.new-project,
+.importing {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 14px;
+
+  & .answers {
+    margin-top: 6px;
+  }
+}
+
+dialog:has(.new-project) {
+  width: min(520px, calc(100vw - 32px));
+}
+
+.new-project .row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 34px;
+
+  & .label {
+    flex: 0 0 108px;
+    color: var(--quiet);
+  }
+
+  & .value {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  & input {
+    flex: 1;
+    min-height: 34px;
+    padding: 0 10px;
+  }
+}
+
+.importing progress {
+  width: 100%;
+  height: 6px;
+  accent-color: var(--blue);
+}
+
 /* Ventana pequeña */
 
 @media (max-width: 1240px) {
   .path li:not([aria-current]) {
     padding: 0 5px;
+
+    & button {
+      padding: 0 5px;
+    }
+
+    &:has(button) {
+      padding: 0;
+    }
 
     & .name {
       position: absolute;
@@ -1498,6 +1799,10 @@ dialog {
 @media (max-width: 1080px) {
   .editor {
     grid-template-columns: auto 132px minmax(0, 1fr) 272px;
+
+    &.whole {
+      grid-template-columns: minmax(0, 1fr) 272px;
+    }
   }
 
   .pages ol {

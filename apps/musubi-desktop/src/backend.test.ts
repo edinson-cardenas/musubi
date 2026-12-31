@@ -17,6 +17,16 @@ it("cada operación llama a su comando de Rust", async () => {
   await backend.explainImage("p");
   await backend.pageImagePath("p");
   await backend.copyText("先輩");
+  const request = {
+    name: "cap01",
+    sourceLanguage: "ja" as const,
+    targetLanguage: "es-419" as const,
+  };
+  await backend.choosePages();
+  await backend.chooseDestination();
+  await backend.createProject(request);
+  await backend.completeImport();
+  await backend.cancelImport();
   await backend.undoEdit(step, "p");
   await backend.redoEdit(step, "p");
   expect(calls).toEqual([
@@ -27,6 +37,11 @@ it("cada operación llama a su comando de Rust", async () => {
     ["explain_image", { page: "p" }],
     ["page_image_path", { page: "p" }],
     ["copy_text", { text: "先輩" }],
+    ["choose_pages", undefined],
+    ["choose_destination", undefined],
+    ["create_project", { request }],
+    ["complete_import", undefined],
+    ["cancel_import", undefined],
     ["undo_edit", { step, page: "p" }],
     ["redo_edit", { step, page: "p" }],
   ]);

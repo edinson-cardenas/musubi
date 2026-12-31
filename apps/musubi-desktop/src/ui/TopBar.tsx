@@ -1,6 +1,6 @@
 import type { PageItem } from "../generated/types";
 import type { Saving } from "../lib/session";
-import { STEPS } from "../lib/steps";
+import { type Screen, type Step, STEPS } from "../lib/steps";
 import { Mark } from "./Brand";
 import { Icon, type IconName } from "./Icon";
 import { plural } from "./PageList";
@@ -14,15 +14,18 @@ const SAVING: Record<Saving, { icon: IconName | null; text: string }> = {
 export function TopBar({
   name,
   pages,
+  screen,
   saving,
   undo,
   redo,
   onUndo,
   onRedo,
   onHome,
+  onScreen,
 }: {
   name: string;
   pages: readonly PageItem[];
+  screen: Screen;
   saving: Saving;
   /** Qué se desharía. Vacío si no hay nada. */
   undo: string | null;
@@ -30,6 +33,7 @@ export function TopBar({
   onUndo: () => void;
   onRedo: () => void;
   onHome: () => void;
+  onScreen: (screen: Screen) => void;
 }) {
   const { icon, text } = SAVING[saving];
   return (
@@ -50,7 +54,7 @@ export function TopBar({
           <p>{plural(pages.length, "página", "páginas")}</p>
         </div>
       </div>
-      <Steps missing={pages.filter(({ unavailable }) => unavailable !== null).length} />
+      <Steps pages={pages} screen={screen} onScreen={onScreen} />
       <div className="actions">
         <p className={`saving ${saving}`} role="status">
           {icon ? <Icon name={icon} /> : <span className="spinner" />}
@@ -83,41 +87,68 @@ export function TopBar({
   );
 }
 
-const CURRENT = "Globos";
-
-/** Dónde está el capítulo. No son botones: Globos es la única pantalla que hay. */
-function Steps({ missing }: { missing: number }) {
-  const explain = (step: string, exists: boolean): string => {
-    if (step === "Páginas") {
+/** Los pasos del capítulo. Solo se puede ir a los que ya tienen pantalla. */
+function Steps({
+  pages,
+  screen,
+  onScreen,
+}: {
+  pages: readonly PageItem[];
+  screen: Screen;
+  onScreen: (screen: Screen) => void;
+}) {
+  const missing = pages.filter(({ unavailable }) => unavailable !== null).length;
+  const imported = pages.length > 0 && missing === 0;
+  const explain = (step: Step): string => {
+    if (step.screen === "pages") {
+      if (pages.length === 0) return "La importación no llegó a empezar";
       return missing > 0
         ? `${missing === 1 ? "Falta" : "Faltan"} ${plural(missing, "página", "páginas")}`
         : "Todas las páginas están importadas";
     }
-    if (step === CURRENT) return "Estás aquí";
-    return exists ? "Por ahora, el texto original se escribe en Globos" : "Todavía no";
+    if (step.screen === "balloons") return "Marca los textos y las viñetas";
+    return step.now ? "Por ahora, el texto original se escribe en Globos" : "Todavía no";
   };
   return (
     <ol className="path" aria-label="Pasos del capítulo">
-      {STEPS.map(({ name, now }, index) => {
-        const done = name === "Páginas" && missing === 0;
-        const why = explain(name, now !== undefined);
-        return (
-          <li
-            key={name}
-            className={done ? "done" : undefined}
-            aria-current={name === CURRENT ? "step" : undefined}
-            title={why}
-          >
+      {STEPS.map((step, index) => {
+        const target = step.screen;
+        const isCurrent = target === screen;
+        const isDone = target === "pages" && imported && !isCurrent;
+        const why = explain(step);
+        const content = (
+          <>
             <span className="number" aria-hidden="true">
-              {done ? <Icon name="check" /> : index + 1}
+              {isDone ? <Icon name="check" /> : index + 1}
             </span>
-            <span className="name">{name}</span>
-            {name === "Páginas" && missing > 0 && (
+            <span className="name">{step.name}</span>
+            {target === "pages" && missing > 0 && (
               <span className="alarm" aria-hidden="true">
                 {missing}
               </span>
             )}
             <span className="hidden">: {why}</span>
+          </>
+        );
+        return (
+          <li
+            key={step.name}
+            className={isDone ? "done" : undefined}
+            aria-current={isCurrent ? "step" : undefined}
+            title={why}
+          >
+            {target ? (
+              <button
+                type="button"
+                // Sin ninguna página no hay nada que marcar.
+                disabled={target === "balloons" && missing === pages.length}
+                onClick={() => !isCurrent && onScreen(target)}
+              >
+                {content}
+              </button>
+            ) : (
+              content
+            )}
           </li>
         );
       })}

@@ -12,11 +12,14 @@ use super::*;
 use crate::dto::RegionKind;
 use crate::error::ErrorCode;
 
+/// Archivo que no se puede importar.
+pub const DAMAGED: &[u8] = b"esto no es un PNG";
+
 /// Carpeta temporal que se borra al terminar la prueba.
-struct Folder(PathBuf);
+pub struct Folder(pub PathBuf);
 
 impl Folder {
-    fn new() -> Self {
+    pub fn new() -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let unique = NEXT.fetch_add(1, Ordering::Relaxed);
         let name = format!("musubi-desktop-{}-{unique}", std::process::id());
@@ -27,16 +30,29 @@ impl Folder {
 
     /// Proyecto con una página por elemento de `pages`. `None` es un archivo
     /// que no se puede importar.
-    fn project(&self, name: &str, pages: &[Option<(u32, u32)>]) -> PathBuf {
-        let input = self.0.join(format!("{name}-paginas"));
-        fs::create_dir_all(&input).unwrap();
-        for (index, size) in pages.iter().enumerate() {
-            let bytes = match size {
+    pub fn project(&self, name: &str, pages: &[Option<(u32, u32)>]) -> PathBuf {
+        let pages: Vec<Vec<u8>> = pages
+            .iter()
+            .map(|size| match size {
                 Some((width, height)) => png(*width, *height),
-                None => b"esto no es un PNG".to_vec(),
-            };
+                None => DAMAGED.to_vec(),
+            })
+            .collect();
+        self.project_with(name, &pages)
+    }
+
+    /// Carpeta con esas imágenes, en orden.
+    pub fn images(&self, name: &str, pages: &[Vec<u8>]) -> PathBuf {
+        let input = self.0.join(name);
+        fs::create_dir_all(&input).unwrap();
+        for (index, bytes) in pages.iter().enumerate() {
             fs::write(input.join(format!("{:03}.png", index + 1)), bytes).unwrap();
         }
+        input
+    }
+
+    fn project_with(&self, name: &str, pages: &[Vec<u8>]) -> PathBuf {
+        let input = self.images(&format!("{name}-paginas"), pages);
         let project = self.0.join(format!("{name}.musubi"));
         let request = ImportRequest {
             project: project.clone(),
@@ -60,7 +76,7 @@ impl Drop for Folder {
 }
 
 /// PNG gris de 8 bits sin comprimir.
-fn png(width: u32, height: u32) -> Vec<u8> {
+pub fn png(width: u32, height: u32) -> Vec<u8> {
     let mut rows = Vec::new();
     for row in 0..height {
         rows.push(0);
@@ -389,7 +405,7 @@ fn undoing_a_change_of_another_page_returns_that_page() {
 #[test]
 fn a_project_with_missing_pages_opens_and_explains_them() {
     let folder = Folder::new();
-    let project = folder.project("cap01", &[Some((20, 20)), None, Some((20, 20))]);
+    let project = folder.project("cap01", &[Some((20, 30)), None, Some((20, 30))]);
     let (workspace, view) = open(&project);
     let available: Vec<bool> = view.pages.iter().map(|p| p.unavailable.is_none()).collect();
     assert_eq!(available, [true, false, true]);
@@ -397,6 +413,12 @@ fn a_project_with_missing_pages_opens_and_explains_them() {
     let expected = |index: usize| images::url(1, view.pages[index].id.parse().unwrap());
     let shown: Vec<_> = view.pages.iter().map(|p| p.image.clone()).collect();
     assert_eq!(shown, [Some(expected(0)), None, Some(expected(2))]);
+    let size = Some(PageSize {
+        width: 20,
+        height: 30,
+    });
+    let sizes: Vec<_> = view.pages.iter().map(|page| page.size).collect();
+    assert_eq!(sizes, [size, None, size]);
     let missing = view.pages[1].unavailable.as_ref().unwrap();
     assert!(
         missing.reason.starts_with("No se pudo importar: "),
@@ -949,4 +971,31 @@ fn page_image_path_returns_the_exact_asset_file() {
         assert_eq!(error.code, ErrorCode::Missing);
         assert!(error.message.contains("página"), "{}", error.message);
     }
+}
+
+/// Lo que cambió al importar se avisa también al abrir el proyecto (§6.3).
+#[test]
+fn what_changed_when_importing_a_page_is_always_announced() {
+    assert_eq!(page_notice(PageNotices::default()), None);
+    let notice = page_notice(PageNotices {
+        damaged_profile: true,
+        reduced_dpi: 200.try_into().ok(),
+        annotations: true,
+    })
+    .unwrap();
+    for expected in ["perfil de color", "200 DPI", "anotaciones"] {
+        assert!(notice.contains(expected), "{notice}");
+    }
+    let folder = Folder::new();
+    // Un trozo `iCCP` que no es un perfil.
+    let mut page = png(20, 20);
+    let chunk = [b"iCCP".as_slice(), b"perfil\0\0basura"].concat();
+    let mut profile = (chunk.len() as u32 - 4).to_be_bytes().to_vec();
+    profile.extend(&chunk);
+    profile.extend(crc(&chunk).to_be_bytes());
+    page.splice(33..33, profile);
+    let project = folder.project_with("cap01", &[page, png(20, 20)]);
+    let (_, view) = open(&project);
+    let notices: Vec<bool> = view.pages.iter().map(|p| p.notice.is_some()).collect();
+    assert_eq!(notices, [true, false]);
 }

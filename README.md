@@ -38,6 +38,7 @@ Bocetos del editor completo. La aplicación actual es el [anotador](#anotador).
 **Importar**
 
 - **Carpetas y PDF:** PNG, JPG y WEBP con su color, orientación y resolución.
+- **Desde la aplicación o la consola:** «Nuevo proyecto» crea uno con una carpeta de imágenes. Los PDF, por ahora, desde la consola.
 - **Páginas dañadas:** no detienen las demás. Al sustituir el archivo, solo se reintenta esa página.
 - **Original intacto:** la imagen importada no se modifica nunca.
 
