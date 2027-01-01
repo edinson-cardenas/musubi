@@ -442,7 +442,7 @@ const nueva = (base, titulo, cap) => ({ base, titulo, cap, paginas: false, permi
 
 /* Pasos */
 const PASOS = {
-  paginas: ['Páginas', 'Importa la fuente y elige cómo trabajar'], globos: ['Globos', 'Dónde está cada texto y en qué orden se lee'], guion: ['Guion', 'Qué dice el original y quién habla'], limpieza: ['Limpieza', 'Borra el texto sin tocar el dibujo'],
+  paginas: ['Páginas', 'Importa la fuente y elige cómo trabajar'], globos: ['Globos', 'Dónde está cada texto y en qué orden se lee'], guion: ['Guion', 'Qué dice el original y quién habla'], limpieza: ['Limpieza', 'Borra el texto y, si lo aceptas, redibuja lo que tapaba'],
   traduccion: ['Traducción', 'El guion en español, con glosario y notas'], rotulacion: ['Rotulación', 'El texto español dentro de cada globo'], revision: ['Revisión', 'Apruebas cada texto y exportas'],
 };
 const pasosDe = o => Object.keys(PASOS).filter(p => p !== 'limpieza' || BASE[o.base].tipo !== 'Novela ligera');

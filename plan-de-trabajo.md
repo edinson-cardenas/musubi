@@ -2,7 +2,7 @@
 
 **Especificación de referencia** v2.3 · **Fecha de referencia** 2026-12-01 · **Estado inicial** Planificado · **Primera tarea** S0.1
 
-Musubi entrega una CLI y un editor de Windows para traducir y rotular manga de japonés o inglés a español. El recorrido de aceptación comienza con la importación de un capítulo, pasa por OCR, limpieza, traducción, maquetación y revisión humana, y termina con un PDF web autorizado. El perfil print y la exportación PNG también forman parte de la primera fase. El alcance completo, las reglas editoriales y las decisiones D1–D9 se consultan en la [especificación técnica](contexto.md).
+Musubi entrega una CLI y un editor de Windows para traducir y rotular manga de japonés o inglés a español. El recorrido de aceptación comienza con la importación de un capítulo, pasa por OCR, limpieza, traducción, maquetación y revisión humana, y termina con un PDF web autorizado. El perfil print y la exportación PNG también forman parte de la primera fase. El alcance completo, las reglas editoriales y las decisiones D1–D11 se consultan en la [especificación técnica](contexto.md).
 
 - [Cómo ejecutar y registrar el trabajo](#ejecución-del-plan)
 - [Secuencia de sprints](#secuencia-de-sprints)
@@ -28,8 +28,8 @@ Los estados de las tareas son **Pendiente**, **En curso**, **Bloqueada** y **Ver
 | [1](#sprint-1) | Dominio, almacenamiento, historial y ejecución reanudable | Fallos y ediciones concurrentes probados en proyectos temporales, con reutilización de resultados válidos |
 | [2](#sprint-2) | Ingesta real, anotador Desktop y protocolo del corpus | Un capítulo completo importado en orden con memoria medida y anotaciones recuperables al reabrir |
 | [3](#sprint-3) | Detección, máscaras de texto y globo, orden, clasificación y OCR japonés | Primera evaluación de visión y decisión documentada sobre el umbral adaptativo |
-| [4](#sprint-4) | OCR inglés, limpieza híbrida, parches y anclas | Ruta local funcional en ambos idiomas y cero alteraciones fuera del área autorizada en las pruebas |
-| [5](#sprint-5) | Traducción contextual, consentimiento, glosario y notas | Contratos, reanudación y permisos verificados. Cobertura de IDs en diez capítulos y comparación visual con material autorizado |
+| [4](#sprint-4) | OCR inglés, limpieza híbrida, redibujado aceptado por el editor, parches y anclas | Ruta local funcional en ambos idiomas y cero alteraciones fuera del área autorizada en las pruebas |
+| [5](#sprint-5) | Traducción contextual, consentimiento, modelos locales, respaldo ante rechazos, glosario y notas | Contratos, reanudación y permisos verificados. Cobertura de IDs en diez capítulos y comparación visual con material autorizado |
 | [6](#sprint-6) | Escena definitiva, revisión, PDF web y PNG, luego print y archivos CBZ | Piloto real y exportaciones de la revisión exacta aprobada, con fidelidad y texto buscable comprobados |
 | [7](#sprint-7) | Editor completo, instalación Windows y matriz de crates | Un editor completa un capítulo desde Desktop. El paquete y la CI se validan para los destinos previstos |
 
@@ -303,9 +303,9 @@ Los estados de las tareas son **Pendiente**, **En curso**, **Bloqueada** y **Ver
 
 **Depende de** S3.3, S3.4 y S3.6.
 
-1. Construir el área de limpieza a partir de la máscara de texto dilatada de 2 a 4 px a 300 DPI, con ajuste a la resolución de trabajo, el interior apto del globo y la exclusión de zonas protegidas. Proteger SFX, fondo, descartes y regiones ambiguas. Si la máscara protectora de texto resulta poco fiable, usar su caja.
+1. Construir el área de limpieza a partir de la máscara de texto dilatada de 2 a 4 px a 300 DPI, con ajuste a la resolución de trabajo, el interior apto del globo y la exclusión de zonas protegidas. Proteger SFX, textos sueltos, fondo, descartes y regiones ambiguas. Si la máscara protectora de texto resulta poco fiable, usar su caja. Distinguir un texto suelto de un globo cuya máscara falló con las reglas de §6.4, y no registrar `MissingBubbleMask` en los sueltos.
 2. Usar `can_clean`, la comprobación de S3.4, e incluir lo que decide en la huella de `clean`. Mantener los píxeles originales cuando falten máscaras aptas. Emitir las incidencias de máscara o `ProtectedArtOverlap` correspondientes. Bloquear la limpieza de zonas en las que permanece una duda de clasificación.
-3. Preparar casos de máscara de globo que invade una SFX, caja de texto dudosa, fondo integrado, `Ignore` humano y máscaras vacías o provisionales. Usar un relleno de prueba que sea fácil detectar para comprobar que el recorte protege todas las zonas requeridas.
+3. Preparar casos de máscara de globo que invade una SFX, caja de texto dudosa, fondo integrado, `Ignore` humano, texto suelto y máscaras vacías o provisionales. Usar un relleno de prueba que sea fácil detectar para comprobar que el recorte protege todas las zonas requeridas.
 
 **Se cierra cuando** la comparación exacta por canal encuentra cero cambios fuera del área autorizada en todas las pruebas y la cola identifica por qué se conservó una zona.
 
@@ -325,15 +325,28 @@ Los estados de las tareas son **Pendiente**, **En curso**, **Bloqueada** y **Ver
 
 1. Aplicar `Paint` y `Restore` tras la limpieza automática. Respetar el orden de comandos y zonas protegidas. Restaurar siempre a partir del original.
 2. Persistir referencias y verificar la huella de origen y el espacio de coordenadas. Cuando dejen de coincidir, conservar el parche para revisión e invalidar la salida correspondiente.
-3. Probar dos parches superpuestos, restauración, deshacer y rehacer, regeneración del arte limpio y reapertura del proyecto.
+3. Rellenar con las rutas de S4.3 una zona que marque el editor, como un defecto del escaneo, una marca de agua o un sello, y guardarla como parche `Paint` (§6.4). Solo a petición: no detectar esas marcas.
+4. Probar dos parches superpuestos, restauración, deshacer y rehacer, regeneración del arte limpio, reapertura del proyecto y una zona rellenada que no cambia nada fuera de ella.
 
 **Se cierra cuando** los parches sobreviven al reprocesado, se reaplican en el mismo orden y las coordenadas antiguas requieren revisión.
 
+### S4.7 Redibujar texto sobre el dibujo
+
+**Depende de** S1.5, S4.3 y S4.4.
+
+1. Añadir al dominio, a `project.sqlite` y a los comandos editoriales la decisión `redraw` de D11, con historial, deshacer y protección al redetectar. Calcular `RedrawSuggested` al leer, también en un texto fuera de globo clasificado en automático como fondo. Usar la distinción de S4.2 entre un texto suelto y un globo cuya máscara falló.
+2. Ampliar `can_clean` y la huella de `clean` con la decisión. Construir el área autorizada sin globo y retirar la región aceptada de las zonas protegidas. Rellenar con las rutas de S4.3. Sin máscara apta, conservar los píxeles y registrar `MissingTextMask`.
+3. Mostrar en `inspect` cuántos textos se pueden redibujar y cuántos se aceptaron.
+4. Probar una SFX, un pensamiento sobre trama y uno sobre dibujo, en cada caso sin decisión, con `Keep` y con `Redraw`. Probar también una SFX aceptada junto a otra sin aceptar, una región marcada a mano, letras huecas, un comentario inclinado que se toma por cartel, deshacer, redetectar con otra caja o máscara, que no debe borrar nada sin confirmar, y un cambio de tipo después de aceptar. Comprobar que la decisión sigue vigente cuando el editor cambia la caja y se recalcula la máscara, aunque no se redibuja hasta confirmar el tipo si lo había fijado, y cuando se acepta una caja hecha a mano antes de que exista su máscara. Comprobar que decidir sobre un texto de tipo claro no cambia la huella del guion, que hacerlo sobre uno dudoso confirma su tipo, también con `Keep`, y que sin decisión la duda sigue impidiendo exportar.
+5. Medir en CPU el tiempo de un texto pequeño y de uno que ocupe media viñeta.
+
+**Se cierra cuando** ningún texto sin aceptar pierde un solo píxel, el aceptado cambia solo dentro de su área y deshacer recupera el arte anterior exacto.
+
 ### S4.5 Anclas de etiquetas
 
-**Depende de** S1.5 y S3.4.
+**Depende de** S1.5, S3.4 y S4.7.
 
-1. Aceptar medidas de etiqueta desde el dominio y usar medidas de prueba hasta S6.3. Reservar anclas manuales y buscar posiciones por orden de lectura, distancia y varianza del original. Usar los límites de la viñeta o de la página si la región no tiene viñeta.
+1. Aceptar medidas de etiqueta desde el dominio, también de textos sueltos, excluir los textos redibujados (D11) y usar medidas de prueba hasta S6.3. Reservar anclas manuales y buscar posiciones por orden de lectura, distancia y varianza del original. Usar los límites de la viñeta o de la página si la región no tiene viñeta.
 2. Excluir solapamientos con etiquetas colocadas, globos y regiones. Mantener posiciones manuales y emitir `NoSfxAnchor` si ninguna posición automática es válida.
 3. Probar dos etiquetas que compiten por espacio, una con giro, un ancla manual, un borde de página y un caso sin sitio libre.
 
@@ -341,27 +354,27 @@ Los estados de las tareas son **Pendiente**, **En curso**, **Bloqueada** y **Ver
 
 ### S4.6 Verificación del recorrido local
 
-**Depende de** S1.6, S4.1, S4.4 y S4.5.
+**Depende de** S1.6, S4.1, S4.4, S4.5 y S4.7.
 
 1. Ejecutar `musubi run --project … --local-only --until clean` en proyectos de prueba preparados con origen japonés e inglés. Usar inspect para revisar páginas procesadas, regiones protegidas, máscaras incompletas e incidencias.
 2. Reanudar tras cambiar una caja o aplicar un parche. Comprobar que solo se recalculan las unidades afectadas y registrar el proveedor CPU, las versiones y el consumo observado.
 
 **Se cierra cuando** la CLI produce o recupera el arte limpio en ambos idiomas sin llamadas remotas, y permite revisar qué páginas o regiones necesitan intervención.
 
-**Cierre del sprint.** Completar S4.1–S4.6 con línea base de OCR inglés, prueba de protección de píxeles sobre las tres rutas y comprobación del procesamiento local reanudable.
+**Cierre del sprint.** Completar S4.1–S4.7 con línea base de OCR inglés, prueba de protección de píxeles sobre las tres rutas y comprobación del procesamiento local reanudable.
 
 ## Sprint 5
 
-**Objetivo.** Traducir capítulos en dos pasadas, conservar la intervención editorial y medir coste y calidad con permisos explícitos. D2, D3 y D4 se aplican en este sprint. [Proveedores](contexto.md#65-musubi-agents), [normas editoriales](contexto.md#2-reglas-editoriales-obligatorias) y [contratos JSON](contexto.md#apéndice-a--contratos-json).
+**Objetivo.** Traducir capítulos en dos pasadas, conservar la intervención editorial y medir coste y calidad con permisos explícitos. D2, D3, D4 y D10 se aplican en este sprint. [Proveedores](contexto.md#65-musubi-agents), [normas editoriales](contexto.md#2-reglas-editoriales-obligatorias) y [contratos JSON](contexto.md#apéndice-a--contratos-json).
 
 ### S5.1 Adaptadores, consentimiento y credenciales
 
 **Depende de** S1.4 y S1.6.
 
-1. Implementar `TranslationProvider` con perfiles para DeepSeek y un servicio compatible con la API de OpenAI. Configurar modelo, URL base, capacidades, tarifas, tiempos de espera, límite de concurrencia y total de peticiones. Definir el perfil inicial de DeepSeek con los parámetros de la especificación. Preparar D9: un perfil es configuración, con clave o sin ella, y añadir otro servicio compatible no requiere cambiar código. No implementar todavía cuentas ni modelos locales. Ampliar antes el contrato de dominio con el rechazo por contenido y su código, y aclarar en él que `Local` es un modelo ejecutado por Musubi.
+1. Implementar `TranslationProvider` con perfiles para DeepSeek y un servicio compatible con la API de OpenAI. Configurar modelo, URL base, capacidades, tarifas, tiempos de espera, límite de concurrencia y total de peticiones. Definir el perfil inicial de DeepSeek con los parámetros de la especificación. Preparar D9: un perfil es configuración, con clave o sin ella, y añadir otro servicio compatible no requiere cambiar código. No implementar todavía cuentas. El servidor de modelos del propio equipo usa el mismo adaptador y se completa en S5.7. Ampliar antes el contrato de dominio con el rechazo por contenido y su código, la región que el modelo declara no traducida (Apéndice A.2) y el proveedor que hizo cada propuesta, y aclarar en él que `Local` es un modelo ejecutado por Musubi. Quitar el destino y el modelo de la huella de `bible` y `translate`, que hoy los incluye, y guardarlos con el resultado (§5).
 2. Guardar las credenciales con `keyring` y exponer la misma interfaz a CLI y Desktop. Mantener la clave fuera de SQLite, configuraciones exportables, trazas y errores. Probar el flujo con un almacén de credenciales de prueba.
-3. Validar proyecto, destino efectivo y modalidad antes de cada envío, reintento o petición subdividida. La CLI muestra proveedor y destino antes de enviar. Conservar autorización de texto e imágenes por separado. `--allow-remote-llm` vale para la ejecución y su destino. Una petición visual requiere además la configuración de imágenes y `--allow-remote-images`.
-4. Usar un transporte simulado para probar modo local, falta de consentimiento, permiso solo de texto, cambio de destino, proveedor sin visión y datos privados en diagnósticos. Comprobar que la mera invalidación no inicia peticiones y que un destino en `localhost` exige la misma autorización. Comprobar también que se rechazan `http` hacia otro equipo y una redirección a otro destino, y que cambiar la URL no envía la clave guardada.
+3. Validar proyecto, destino efectivo y modalidad antes de cada envío, reintento o petición subdividida. La CLI muestra proveedor y destino antes de enviar. Conservar autorización de texto e imágenes por separado. `--allow-remote-llm` vale para la ejecución y el destino principal; el de respaldo exige `--allow-fallback-llm` (S5.7). Una petición visual requiere además la configuración de imágenes y `--allow-remote-images`.
+4. Usar un transporte simulado para probar modo local, falta de consentimiento, permiso solo de texto, cambio de destino, proveedor sin visión y datos privados en diagnósticos. Comprobar que la mera invalidación no inicia peticiones y que un destino en `localhost` exige la misma autorización. Comprobar también que se rechazan `http` hacia otro equipo y una redirección a otro destino, y que cambiar la URL no envía la clave guardada. Comprobar cero envíos con `--local-only` y un destino en `localhost`, y que una petición al propio equipo no pasa por un proxy configurado.
 
 **Se cierra cuando** ambos adaptadores cumplen el contrato local, se cuentan cero envíos en los casos no autorizados y quedan disponibles diagnósticos útiles sin contenido privado.
 
@@ -370,7 +383,7 @@ Los estados de las tareas son **Pendiente**, **En curso**, **Bloqueada** y **Ver
 **Depende de** S1.1 y S5.1.
 
 1. Crear los prompts de biblia y traducción con sus versiones semánticas en `prompts/` y esquemas de entrada y salida en `prompts/schemas/`. Usar ejemplos coherentes con el Apéndice A. Registrar las versiones en el resultado y en la huella de la unidad.
-2. Aplicar guía efectiva del capítulo, glosario de la serie y defaults en ese orden. Incluir casos para `es-419` y `es-ES`, trato singular y plural, honoríficos conservados y excepciones de serie, SFX en mayúsculas y ortotipografía. Mantener la forma de nota y marcadores definidos por el contrato.
+2. Aplicar guía efectiva del capítulo, glosario de la serie y defaults en ese orden. Incluir casos para `es-419` y `es-ES`, trato singular y plural, honoríficos conservados y excepciones de serie, SFX en mayúsculas y ortotipografía. Mantener la forma de nota y marcadores definidos por el contrato. Pedir una traducción fiel, sin suavizar ni exagerar, y que el modelo declare la región que no vaya a traducir (§6.5).
 3. Validar sintaxis, esquema y referencias como pasos separados. Preparar respuestas grabadas o sintéticas y comprobar que los errores devuelven códigos y campos adecuados para el reintento.
 
 **Se cierra cuando** las dos variantes de español pasan sus contratos, los casos de precedencia producen la guía esperada y cada ejemplo se puede validar con el esquema y el contexto de la petición.
@@ -380,7 +393,7 @@ Los estados de las tareas son **Pendiente**, **En curso**, **Bloqueada** y **Ver
 **Depende de** S3.4, S3.5 y S5.2.
 
 1. Construir la entrada desde una instantánea ordenada de capítulo y serie. Enviar `kind_candidate_ids` para los tipos dudosos según `classify`, con su duda en la huella de `bible`. Definir antes qué se envía de una SFX con la lectura sin confirmar y de una región sin texto, si cuenta como SFX una sugerida por el LLM y si aprobar una SFX traducida a mano confirma también su lectura en el guion (§4.4). Validar unicidad de alias, referencias de relaciones, IDs conocidos, confianza y tipos devueltos. Aceptar cero o una sugerencia por ID candidato.
-2. Publicar la biblia del capítulo con IDs estables para personajes conocidos y nuevos. Guardar términos y personajes propuestos solo en el proyecto. Si A falla para la revisión vigente, dejar B pendiente y conservar salidas confirmadas de otras revisiones como referencia.
+2. Publicar la biblia del capítulo con IDs estables para personajes conocidos y nuevos. Guardar términos y personajes propuestos solo en el proyecto. Si A falla para la revisión vigente, dejar B pendiente, salvo con la biblia vacía del modo reducido (§6.5), y conservar salidas confirmadas de otras revisiones como referencia.
 3. Incorporar la sugerencia vigente a la clasificación efectiva. Subir la versión de la clasificación efectiva y adaptar `can_clean`, que hoy no limpia ninguna región con una sugerencia guardada. Mantener prioridad humana y protección de píxeles si el tipo dudoso puede ser arte protegido. La entrada de A se mantiene separada de su clasificación derivada, evitando que el resultado vuelva a disparar A.
 
 **Se cierra cuando** una biblia válida queda persistida y puede usarse en B. Una relación con alias ausente, una sugerencia sobre un ID inventado y una respuesta de revisión antigua se rechazan. Una sugerencia opcional ausente deja actuar la clasificación local.
@@ -390,9 +403,9 @@ Los estados de las tareas son **Pendiente**, **En curso**, **Bloqueada** y **Ver
 **Depende de** S1.4, S4.6, S5.1, S5.2 y S5.3.
 
 1. Formar lotes de unas cinco páginas, con región elegible una sola vez. Mantener el prefijo idéntico dentro de la ejecución. Usar guion ordenado, biblia vigente, guía y glosario. Marcar como pendientes las lecturas de SFX por confirmar, con la regla única `is_unconfirmed_sfx` del pipeline, y omitir ese texto provisional. Poner las regiones e imágenes de cada lote después del prefijo.
-2. Proveer `max_chars` provisional a partir del área del globo hasta S6.2. Usar `null` cuando el presupuesto no aplique. Guardar qué versión produjo la propuesta y recomputar la validez al incorporar el presupuesto definitivo.
+2. Proveer `max_chars` provisional a partir del área del globo, o de la caja en un texto suelto (D11), hasta S6.2. Usar `null` cuando el presupuesto no aplique. Guardar qué versión produjo la propuesta y recomputar la validez al incorporar el presupuesto definitivo.
 3. Validar exactamente los IDs de B, sin duplicados ni omisiones. Aceptar un hablante de la biblia o `null`. Un ID bien formado pero desconocido devuelve `null` con `ambiguo`. Comprobar ocurrencias, rango UTF-8, prefijo y longitud de notas y flags admitidos. Confirmar el lote solo después de validarlo y comprobar vigencia y procedencia.
-4. Reintentar salidas vacías, inválidas o errores recuperables hasta dos veces por petición, con espera y concurrencia configurables. Ante truncado, subdividir solo B si hay más de una región y el límite total lo permite. Ante A truncada o B indivisible, registrar el fallo. Si una petición pudo enviarse y su resultado quedó sin confirmar, marcar intento incierto y esperar relanzamiento explícito de esa unidad. Ante un rechazo por contenido, aplicar §6.5: subdividir B con límite propio, parar si se rechaza toda una división y registrar un código.
+4. Reintentar salidas vacías, inválidas o errores recuperables hasta dos veces por petición, con espera y concurrencia configurables. Ante truncado, subdividir solo B si hay más de una región y el límite total lo permite. Ante A truncada o B indivisible, registrar el fallo. Si una petición pudo enviarse y su resultado quedó sin confirmar, marcar intento incierto y esperar relanzamiento explícito de esa unidad. Ante un rechazo por contenido, aplicar §6.5: subdividir B con límite propio, parar si se rechaza toda una división y registrar un código. Reconocerlo por el código de cada servicio, también con estado HTTP 200, y nunca por frases dentro de una traducción. S5.7 añade el respaldo.
 5. Añadir a `musubi run` la opción para pedir el relanzamiento de unidades remotas obsoletas (§5.1, §6.8), separada de la autorización de envío y limitable a unas páginas. Exponer en el pipeline el relanzamiento de un texto, una página o el capítulo, también si está vigente. Requiere que el alcance de una unidad pueda ser un conjunto de regiones, además de páginas. Resolver antes con el usuario qué biblia usa (§11.2).
 6. Registrar latencia, tokens separados por tarifa y caché, coste estimado, prompt, modelo y resultado de cada intento. Probar corte tras un lote confirmado, respuesta tardía, una región rechazada por contenido dentro de un lote, un rechazo debido al prefijo, contando los envíos de ambos, y fallo de un lote sin perder resultados previos ni ediciones humanas.
 
@@ -420,7 +433,30 @@ Los estados de las tareas son **Pendiente**, **En curso**, **Bloqueada** y **Ver
 
 **Se cierra cuando** el informe de diez capítulos permite comprobar la cobertura de IDs y existe una comparación real pareada con coste y calidad medidos. Las respuestas simuladas cubren CI y la prueba real queda registrada por separado.
 
-**Cierre del sprint.** Completar S5.1–S5.6. Conservar contratos, pruebas de consentimiento y reanudación, y el informe sin contenido privado.
+### S5.7 Modelos locales y respaldo ante rechazos
+
+**Depende de** S5.1, S5.2, S5.3, S5.4 y, para el paso 5, del método de S5.6. Aplica D10.
+
+1. Ofrecer un perfil para un servidor de modelos del propio equipo y probarlo con uno real, Ollama o LM Studio. Pedir JSON con esquema cuando el servidor lo admita y usar el modo reducido, en las dos pasadas, cuando un modelo no lo consiga. Comprobar antes de enviar que el guion cabe en el contexto configurado y explicar cómo ampliarlo. Si el nombre del modelo es una ruta, conservar solo el nombre del archivo (§6.5).
+2. Configurar por proyecto un proveedor principal y otro de respaldo, con una autorización para cada destino. Pasar al respaldo solo lo rechazado, o el resto de la ejecución si se rechaza la biblia, toda una división o un número configurable de peticiones seguidas. Un fallo de red, saldo, clave o formato no cambia de proveedor, aunque el editor puede pedir que el respaldo traduzca lo fallido. Aplicar el límite de §6.5 si un servicio, principal o de respaldo, indica con un código propio material que sexualice a menores: detener la ejecución y no volver a enviar nada de ese capítulo.
+3. Guardar qué proveedor y modelo hizo cada propuesta, y el número de textos que pasaron al respaldo. Mostrarlo en `inspect`. Ampliar la opción de relanzamiento de S5.4 a lo rechazado y lo fallido, con la posibilidad de dirigirlo al respaldo, salvo en un capítulo detenido por ese límite. Reanudar sin repetir lo que ya resolvió.
+4. Probar con un transporte simulado y textos neutros: rechazo de un solo texto, de la biblia, del guion completo, al principio, a mitad y repetido; texto declarado no traducido; diálogo que contiene «no puedo» y no es un rechazo; respaldo sin autorizar o añadido después del rechazo, con cero envíos hasta que se pida; cambio de modelo que conserva traducciones y aprobaciones; respuesta sin formato que no pasa al respaldo; código por menores, del principal y del respaldo, que detiene la ejecución, con cero envíos de ese capítulo, tampoco de otro lote, al reanudar, relanzar, añadir un respaldo o cambiar de modelo; rechazo también del respaldo; reanudación tras un corte, y las dos pasadas en modo reducido, también con la biblia vacía y con un texto declarado no traducido. Comprobar que el respaldo recibe el mismo guion, biblia y glosario, que la clave de un destino nunca llega al otro, que un servidor local funciona sin clave y que una ruta usada como nombre de modelo no queda escrita.
+5. Medir con el método de S5.6 al menos un modelo local en CPU y, si hay equipo, en GPU: cobertura de IDs, respuestas inválidas, aceptación editorial, tiempo por capítulo y memoria. Publicar qué tamaño de modelo sirve, sin recomendar uno que no se haya medido.
+
+**Se cierra cuando** un capítulo termina aunque el proveedor principal rechace una parte o el guion completo, salvo por el límite de §6.5, que lo detiene; ningún texto sale hacia un destino sin autorizar, la CLI dice qué proveedor tradujo cada texto y hay una medida real de un modelo local.
+
+### S5.8 Modelos medidos y sugerencias
+
+**Depende de** S5.6 y S5.7. Aplica D10.
+
+1. Preparar fuera del repositorio una muestra de obras para adultos que se puedan usar, con personajes adultos y que lo parezcan, y otra general. Medir con las dos solo modelos que se ejecutan en el equipo, sin conexión o con la nube del servidor desactivada. Si no se puede comprobar, no se mide.
+2. Medir varios modelos abiertos de distinto tamaño, también alguno sin filtro, con la misma guía y los mismos prompts: textos que se niega a traducir, suavizados según el editor, calidad, respuestas válidas, memoria y tiempo. Comprobar la licencia de cada uno.
+3. Guardar los resultados en una lista versionada, con revisión del modelo, equipo y fecha, sin textos, títulos ni nombres de la muestra. Fijar con los datos los mínimos de formato y calidad para sugerir un modelo.
+4. Implementar la selección según la memoria, la tarjeta gráfica y la marca de obra para adultos. Añadir esa marca al dominio y a `project.sqlite`, con su migración y las reglas de §6.5 para los capítulos de una serie. Esta parte no depende de las demás y se puede adelantar. Probar con una lista sintética: orden distinto con y sin la marca, equipo sin tarjeta gráfica, ningún modelo que quepa y entrada sin licencia, que se descarta. Comprobar que la marca no llega a un proveedor, registros, informes, anotaciones ni exportaciones.
+
+**Se cierra cuando** hay una medida real de al menos dos modelos con las dos muestras y la selección devuelve solo modelos medidos que caben en el equipo. Sin muestra adulta autorizada, la parte de obras para adultos queda pendiente y no se sugiere nada para ellas.
+
+**Cierre del sprint.** Completar S5.1–S5.8. Conservar contratos, pruebas de consentimiento y reanudación, y el informe sin contenido privado.
 
 ## Sprint 6
 
@@ -440,10 +476,10 @@ Los estados de las tareas son **Pendiente**, **En curso**, **Bloqueada** y **Ver
 
 **Depende de** S3.3, S5.4 y S6.1.
 
-1. Calcular el área útil a partir de la máscara y el margen de la guía. Usar como valor inicial el 12 % del lado menor de la caja. Medir tramos continuos por altura de línea y comprobar la huella de glifos. Implementar el presupuesto aproximado con el mismo perfil de anchos y la fuente a tamaño mínimo.
+1. Calcular el área útil a partir de la máscara y el margen de la guía. Usar como valor inicial el 12 % del lado menor de la caja. Medir tramos continuos por altura de línea y comprobar la huella de glifos. Implementar el presupuesto aproximado con el mismo perfil de anchos y la fuente a tamaño mínimo. En un texto suelto, o de globo sin máscara apta, usar su caja (D11, §6.6).
 2. Probar particiones según los números de líneas posibles y seleccionar el mayor tamaño comprobado entre `min_pt` y `max_pt`. Aplicar guionado en español solo si hace falta, con dos letras como mínimo antes del corte y tres después. Preservar nombres propios y honoríficos. Aplicar el tamaño común de la página (§6.6, punto 6), fijarlo con la primera aprobación y guardarlo con su procedencia, con el cambio de dominio, almacén y migración que necesite. S6.8 añade la excepción de la letra original mayor.
 3. Producir `Overflow` si el texto no cabe a `min_pt`. Reemplazar el cálculo provisional de S5.4. Invalidar únicamente los lotes cuyas entradas efectivas de B cambien. Las peticiones remotas siguen dependiendo de una acción explícita.
-4. Preparar casos de globo estrecho, máscara irregular, texto que cabe exactamente, guionado permitido, desborde y una página con globos de tamaños muy distintos. Comprobar que corregir un texto no retira la aprobación de los demás y que subir `min_pt` recalcula el tamaño común. Conservar valores y escena de referencia para comparar resultados.
+4. Preparar casos de globo estrecho, máscara irregular, texto que cabe exactamente, guionado permitido, desborde y una página con globos de tamaños muy distintos. Comprobar que corregir un texto no retira la aprobación de los demás y que subir `min_pt` recalcula el tamaño común. Comprobar también que un texto suelto no entra en ese tamaño y que aceptar redibujarlo no cambia su `max_chars`. Conservar valores y escena de referencia para comparar resultados.
 
 **Se cierra cuando** la huella de cada rótulo válido cabe en el área útil y un caso imposible conserva el tamaño mínimo e informa el desborde. El nuevo presupuesto se observa en la entrada de B y sus cambios respetan la invalidación.
 
@@ -463,7 +499,7 @@ Los estados de las tareas son **Pendiente**, **En curso**, **Bloqueada** y **Ver
 
 **Depende de** S4.5, S5.5, S6.2 y S6.8.
 
-1. Pasar a `sfx_anchor` las medidas reales de SFX y etiquetas de fondo. Componer las etiquetas con posición, rotación y contorno contrastante. Reservar anclas humanas y marcar `NoSfxAnchor` o `LayoutCollision` cuando corresponda.
+1. Pasar a `sfx_anchor` las medidas reales de SFX, textos sueltos y etiquetas de fondo. Colocar la traducción de un texto redibujado en el lugar del original (D11, §6.6) y probar que aceptarlo no deja obsoleta su traducción si su tipo no era dudoso. Componer las etiquetas con posición, rotación y contorno contrastante. Reservar anclas humanas y marcar `NoSfxAnchor` o `LayoutCollision` cuando corresponda.
 2. Componer la banda con las notas incluidas, pendientes o aprobadas. Usar `*` con una nota local, números reiniciados por página cuando haya varias, numeración corrida en modo capítulo y `C1`, `C2` para traslados al final en el modo por página. Un texto de fondo tratado como nota tiene referencia a página y región en la banda.
 3. Insertar llamadas a partir de los anclajes sin reescribir la traducción. Comprobar colisión con globos y rótulos. Mantener mínimo tipográfico, registrar desborde y permitir editar el destino o la posición de la banda en la escena de revisión.
 4. Probar inclusión, exclusión, traslado, anclaje modificado, asterisco literal y cambio de una a varias notas. Verificar que aprobar una nota con la misma presentación conserva llamadas y que una renumeración recalcula el conjunto correspondiente de páginas.
@@ -472,9 +508,9 @@ Los estados de las tareas son **Pendiente**, **En curso**, **Bloqueada** y **Ver
 
 ### S6.4 Revisión ligada a la escena
 
-**Depende de** S1.5, S2.3 y S6.3.
+**Depende de** S1.5, S2.3, S4.7 y S6.3.
 
-1. Mostrar la escena producida en Rust en el editor mínimo con la representación elegida en S0.5. Que el frontend dibuje los contornos de los glifos puede evaluarse como alternativa; si se adopta, se compara con la vista previa del backend con el método de S0.5. Mantener selección y edición en las mismas coordenadas. Presentar la cola con bloqueos primero y propuestas pendientes después, con navegación a región, nota o página.
+1. Mostrar la escena producida en Rust en el editor mínimo con la representación elegida en S0.5. Que el frontend dibuje los contornos de los glifos puede evaluarse como alternativa; si se adopta, se compara con la vista previa del backend con el método de S0.5. Mantener selección y edición en las mismas coordenadas. Presentar la cola con bloqueos primero y propuestas pendientes después, con navegación a región, nota o página. Mostrar los avisos de D11 con sus acciones de redibujar, dejar el dibujo y deshacer.
 2. Conectar el comando de aprobación a la revisión que el editor ve. Guardar aprobaciones independientes de región y nota. La página sin regiones publicables requiere confirmación «sin rotulación» para su propia revisión. El descarte de una región es efectivo cuando el editor lo confirma.
 3. Implementar en el pipeline la comprobación compartida de exportación, con listado de elementos afectados. Exigir escenas, clasificación local y clasificación efectiva vigentes, recursos requeridos y aprobaciones correspondientes. Bloquear por obsolescencia, conflictos, máscaras faltantes que impidan la limpieza, dudas que afecten el resultado, glifos faltantes, colisión y desborde. Bloquear también una región publicable sin texto que no haya despejado el editor, aunque no tenga ninguna incidencia, y definir cómo se aplica a las SFX (§4.4, §6.6).
 4. Fijar la instantánea verificada con sus recursos inmutables antes de renderizar. Probar ambos casos de concurrencia, una edición antes de la verificación debe bloquear una revisión antigua y una edición posterior no debe modificar la instantánea que ya pasó el control.
@@ -516,7 +552,7 @@ Los estados de las tareas son **Pendiente**, **En curso**, **Bloqueada** y **Ver
 **Depende de** S2.4, S5.5, S6.5 y S6.6, y de un capítulo autorizado para el piloto y una persona que lo revise. Si el piloto usa traducción remota, aplica el consentimiento de S5.1.
 
 1. Importar un capítulo real y obtener un borrador desde el flujo habitual. El editor inspecciona original, rotulación, SFX y notas, corrige incidencias y aprueba la revisión visible. Exportar PDF web y PNG finales y comprobar de nuevo el bloqueo al editar una entrada.
-2. Medir desborde y rótulos faltantes, aceptación sin edición, distancia a las propuestas, términos y honoríficos, y tiempo de revisión según §9. Registrar la muestra y el criterio de cada métrica. Acordar el objetivo para métricas que aún solo tienen línea base.
+2. Medir desborde y rótulos faltantes, aceptación sin edición, distancia a las propuestas, términos y honoríficos, textos sobre el dibujo señalados y aceptados (D11), y tiempo de revisión según §9. Registrar la muestra y el criterio de cada métrica. Acordar el objetivo para métricas que aún solo tienen línea base.
 3. Medir un capítulo de 25 páginas en CPU, con modelos instalados y sin peticiones remotas. Registrar entorno, entradas, tiempo y pico de memoria con caché de etapas vacía y con reutilización. Usar el mismo guion local o manual en ambas corridas si se mide la composición completa. Comparar con el objetivo de diez minutos en frío.
 4. Dejar el PDF real y la evidencia editorial en almacenamiento privado. Registrar un resumen sin contenido del capítulo y asignar responsable y comprobación a cada desviación que afecte la entrega.
 
@@ -530,12 +566,12 @@ Los estados de las tareas son **Pendiente**, **En curso**, **Bloqueada** y **Ver
 
 ### S7.1 Apertura de proyectos y navegación
 
-**Depende de** S0.2, S2.3, S4.6 y S6.4.
+**Depende de** S0.2, S2.3, S4.6, S6.4 y, para la casilla de obra para adultos, de la marca de S5.8.
 
 **Adelanto.** La interfaz nueva se [integra por partes](docs/diseno-interfaz.md#integración-por-partes-decisión-del-usuario-del-2026-12-30) (decisión del usuario del 2026-12-30). Precisiones de implementación: cada parte entra cuando existe lo que necesita. El Inicio, con los proyectos recientes y la versión, y Globos, con las miniaturas del punto 2 y las capas de cajas, orden y viñetas, solo dependen de S2.3. Páginas, con la creación desde una carpeta de imágenes, el avance, la cancelación y la importación completada desde Desktop, depende además de S2.1. Detectar desde Páginas, con el avance, la cancelación y el aviso cuando faltan los modelos, depende de S3.2 a S3.5. Instalar los modelos desde Páginas con el servicio de S0.2, que ahora comparten la CLI y Desktop (punto 1), es otro adelanto pedido por el usuario el 2026-12-31. Quedan importar PDF, elegir la serie y evitar la suspensión del equipo mientras importa o detecta (punto 4). Mostrar y resolver en Globos los conflictos de regiones y viñetas es un adelanto de S7.2 pedido por el usuario el 2026-12-31, y solo depende de S1.3 y S2.3. Mostrar las lecturas dudosas y los conflictos de notas sigue en S7.2. Un adelanto no cierra esta tarea.
 
 1. Aplicar el estilo elegido para el editor completo en [las notas de interfaz](docs/diseno-interfaz.md#estilo-del-editor-completo-decisión-del-usuario-del-2026-12-28). Completar creación, apertura y reanudación de proyecto desde Desktop. Usar el instalador y verificador de modelos de S0.2 mediante el mismo servicio, con acción visible cuando falte un recurso. Antes de importar PDF desde Desktop, ejecutar PDFium en un proceso aparte con límite de memoria: un PDF malicioso no debe cerrar el editor (§6.3).
-2. Mostrar miniaturas, estado de páginas, avance, cancelación y contador de pendientes. Recuperar trabajos confirmados al reabrir. Cargar imágenes según navegación y conservar el límite de páginas en memoria de la ruta compartida.
+2. Mostrar miniaturas, estado de páginas, avance, cancelación y contador de pendientes. Recuperar trabajos confirmados al reabrir. Cargar imágenes según navegación y conservar el límite de páginas en memoria de la ruta compartida. Añadir la casilla de obra para adultos al crear el proyecto y en sus ajustes, con la marca de S5.8, y ocultar con ella la ilustración en los recientes y en el banner (D10). Comprobar que la marca no se copia en la lista de recientes ni sale en los registros de Desktop.
 3. Mostrar capas de original, limpio, diálogos, SFX, notas y viñetas u orden. Enlazar la selección de canvas y guion en ambos sentidos. Consumir la escena de Rust mediante los recursos y tipos generados en S2.3.
 4. Añadir la vista de lectura a una o dos páginas y evitar la suspensión del equipo mientras el pipeline trabaja (§6.9). Comprobar que la suspensión se vuelve a permitir al terminar, cancelar o fallar.
 
@@ -545,7 +581,7 @@ Los estados de las tareas son **Pendiente**, **En curso**, **Bloqueada** y **Ver
 
 **Depende de** S4.4, S6.3, S6.4 y S7.1.
 
-1. Completar herramientas de cajas, contornos, orden, clase, texto, estilo de rotulación, anclas y parches de repintado o restauración. Permitir editar, reubicar, excluir y restaurar notas y ajustar la banda. Mostrar el resultado del guardado y recuperarse de una revisión concurrente.
+1. Completar herramientas de cajas, contornos, orden, clase, texto, estilo de rotulación, anclas y parches de repintado o restauración, con el relleno de una zona marcada (S4.4). Completar las acciones de D11: decidir varios textos a la vez, señalar los que falten, corregir su máscara con el pincel y comparar con el original. Permitir editar, reubicar, excluir y restaurar notas y ajustar la banda. Mostrar el resultado del guardado y recuperarse de una revisión concurrente.
 2. Mostrar primero los bloqueos y después las propuestas pendientes. Llevar al editor a su elemento y revisión. Conectar atajos para ir al siguiente pendiente, aprobar y cambiar tipo. Mostrar las acciones de confirmación de lectura, descarte y página sin rotulación.
 3. Conectar autoguardado, deshacer y rehacer al historial. Probar edición y navegación en páginas distintas, guardado pendiente, reapertura y respuesta tardía durante una corrección.
 4. Añadir buscar y reemplazar en el capítulo, repetir una etapa local en un texto o una página y aplicar un estilo a los textos del mismo tipo (§6.9). Probar un reemplazo en varias páginas que se deshace de una vez, el paso a revisión de los textos cambiados y que repetir una etapa conserva el trabajo humano.
@@ -554,10 +590,10 @@ Los estados de las tareas son **Pendiente**, **En curso**, **Bloqueada** y **Ver
 
 ### S7.3 Biblia, glosario, permisos y coste en Desktop
 
-**Depende de** S5.1, S5.4, S5.5 y S7.1.
+**Depende de** S5.1, S5.4, S5.5, S5.7, S5.8 y S7.1.
 
 1. Mostrar la biblia, personajes, registro y términos junto al guion. Diferenciar glosario aplicado y propuestas. Conectar edición, aplicación a serie y adopción de una nueva revisión mediante los comandos implementados.
-2. Mostrar destino y proveedor efectivos, modalidad, controles separados para texto e imágenes y acción para configurar la credencial en el almacén del SO. Una edición local funciona con el envío desactivado. Cambiar de destino actualiza lo que se puede autorizar.
+2. Mostrar destino y proveedor efectivos, modalidad, controles separados para texto e imágenes y acción para configurar en el almacén del SO una credencial por destino, opcional en un servidor local. Una edición local funciona con el envío desactivado. Cambiar de destino actualiza lo que se puede autorizar. Elegir el proveedor principal y el de respaldo (D10), cada uno con su permiso sin marcar, y mostrar cuál tradujo cada texto. Mostrar los modelos sugeridos con sus medidas (S5.8), sin elegir ni instalar ninguno. Avisar de que un servidor en `localhost` puede usar modelos en la nube, de cuándo se usó el modo reducido y de que una traducción suavizada no se detecta sola.
 3. Mostrar estimación de coste y datos agregados por ejecución, con estado de lotes fallidos, intentos inciertos y reanudación. Ofrecer relanzamiento explícito de las unidades que lo requieran y de un texto, una página o el capítulo, con aviso de que se envía el guion completo.
 4. Verificar las dos modalidades de español con ejemplos editoriales, el paso a trabajo local sin servicio y el cambio de destino o versión de serie durante un capítulo.
 
@@ -589,17 +625,17 @@ Los estados de las tareas son **Pendiente**, **En curso**, **Bloqueada** y **Ver
 
 ## Después del MVP
 
-Trabajo previsto que no condiciona la entrega del MVP. P1 a P3 desarrollan D9, decidida por el usuario; P4 a P7 son propuestas del [análisis de Koharu](docs/analisis-koharu.md). Cada punto se convierte en tareas, con dependencias y criterio de cierre, al programarlo. El orden pone primero lo que da más libertad con menos trabajo.
+Trabajo previsto que no condiciona la entrega del MVP. P1 a P3 desarrollan D9, decidida por el usuario, y D10 adelanta a S5.7 los modelos locales en un servidor del equipo; P4 a P7 son propuestas del [análisis de Koharu](docs/analisis-koharu.md). Cada punto se convierte en tareas, con dependencias y criterio de cierre, al programarlo. El orden pone primero lo que da más libertad con menos trabajo.
 
 | ID | Entrega | Qué hay que resolver |
 |----|---------|----------------------|
-| P1 | **Modelos de lenguaje locales** a través de Ollama, LM Studio o llama.cpp, con la GPU que admita cada uno (CUDA, ROCm o Vulkan) o en CPU | Autorización de `localhost`, contexto y JSON de cada modelo, y calidad en español medida con S5.6. No registrar rutas locales si el servidor las devuelve como nombre del modelo. Decidir después si Musubi ejecuta modelos por sí mismo |
+| P1 | **Modelos de lenguaje ejecutados por Musubi**, sin instalar un servidor aparte | La conexión con Ollama, LM Studio o llama.cpp se entrega en S5.7. Con sus medidas, decidir si compensa: licencias, tamaño de la descarga y bibliotecas de GPU (CUDA, ROCm o Vulkan) |
 | P2 | **Lista de servicios por API** lista para elegir. Candidatos: OpenAI, Anthropic, Google Gemini, xAI, MiniMax, Moonshot AI, Z.ai, Mistral AI, Xiaomi MiMo, Cohere, OpenRouter, OpenCode Zen, OpenCode Go, Groq, Together AI, Hugging Face, Venice y Doubleword, además de DeepSeek | Cuáles son compatibles con el adaptador de S5.1 y cuáles necesitan uno propio. Dirección, capacidades y tarifas con fecha de consulta |
 | P3 | **Uso con la cuenta**: ChatGPT, GitHub Copilot y Grok | ChatGPT y Copilot documentan el uso desde aplicaciones de terceros. En Grok no se ha encontrado una autorización oficial: hasta confirmarla se ofrece solo con clave de API. Revisión de `security-privacy` y de las condiciones vigentes de cada servicio |
 | P4 | **Elección de modelos y aceleradores de visión** | Alternativas de detección, lectura y limpieza con licencia verificada. Decidir si se admiten modelos con uso limitado, mostrando el aviso, y si el usuario puede aportar el suyo, tratado como archivo no confiable, con su huella fijada y sin cargar bibliotecas propias. Hasta entonces rige §8 |
 | P5 | **Exportación por capas** (PSD) | Capas editables y licencia de la biblioteca (S0.6) |
 | P6 | **Conexión con agentes externos** (MCP) | Solo propuestas, sin aprobar ni exportar versiones finales. Autorización por proyecto, con texto e imágenes por separado, porque el agente puede enviar el guion fuera. Acceso autenticado y solo desde el propio equipo, sin claves ni archivos ajenos al proyecto. Compatibilidad con las condiciones de P3, que impiden dar acceso general al plan de una cuenta |
-| P7 | **Tampón de clonar** y relleno generativo opcional | Medir antes si LaMa deja tramas dañadas. Cualquier relleno actúa solo dentro del área autorizada y nunca sobre SFX (§2.3 y §6.4) |
+| P7 | **Tampón de clonar** y relleno generativo opcional | Medir antes si LaMa deja tramas dañadas. Cualquier relleno actúa solo dentro del área autorizada, y sobre SFX o textos sueltos solo si el editor lo aceptó (D11, §6.4) |
 
 ## Comprobaciones y evidencia
 
@@ -642,9 +678,11 @@ Los objetivos cuantitativos iniciales se comparan con el método de §9. El info
 |-------|---------------------|
 | S3.6 | Cobertura de detección ≥ 95 %, con precisión informada. Exactitud entre grupos limpiable y protegido ≥ 90 %. IoU media de globo ≥ 85 %. Precedencia de pares ≥ 95 %. CER japonés de globo ≤ 10 %. Para D7, cobertura de máscara de texto ≥ 95 % y precisión ≥ 90 % |
 | S4.1, S4.2 y S4.3 | Línea base de CER inglés. Cero píxeles alterados fuera del área autorizada en todas las pruebas de limpieza automática |
+| S4.7 | Cero píxeles alterados en los textos sobre el dibujo sin aceptar. Tiempo en CPU de redibujar un texto pequeño y uno grande (D11) |
 | S5.6 | Diez capítulos con todos los IDs contabilizados, incluidas regiones pendientes y fallidas. Comparación pareada con atribución, aceptación, latencia y coste por capítulo |
+| S5.8 | Textos rechazados, suavizados y válidos por modelo, con y sin obras para adultos. Calidad, memoria, tiempo y equipo |
 | S6.8 | Exactitud de la clase de letra y diferencia de color sobre recortes anotados. Línea base, con objetivo por acordar |
-| S6.7 | ≥ 90 % de regiones con rótulo sin desborde y 100 % de términos en casos automáticamente verificables. Medir aceptación, distancia de edición y estilos sugeridos aprobados sin cambios. ≤ 10 minutos en frío para 25 páginas en CPU sin LLM, con pico de memoria y resultado en caliente por separado |
+| S6.7 | ≥ 90 % de regiones con rótulo sin desborde y 100 % de términos en casos automáticamente verificables. Medir aceptación, distancia de edición y estilos sugeridos aprobados sin cambios. Línea base de los textos sobre el dibujo señalados y aceptados (D11). ≤ 10 minutos en frío para 25 páginas en CPU sin LLM, con pico de memoria y resultado en caliente por separado |
 
 ### Dependencias externas
 
@@ -654,6 +692,8 @@ Los objetivos cuantitativos iniciales se comparan con el método de §9. El info
 | GPU, controlador y bibliotecas compatibles | Ensayos de S0.4 y variante de S7.4 | Ejecutar el mismo caso en CPU. Validar cada variante antes de incluirla en el paquete |
 | Capítulos autorizados y tiempo de anotación | S2.4, S3.6, S6.7, S6.8 y S7.5 | Preparar formato, anotador y métricas con muestras sintéticas. Mantener el resultado real pendiente hasta su validación |
 | Consentimiento remoto y credenciales válidas | S5.6 y piloto remoto cuando corresponda | Completar esquemas y ensayos con transporte simulado. Registrar la modalidad, el destino o el material que sigue pendiente antes de enviar |
+| Textos de obras para adultos que se puedan usar | S5.8 | Medir con la muestra general y probar la selección con una lista sintética. No sugerir nada para obras para adultos |
+| Servidor de modelos, un modelo instalado y equipo para ejecutarlo | S5.7 y S5.8 | Completar el respaldo y el modo reducido con transporte simulado. Dejar pendiente la medida real |
 | Licencias y huellas de los recursos | S0.2, S3.1, S4.1, S4.3, S6.1, S6.8 y S7.4 | Probar el contrato con recursos sintéticos o ya verificados. Mantener pendiente la integración del artefacto hasta completar su ficha |
 
 ## Cobertura de requisitos
@@ -662,7 +702,7 @@ Los objetivos cuantitativos iniciales se comparan con el método de §9. El info
 |--------------------------------|-----------------------------------------|
 | Arquitectura, persistencia, IDs, ediciones humanas y reanudación | S0.1, S1.1 a S1.6 y S7.4 |
 | Ingesta y corpus de referencia | S2.1 a S2.4 y S3.6 |
-| Visión, OCR y protección del arte | S3.1 a S3.6 y S4.1 a S4.6 |
+| Visión, OCR y protección del arte | S3.1 a S3.6 y S4.1 a S4.7 |
 | D1. Exportación web primero y print después | S6.4 a S6.7 y S7.5 |
 | D2. Imágenes desactivadas por defecto y consentimiento por modalidad | S5.1, S5.6 y S7.3 |
 | D3. Honoríficos, guía de estilo y español de destino | S5.2, S6.2, S6.7 y S7.5 |
@@ -671,6 +711,8 @@ Los objetivos cuantitativos iniciales se comparan con el método de §9. El info
 | D6. Licencias del proyecto y recursos | S0.1, S0.2, S0.6, S3.1, S4.1, S4.3, S6.1 y S7.4 |
 | D7. Medición de la máscara de texto | S3.2, S3.6, S4.2 y S4.3 |
 | D8. Estilo sugerido a partir del texto original | S6.3, S6.7, S6.8 y S7.2 |
-| D9. Libertad para elegir servicio o modelo | S5.1 prepara los contratos. P1 a P4, después del MVP |
+| D9. Libertad para elegir servicio o modelo | S5.1 prepara los contratos y S5.7 añade los modelos locales. P1 a P4, después del MVP |
+| D10. Cualquier manga, modelos locales y respaldo ante rechazos | S4.4, S5.1 a S5.4, S5.6 a S5.8 y S7.1 a S7.3 |
+| D11. Redibujar texto sobre el dibujo si el editor lo acepta | S4.2, S4.5 a S4.7, S5.4, S6.2 a S6.4, S6.7 y S7.2 |
 | Archivos CBZ | S6.9 |
 | Editor completo, artefactos de entrega y verificación real | S6.7 y S7.1 a S7.5 |

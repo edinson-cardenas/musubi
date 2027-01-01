@@ -1,6 +1,6 @@
 # MUSUBI — Especificación Técnica y Contexto de Desarrollo
 
-> **Versión:** 2.3 · **Fecha:** 2026-12-01, actualizada el 2026-12-03 con la decisión de S0.5, el 2026-12-23 con D8 y el 2026-12-30 con D9 · **Estado:** borrador de especificación
+> **Versión:** 2.3 · **Fecha:** 2026-12-01, actualizada el 2026-12-03 con la decisión de S0.5, el 2026-12-23 con D8, el 2026-12-30 con D9 y el 2026-12-31 con D10 y D11 · **Estado:** borrador de especificación
 >
 > Esta es la especificación de Musubi para el equipo editorial y de desarrollo. Las reglas **DEBE / NUNCA** y las decisiones confirmadas (§11.1) rigen la implementación. Las decisiones y validaciones pendientes tienen la evidencia esperada en §11.2. El [plan de trabajo](plan-de-trabajo.md) mantiene la secuencia de implementación, sus dependencias y sus criterios de cierre.
 
@@ -34,7 +34,7 @@
 **Musubi** (結び — *unión, vínculo*) es una aplicación de escritorio Open Source en **Rust** para optimizar la traducción y maquetación editorial de manga, manhwa y novelas ligeras, con independencia de su origen o procedencia.
 
 * **Modelo operativo — Human-in-the-Loop:** la IA hace ingesta, detección, clasificación, OCR, limpieza de globos, traducción contextual y pre-maquetación. El editor humano revisa el guion, corrige cajas y etiquetas en un canvas y aprueba las notas culturales antes de exportar. **Toda salida automática es una propuesta; ninguna exportación final se genera sin aprobación humana.** Sin ella solo se permiten borradores con marca de agua (§6.6).
-* **Herramientas para cualquiera:** Musubi es de código abierto y busca que cualquier persona con ganas de trabajar tenga con qué hacerlo. Cada una elige qué servicio o modelo usa (D9). Decisión del usuario del 2026-12-30. En la práctica, las funciones obligatorias funcionan sin GPU dedicada y el trabajo a mano no exige cuenta.
+* **Herramientas para cualquiera:** Musubi es de código abierto y busca que cualquier persona con ganas de trabajar tenga con qué hacerlo. Cada una elige qué servicio o modelo usa (D9). Decisión del usuario del 2026-12-30. Sirve para cualquier manga, también para adultos: Musubi no juzga ni filtra el contenido de una obra. El límite es el material que sexualice a menores, también dibujado o con personajes que lo parezcan, sea cual sea la edad que declare la obra. Ese uso queda fuera de lo que el proyecto admite, con cualquier proveedor o modelo (D10, decisión del usuario del 2026-12-31). En la práctica, las funciones obligatorias funcionan sin GPU dedicada y el trabajo a mano no exige cuenta.
 * **Alcance por fases:**
   * **Fase 1 (MVP):** Manga (~25 páginas por capítulo) + CLI + Editor Desktop.
   * **Fase 2:** Manhwa / Webtoon (*Smart-Slicer* vertical, lectura arriba→abajo, a color) y OCR coreano.
@@ -42,8 +42,10 @@
 
 ### 1.1 No-objetivos del MVP
 
-* No redibuja ni borra SFX ni texto integrado en el arte.
-* La traducción automática requiere un proveedor remoto con clave propia en el MVP. Los modelos locales y el uso con la cuenta de un servicio llegan después (D9, §6.5). La edición manual se puede hacer sin conexión (§6.5).
+* No borra ni redibuja por su cuenta SFX ni texto escrito sobre el dibujo: el editor lo acepta en cada caso (D11, §6.4). El texto de fondo no se borra (§2.4).
+* No quita por su cuenta marcas de agua, sellos ni defectos del escaneo, como polvo o pliegues. El editor puede borrarlos a mano con los parches de §6.4, y responde de tener derecho a hacerlo: el repositorio lo advierte (decisión del usuario del 2026-12-31).
+* No ofrece funciones para quitar firmas o créditos de autoría, ni para reconstruir zonas censuradas. Musubi no reconoce qué hay en la zona que marca el editor, así que no puede impedirlo.
+* La traducción automática requiere un servicio con clave propia o un servidor de modelos en el propio equipo, como Ollama (D10, §6.5). Musubi no incluye ni ejecuta un modelo de lenguaje en el MVP. El uso con la cuenta de un servicio llega después (D9). La edición manual se puede hacer sin conexión (§6.5).
 * No genera PDF/X certificado para imprenta en el MVP (ver §6.6).
 
 ### 1.2 Restricciones
@@ -77,8 +79,9 @@ Para las decisiones lingüísticas se aplica, en este orden, la guía efectiva d
 * Cuando un honorífico se usa solo como sustantivo o vocativo, va en minúscula (`¡Llegas tarde, senpai!`), salvo a comienzo de frase (`¡Senpai!`). Configurable por serie en la `StyleGuide` (D3).
 
 ### 2.3 Onomatopeyas (SFX)
-* **NUNCA** se borran ni se redibujan. El arte original queda intacto.
-* Se coloca una etiqueta con la traducción breve, en **MAYÚSCULAS**, en la zona libre adyacente (`sfx_anchor`), con fuente estilizada y contorno contrastante. Si hay un estilo sugerido (D8), se aplica a la etiqueta. El dibujo original no cambia.
+* **NUNCA** se borran ni se redibujan sin que el editor lo acepte en esa onomatopeya (D11, §6.4). Por defecto, el dibujo queda intacto.
+* Mientras no se acepte, se coloca una etiqueta con la traducción breve, en **MAYÚSCULAS**, en la zona libre adyacente (`sfx_anchor`), con fuente estilizada y contorno contrastante. Si hay un estilo sugerido (D8), se aplica a la etiqueta.
+* Si se acepta, la traducción ocupa el lugar de la onomatopeya original, también breve y en mayúsculas. La imagen de origen se conserva y la decisión se puede deshacer.
 * Una SFX que se repite (`ドドドド`) se traduce una sola vez, con la repetición expresada en la etiqueta (`¡BUM BUM BUM!`).
 
 ### 2.4 Texto de fondo (`BackgroundText`)
@@ -182,8 +185,9 @@ La serie conserva la memoria entre capítulos. Cada ejecución lee una versión 
 
 ```rust
 pub enum RegionKind {
-    DialogueBubble, ThoughtBubble, NarrationBox,   // se limpian y se rotulan
-    SfxFloating, BackgroundText,                   // no se limpian; etiqueta en ancla
+    DialogueBubble, ThoughtBubble, NarrationBox,   // se limpian y se rotulan; sin globo, según `redraw`
+    SfxFloating,                                   // etiqueta en ancla, o se redibuja según `redraw`
+    BackgroundText,                                // no se limpia; etiqueta en ancla
     Ignore,                                        // descartada por el editor
 }
 
@@ -195,6 +199,7 @@ pub struct Tracked<T> {
     pub confidence: Option<f32>,
     pub input_hash: Option<Hash>,
 }
+// Con procedencia Llm se guarda también qué proveedor y modelo hizo la propuesta (D10).
 
 pub enum OptionalField<T> {
     Unset,
@@ -213,12 +218,15 @@ pub enum Review {
 pub enum Issue {
     LowKindConfidence, LowOcrConfidence,
     MissingBubbleMask, MissingTextMask, ProtectedArtOverlap,
+    RedrawSuggested,                               // aviso de D11: no impide publicar
     NoSfxAnchor, Overflow, MissingGlyph, LayoutCollision,
     TranslationFailed, StaleTranslation, StaleHumanField, RegionConflict, NoteConflict,
     Flag(LlmFlag),
 }
 
 pub enum BackgroundTreatment { Label, Note, Ignore }   // §2.4
+
+pub enum Redraw { Redraw, Keep }                       // D11, §6.4
 
 pub struct RegionGeometry {
     pub bbox: Rect,
@@ -234,6 +242,7 @@ pub struct TextRegion {
     pub background: OptionalField<BackgroundTreatment>,
     pub text_mask: OptionalField<MaskRef>,        // recurso, cobertura (página o recorte) y aptitud
     pub bubble_mask: OptionalField<MaskRef>,
+    pub redraw: OptionalField<Redraw>,            // solo la decide el editor (D11); despejada = sin decidir
     pub reading_order: u32,                       // ordinal derivado en la página
     pub source_text: OptionalField<String>,
     pub translation: OptionalField<String>,
@@ -296,13 +305,13 @@ El progreso `Stage` es una vista de las salidas vigentes y no se guarda en la re
 
 **Ediciones humanas.** Una etapa automática NUNCA sobrescribe un valor `Human` ni un `ClearedByHuman`. `Unset` significa que una etapa puede proponer un valor. Despejar un campo registra la intención del editor aunque ya estuviera vacío. Solo una acción explícita del editor vuelve a habilitar las propuestas en ese campo. Al reactivarlas, un valor humano sigue visible hasta que una propuesta automática lo reemplace, también en los campos obligatorios como la geometría o el tipo. El estado anterior queda en el historial. Solo el editor puede marcar una región como `Ignore`.
 
-**Cambios en las entradas.** Una corrección del texto fuente puede dejar obsoleta una traducción. La automática se conserva como referencia con `StaleTranslation` hasta reemplazarla o adoptarla explícitamente. Adoptarla es una decisión editorial: el valor pasa a ser `Human` y el historial conserva la propuesta original. Se conserva toda decisión humana, incluido un descarte, y se marca `StaleHumanField` si cambia una entrada de la que depende. Al confirmarla o editarla, se actualiza la huella de sus entradas y se registra la acción.
+**Cambios en las entradas.** Una corrección del texto fuente puede dejar obsoleta una traducción. La automática se conserva como referencia con `StaleTranslation` hasta reemplazarla o adoptarla explícitamente. Adoptarla es una decisión editorial: el valor pasa a ser `Human` y el historial conserva la propuesta original. Se conserva toda decisión humana, incluido un descarte, y se marca `StaleHumanField` si cambia una entrada de la que depende. Al confirmarla o editarla, se actualiza la huella de sus entradas y se registra la acción. La decisión de redibujar tiene una excepción para los cambios del propio editor (D11, §6.4).
 
 **Aprobación.** La acción editorial guarda la revisión de lo que el editor comprobó. La revisión de región incorpora sus entradas editoriales, la escena visible de la región y la huella de la base de arte de su página. La revisión de nota incorpora contenido, anclaje, llamada y posición de presentación. Un cambio de esos elementos o de la vigencia de sus entradas devuelve a `Pending` los elementos afectados. La aprobación de una nota con la misma presentación no cambia la revisión de la región. La aprobación de región y de nota son independientes. Una página sin regiones publicables requiere una confirmación explícita «sin rotulación» ligada a su revisión.
 
 Un elemento cuyas entradas editoriales cambian vuelve a `Pending` en la misma confirmación. Los demás elementos de la página conservan su aprobación mientras la escena está obsoleta, pero no es válida para exportar. Al recomponer la escena se recalcula su revisión: si coincide, la aprobación vuelve a valer; si no, pasan a `Pending`. Deshacer una edición recupera la aprobación anterior con esa misma regla, solo si la revisión calculada es idéntica a la aprobada. Decisión del usuario del 2026-12-22.
 
-Aprobar una región confirma una lectura dudosa (`LowOcrConfidence`) si la región tiene traducción o si el editor la despejó a propósito. En los demás casos, como una SFX que quedó fuera de la traducción, la duda sigue en la cola hasta que el editor confirme o corrija el texto fuente. Despejarlo no confirma la lectura. Una duda de tipo que impide limpiar (`LowKindConfidence`, §5) no se confirma al aprobar: hay que confirmar o corregir el tipo. Una traducción despejada por el editor y aprobada se publica vacía; una vacía porque falló la traducción sigue bloqueando. Decisiones del usuario del 2026-12-24.
+Aprobar una región confirma una lectura dudosa (`LowOcrConfidence`) si la región tiene traducción o si el editor la despejó a propósito. En los demás casos, como una SFX que quedó fuera de la traducción, la duda sigue en la cola hasta que el editor confirme o corrija el texto fuente. Despejarlo no confirma la lectura. Una duda de tipo que impide limpiar (`LowKindConfidence`, §5) no se confirma al aprobar: hay que confirmar o corregir el tipo, o decidir si el texto se redibuja (D11, §6.4). Una traducción despejada por el editor y aprobada se publica vacía; una vacía porque falló la traducción sigue bloqueando. Decisiones del usuario del 2026-12-24 y, para D11, del 2026-12-31.
 
 Aprobar una región confirma también su traducción automática frente a cambios en el texto de otras regiones: esos cambios dejan obsoleto el lote para futuros relanzamientos, pero no retiran la aprobación ni impiden exportar esa región. Un cambio del glosario aplicado, la biblia, la guía lingüística o el idioma de destino sí marca `StaleTranslation` en las traducciones automáticas afectadas y retira su aprobación. Una decisión humana de traducción no queda obsoleta por el glosario, la biblia ni la guía. Aprobar de nuevo una traducción automática marcada como obsoleta cuenta como aceptarla y basta para la exportación final: conserva la marca y su procedencia automática, y otro cambio de contexto vuelve a retirar la aprobación. El término y la explicación automáticos de una nota siguen la misma regla: un cambio de ese contexto los deja obsoletos y retira la aprobación de la nota. Los personajes de la serie no cuentan por sí mismos: llegan a la traducción a través de la biblia (§6.5), así que solo retiran aprobaciones si la biblia se relanza y su contenido cambia. Decisiones del usuario del 2026-12-22 y el 2026-12-23.
 
@@ -367,7 +376,7 @@ El glosario y los personajes de la serie viven en `series.sqlite`, compartido po
 | `text_style` | vision | Región | Origen, caja efectiva y máscara de texto → rasgos visuales del texto original y confianza (D8) |
 | `bible` | agents | Capítulo | Guion ordenado, tipos heurísticos o humanos, contexto de serie y configuración → biblia y sugerencias de tipo |
 | Clasificación efectiva | pipeline | Región | Tipo humano o combinación de heurística y sugerencia vigente → `kind` utilizable y decisión de limpieza |
-| `clean` | vision | Página | Origen, clasificación efectiva, máscaras y parches → arte limpio |
+| `clean` | vision | Página | Origen, clasificación efectiva, máscaras, decisiones de redibujar y parches → arte limpio |
 | Estilo sugerido | typeset | Página | Rasgos de `text_style`, tipo efectivo y guía → fuente, énfasis, color, contorno, alineación y rotación propuestos para cada región (D8) |
 | `budget` | typeset | Región | Contorno útil, guía tipográfica, y fuente y énfasis de la región → `max_chars` para los tipos que lo requieren |
 | `translate` | agents | Lote | Contexto fijo del capítulo y datos de las regiones elegibles → traducciones, propuestas de notas y glosario |
@@ -377,13 +386,13 @@ El glosario y los personajes de la serie viven en `series.sqlite`, compartido po
 | Revisión | Desktop | Región, nota o página sin rotulación | Escena vigente → decisión editorial persistida |
 | `export` | pipeline y typeset | Capítulo | Instantánea del proyecto → PDF o PNG final o borrador |
 
-La clasificación humana tiene prioridad. El pipeline solo aplica sugerencias de una biblia vigente y deja constancia de su procedencia. Si sigue habiendo duda entre un tipo que permite limpiar y uno que protege el arte, incluso ante una sugerencia obsoleta que señalaba arte protegido, registra `LowKindConfidence` y conserva los píxeles hasta resolver la duda. Una duda entre dos tipos que permiten limpiar puede continuar si las máscaras son aptas y solo baja la confianza. La clasificación efectiva nunca retroalimenta la pasada A.
+La clasificación humana tiene prioridad. El pipeline solo aplica sugerencias de una biblia vigente y deja constancia de su procedencia. Si sigue habiendo duda entre un tipo que permite limpiar y uno que protege el arte, incluso ante una sugerencia obsoleta que señalaba arte protegido, registra `LowKindConfidence` y conserva los píxeles hasta resolver la duda. Una duda entre dos tipos que permiten limpiar puede continuar si las máscaras son aptas y solo baja la confianza. Si el tipo era dudoso, decidir si el texto se redibuja también lo confirma, tanto al aceptar como al dejar el dibujo; si no lo era, no cambia su procedencia (D11). La clasificación efectiva nunca retroalimenta la pasada A.
 
 Precisiones de S3.4: `LowKindConfidence` no se guarda. Se calcula al leer, a partir de la duda que devuelve `classify`. El texto fuera de un globo y dentro de un recuadro siempre la tiene, porque puede ser un cartel. `classify` lee la caja de la región y no su contorno, así que cambiar solo el contorno no la repite. Hasta que S3.6 fije el umbral de confianza, una confianza baja sin duda sobre el arte no genera incidencia propia.
 
 En modo local, `bible` y `translate` no hacen llamadas. El pipeline usa la clasificación local, el guion manual y las propuestas vigentes que ya tenga. Una ejecución que solicita etapas remotas requiere el consentimiento de §6.5. La invalidación por sí sola nunca solicita una llamada.
 
-**Caché.** Cada etapa registra la huella canónica de sus entradas efectivas, incluidos valores humanos, descartes, huellas de recursos y la configuración y versiones aplicables de etapa, modelo, prompt o esquema. Un resultado se reutiliza si coincide la clave y sus recursos siguen disponibles. Un resultado vigente, uno obsoleto, uno fallido y una omisión intencional se distinguen de una etapa todavía pendiente.
+**Caché.** Cada etapa registra la huella canónica de sus entradas efectivas, incluidos valores humanos, descartes, huellas de recursos y la configuración y versiones aplicables de etapa, modelo, prompt o esquema. Un resultado se reutiliza si coincide la clave y sus recursos siguen disponibles. En `bible` y `translate`, el proveedor y el modelo se guardan con el resultado, pero no forman parte de la clave (D10). Un resultado vigente, uno obsoleto, uno fallido y una omisión intencional se distinguen de una etapa todavía pendiente.
 
 **Reanudación.** Una transacción corta confirma la salida por unidad de trabajo, junto con su clave y su estado. Antes de confirmarla se comprueba que las entradas siguen vigentes y que los campos destino permiten esa escritura. Los cálculos, descargas y peticiones quedan fuera de la transacción. Tras un corte se reutilizan las unidades confirmadas. Si se envió una petición remota sin registrar su resultado, queda como intento incierto. Repetirla puede generar otro cargo y requiere relanzar la unidad.
 
@@ -407,6 +416,8 @@ Se invalidan las unidades que leen el valor cambiado. Si una salida derivada cam
 | Contenido, inclusión, exclusión, anclaje o destino de una nota. Posición de banda o modo de notas | Banda y llamadas de las páginas afectadas. Con numeración por capítulo, también las llamadas y páginas de notas que cambien. Una aprobación sin cambio de presentación actualiza solo la elegibilidad de exportación |
 | Fuente, tamaño o guía tipográfica | Presupuestos, tamaño común de las páginas (§6.6), etiquetas y escenas que usen esa configuración. B queda obsoleta solo en las unidades cuyas entradas efectivas cambien |
 | Estilo de rotulación de una región, sugerido o humano | Presupuesto de la región si cambian la fuente o el énfasis. Etiqueta y escena de la página y, si aún no está fijado, el tamaño común de sus diálogos (§6.6). B queda obsoleta solo si cambia `max_chars`, y el tamaño nunca lo cambia |
+| Proveedor o modelo de traducción, principal o de respaldo | Ninguna. Lo ya traducido sigue vigente y conserva su aprobación. Se aplica a lo pendiente y a lo que el editor pida relanzar (D10) |
+| Decisión de redibujar un texto (D11) | Arte limpio, obstáculos, etiquetas y escena de la página. Por sí sola no cambia `max_chars` ni deja obsoleta una traducción. Si además confirma un tipo dudoso, se aplica también la fila del tipo efectivo, y quedan obsoletos la biblia y los lotes, porque cambia el guion |
 | Parche de limpieza | Arte limpio y revisión de la página, según la base de arte que se incluya en la escena |
 
 `bible` y `translate` se relanzan solo a petición del usuario. Autorizar el envío remoto no equivale a esa petición: la autorización permite enviar las unidades pendientes, y las obsoletas requieren además pedir su relanzamiento (decisión del 2026-12-22). El usuario puede pedir el relanzamiento de un texto, de una página o del capítulo (decisión del 2026-12-30). Precisiones de implementación:
@@ -475,7 +486,7 @@ Sin dependencias de E/S. El dominio contiene las reglas puras de edición, recon
 **Inferencia:**
 * La versión candidata es `ort = "=2.0.0-rc.15"` con ONNX Runtime 1.31. La librería queda detrás de un trait interno `InferenceBackend`. Fijar el toolchain y confirmar el mínimo de Rust del workspace al resolver las dependencias del Sprint 0. [Publicaciones de ort](https://github.com/pykeio/ort/releases/tag/v2.0.0-rc.15).
 * En Windows, usar CUDA si se ha seleccionado y el binario y el hardware lo soportan. DirectML es el acelerador previsto por defecto de los paquetes que lo incluyan. CPU es la base de la CI y la salida cuando no hay un acelerador utilizable. Registrar el proveedor activo por modelo. CoreML se puede probar cuando se prepare la distribución para macOS. [Estado de DirectML](https://learn.microsoft.com/en-us/windows/ai/directml/dml#summary).
-* Después del MVP, el usuario podrá elegir entre los aceleradores utilizables y la CPU (D9, P4 del plan). En Windows, DirectML sirve para GPU de NVIDIA, AMD e Intel, y CUDA solo para NVIDIA. ROCm y Vulkan llegan con los modelos de lenguaje locales (§6.5), no por ONNX Runtime: su documentación da ROCm por obsoleto y no incluye Vulkan entre los proveedores (consultada el 2026-12-30). [Proveedores de ejecución](https://onnxruntime.ai/docs/execution-providers/).
+* Después del MVP, el usuario podrá elegir entre los aceleradores utilizables y la CPU (D9, P4 del plan). En Windows, DirectML sirve para GPU de NVIDIA, AMD e Intel, y CUDA solo para NVIDIA. ROCm y Vulkan llegan con el servidor de modelos de lenguaje del propio equipo, ya en el MVP (§6.5), no por ONNX Runtime: su documentación da ROCm por obsoleto y no incluye Vulkan entre los proveedores (consultada el 2026-12-30). [Proveedores de ejecución](https://onnxruntime.ai/docs/execution-providers/).
 * El Sprint 0 debe comprobar la ruta CPU en Windows y documentar las variantes de aceleración que se hayan probado. La distribución de CUDA y DirectML y sus requisitos de bibliotecas quedan sujetos a esa evidencia (§11.2).
 
 **Modelos** (declarados en `models/manifest.toml` con SHA-256; ver Apéndice B):
@@ -493,8 +504,8 @@ Sin dependencias de E/S. El dominio contiene las reglas puras de edición, recon
 **Segmentación de globos (`bubble_seg`):**
 1. **Con caja `bubble`:** se toma la región conexa de fondo que contiene el texto, limitada a la caja; se rellenan los huecos del texto y se suaviza el contorno.
 2. **Globos unidos o abiertos:** si la región se desborda de la caja o une varios textos, se intenta separar por el estrechamiento. Una elipse de baja confianza puede orientar la vista previa. La limpieza requiere una máscara apta o confirmada por el editor.
-3. **Texto fuera de globo (`text_free`):** se busca un contenedor cerrado (rectángulo de narración). Si existe, su interior es la máscara; si no, `bubble_mask` queda vacía.
-4. En una región que deba limpiarse, una máscara de globo ausente, vacía o provisional genera `MissingBubbleMask`. Una máscara de texto ausente o no utilizable genera `MissingTextMask`. En ambos casos se conservan los píxeles hasta disponer de una máscara apta. También se conservan si el tipo o una máscara que fijó el editor están obsoletos (`StaleHumanField`), hasta que los revise (decisión del usuario del 2026-12-30).
+3. **Texto fuera de globo (`text_free`):** se busca un contenedor cerrado (rectángulo de narración). Si existe, su interior es la máscara; si no, `bubble_mask` queda vacía. Un diálogo, un pensamiento o una narración en ese caso es un **texto suelto** y sigue las reglas del redibujado (D11), sin `MissingBubbleMask`. Una región sin detección asociada, como una caja hecha a mano, lo es si ninguna caja `bubble` la contiene y no tiene recuadro.
+4. En una región que deba limpiarse, una máscara de globo ausente, vacía o provisional, salvo en un texto suelto, genera `MissingBubbleMask`. Una máscara de texto ausente o no utilizable genera `MissingTextMask`. En ambos casos se conservan los píxeles hasta disponer de una máscara apta. También se conservan si el tipo o una máscara que fijó el editor están obsoletos (`StaleHumanField`), hasta que los revise (decisión del usuario del 2026-12-30).
 
 **Clasificación de `RegionKind`.** Los detectores **no** distinguen SFX, narración, pensamiento ni texto de fondo. Se resuelve por capas:
 1. **Dentro de un globo (`text_bubble`):**
@@ -532,23 +543,33 @@ Precisiones de S4.1: el texto inglés se separa en líneas, se endereza si está
 
 Cada rasgo lleva su confianza. Si falta la máscara o la confianza es baja, el rasgo queda sin propuesta.
 
-**Limpieza híbrida** (solo `DialogueBubble`, `ThoughtBubble` y `NarrationBox`):
-1. **Área autorizada** = máscara de texto dilatada (2–4 px en la resolución de referencia de 300 DPI), intersectada con la máscara apta del globo y recortada para excluir zonas protegidas. Son zonas protegidas las SFX, el texto de fondo, las regiones que podrían pertenecer a esos tipos y las regiones descartadas por el editor. Si su máscara de texto no es fiable, se protege su caja.
+**Limpieza híbrida** (`DialogueBubble`, `ThoughtBubble` y `NarrationBox` con globo o recuadro, y los textos que el editor acepte redibujar):
+1. **Área autorizada** = máscara de texto dilatada (2–4 px en la resolución de referencia de 300 DPI), intersectada con la máscara apta del globo y recortada para excluir zonas protegidas. Son zonas protegidas las SFX y los textos sueltos que el editor no haya aceptado redibujar, el texto de fondo, las regiones que podrían pertenecer a esos tipos y las regiones descartadas por el editor. Si su máscara de texto no es fiable, se protege su caja.
 2. **Relleno plano:** si más del 92 % (configurable) de los píxeles del anillo alrededor del texto son uniformes, se rellena con el color dominante en CPU.
 3. **Relleno de degradado:** un degradado suave se rellena en CPU, sin modelo (decisión del usuario del 2026-12-30). Se reconoce porque el anillo pasa a ser uniforme, con la misma proporción, al restarle el degradado ajustado a sus píxeles. Una trama no cuenta como degradado. Esta regla no cambia el desglose de fondos de §9.
 4. **Si no (tramas o dibujo):** LaMa sobre un recorte con margen (≥ 32 px o 25 %). S4.3 compara escalar el recorte a la entrada del modelo con trabajar a la escala de la página, y fija el margen y la escala con el resultado. Al volver, se recomponen **solo** los píxeles enmascarados.
 5. La limpieza automática NUNCA modifica píxeles fuera del área autorizada. Si la protección impide cubrir el texto de un globo, se registra `ProtectedArtOverlap` para revisar cajas o máscaras.
-6. Los `CleanPatch` humanos se reaplican al final. Pueden superar el área automática dentro de la página, respetando las zonas protegidas y conservando el original.
+6. Los `CleanPatch` humanos se reaplican al final. Pueden superar el área automática dentro de la página, respetando las zonas protegidas y conservando el original. Sirven también para defectos del escaneo, marcas de agua y sellos (§1.1): el editor marca la zona, se rellena en local con estas mismas reglas y el resultado se guarda como parche, que se puede deshacer. Musubi no detecta esas marcas ni las borra por su cuenta.
+
+**Redibujar texto sobre el dibujo (D11).** Hay textos sin globo: onomatopeyas, pensamientos y comentarios escritos sobre tramas o dibujo. Musubi los señala, y el editor decide en cada uno si se borra el original y se redibuja lo que tapaba. Si Musubi no detecta alguno, el editor lo señala a mano. Decisión del usuario del 2026-12-31. Lo que sigue son precisiones de implementación.
+1. **Aviso.** Una SFX o un texto suelto sin decisión lleva `RedrawSuggested`. También lo lleva un texto fuera de globo que Musubi haya tomado por texto de fondo, para que el editor compruebe si lo es: un comentario inclinado se parece a un cartel. Confirmar el tipo retira ese aviso. No se guarda: se calcula al leer la región. No impide publicar, y aprobar la región lo saca de la cola sin guardar una decisión.
+2. **Decisión.** `Redraw` borra y redibuja. `Keep` conserva el dibujo y retira el aviso. Cualquiera de las dos confirma un tipo dudoso, así que la duda deja de impedir la exportación (decisión del usuario del 2026-12-31). Sin decisión, la duda sigue. Solo las toma el editor: ninguna etapa, biblia ni ajuste general acepta por él. Aceptar varios textos a la vez exige que el editor los haya elegido. Cada decisión se guarda en el historial, se puede deshacer y cuenta como intervención (§4.4). Depende de la imagen de origen, la caja y la máscara de texto. Si cambia la imagen, o una redetección cambia la caja o la máscara, se conserva con `StaleHumanField` y no se borra nada hasta que el editor la confirme. No caduca si el editor cambia la caja o la máscara, ni por la máscara que se recalcula a raíz de ese cambio o que se calcula por primera vez. El tipo que fijó el editor sí queda por confirmar al cambiar la caja, como en cualquier región (§4.4), y hasta entonces no se redibuja.
+3. **Sin decisión o con `Keep`**, el dibujo queda intacto y la traducción va en una etiqueta con ancla, también la de un texto suelto. Las mayúsculas de §2.3 solo se aplican a las SFX.
+4. **A mano.** El editor marca la caja del texto que falta, elige su tipo y acepta. También puede aceptar un texto de globo cuya máscara de globo no sea apta, que entonces sigue estas reglas en lugar de conservar `MissingBubbleMask`.
+5. **Área autorizada.** Es la máscara de texto dilatada como en el punto 1 de la limpieza, recortada a la caja o el contorno de la región y sin las demás zonas protegidas. No se intersecta con un globo. Se rellena con las mismas reglas: plano, degradado o LaMa, en local y con ruta en CPU.
+6. **Máscara.** El umbral adaptativo puede fallar con letras huecas, muy grandes o mezcladas con el dibujo. Si la máscara no es apta se registra `MissingTextMask` y no se cambia ningún píxel hasta que el editor la corrija o pase a `Keep`.
+7. **Resultado.** Aceptar redibujar no aprueba la región. El editor compara el resultado con el original, lo retoca con parches o vuelve atrás. Una región redibujada deja de ser zona protegida mientras la decisión esté vigente y su máscara sea apta.
+8. **Tipos.** No se ofrece en `BackgroundText` ni en `Ignore`: si el tipo está equivocado, el editor lo corrige y entonces decide. Si una región pasa a uno de ellos, la decisión se conserva sin efecto. Las marcas de agua y los sellos no son texto de la obra: se borran a mano con parches. Las firmas, los créditos y las zonas censuradas quedan fuera (§1.1).
 
 **Ancla SFX:**
-* Recibe las medidas de las etiquetas traducidas de SFX y texto de fondo tratado como etiqueta, calculadas por `typeset`.
+* Recibe las medidas de las etiquetas traducidas de SFX, textos sueltos y texto de fondo tratado como etiqueta, calculadas por `typeset`. Un texto redibujado no necesita ancla: su lugar cuenta como ocupado.
 * Se buscan candidatos alrededor de la SFX (4–8 direcciones, distancia creciente).
 * Las anclas manuales se reservan primero. Las automáticas se colocan en orden de lectura. Se elige el candidato de menor varianza luminosa en la imagen de origen que no solape otras etiquetas, regiones o globos y que quede dentro de la viñeta, o de la página si no hay viñeta asignada.
 * Si no hay ninguno válido, se añade `NoSfxAnchor` para colocación manual. `typeset` comprueba las colisiones de la escena completa, incluida la banda de notas.
 
 ### 6.5 `musubi-agents`
 
-**Proveedor y consentimiento.** El trait `TranslationProvider` abstrae DeepSeek y el adaptador compatible con la API de OpenAI del Sprint 5. Modelo, URL base, capacidades y tarifas se definen en la configuración. El proveedor local queda para después del MVP (D4, D9).
+**Proveedor y consentimiento.** El trait `TranslationProvider` abstrae DeepSeek y el adaptador compatible con la API de OpenAI del Sprint 5. Modelo, URL base, capacidades y tarifas se definen en la configuración. El mismo adaptador compatible sirve para un servidor de modelos en el propio equipo (D10). Que Musubi ejecute un modelo por sí mismo queda para después del MVP (D4, D9).
 
 * Por defecto, el proyecto trabaja con el envío remoto desactivado. El consentimiento identifica proyecto, destino efectivo y modalidad autorizada. La interfaz indica el proveedor, la URL de destino y qué se enviará. Las imágenes requieren una autorización independiente de la de texto. Se valida el permiso antes de cada envío, incluidos los reintentos. El pipeline pasa la autorización en cada petición y el adaptador la vuelve a comprobar antes de cada intento, reintento o lote subdividido. Cambiar de destino requiere una autorización para el nuevo destino. Un proyecto admite una sola ejecución remota a la vez (decisión del 2026-12-22).
 * Sin consentimiento de texto, las pasadas remotas quedan pendientes. La CLI devuelve un error claro si se solicitan. Se puede continuar en modo local (§6.8).
@@ -562,8 +583,8 @@ Cada rasgo lleva su confianza. Si falta la máscara o la confianza es baja, el r
 4. Un rechazo del contenido por parte del proveedor (`finish_reason = "content_filter"` o su equivalente) no debe detener todo el capítulo si se puede evitar (decisión del usuario del 2026-12-30). Precisiones de implementación:
    * No se repite la misma petición. Un lote de B con varias regiones se subdivide, con un límite propio dentro del total y comprobando la autorización antes de cada sublote.
    * Cada sublote reenvía el guion completo en su prefijo. Por eso dividir solo ayuda si el rechazo se debe a las regiones del lote o a la respuesta. Si se rechazan todos los sublotes de una división, se deja de dividir y se informa, igual que en la pasada A.
-   * Una región rechazada sin traducción vigente queda con `TranslationFailed`. Las demás conservan la suya. Se descarta cualquier respuesta parcial, y la causa se registra como un código cerrado, nunca con el mensaje del proveedor.
-   * El editor puede cambiar de proveedor, con su autorización, o seguir a mano. Musubi no altera ni omite texto para esquivar el filtro.
+   * Una región rechazada sin traducción vigente queda con `TranslationFailed`. Las demás conservan la suya. Se descarta cualquier respuesta parcial, y la causa se registra como un código cerrado, nunca con el mensaje del proveedor. El código se guarda en el proyecto. Los informes solo llevan recuentos por código, sin páginas ni textos.
+   * El editor puede cambiar de proveedor, con su autorización, tener uno de respaldo (D10) o seguir a mano, salvo en el caso del límite de D10, que solo admite seguir a mano. Musubi no altera ni omite texto para esquivar el filtro.
 5. Se puede evaluar el modo estricto de herramientas en el Sprint 5. La validación local se aplica a cualquier modo y a cualquier proveedor.
 
 **Pasada A — Biblia del capítulo** (una unidad con el guion disponible y ordenado):
@@ -571,7 +592,7 @@ Cada rasgo lleva su confianza. Si falta la máscara o la confianza es baja, el r
 * **Matriz de registro**: quién trata de tú o de usted a quién.
 * Muletillas y forma de hablar.
 * Términos recurrentes y candidatos a N. del T.
-* Las sugerencias de tipo solo pueden referirse a las regiones incluidas en `kind_candidate_ids`. La validación comprueba también que las relaciones apuntan a personajes de la biblia. Si falla A, se comunica la incidencia y B queda pendiente para esa revisión.
+* Las sugerencias de tipo solo pueden referirse a las regiones incluidas en `kind_candidate_ids`. La validación comprueba también que las relaciones apuntan a personajes de la biblia. Si falla A, se comunica la incidencia y B queda pendiente para esa revisión, salvo con la biblia vacía del modo reducido (§6.5).
 * Los personajes que ya existen reutilizan su ID estable. El proyecto asigna IDs a los personajes nuevos para usarlos en la biblia del capítulo. Los términos y personajes candidatos quedan en el proyecto hasta que un editor decida aplicarlos a la serie.
 
 **Pasada B — Traducción por lotes** (unas 5 páginas por llamada):
@@ -594,14 +615,37 @@ Cada rasgo lleva su confianza. Si falta la máscara o la confianza es baja, el r
 |-----|-----------------|--------|
 | API con clave propia | DeepSeek y cualquier servicio compatible con la API de OpenAI | MVP |
 | Más servicios por API | Lista de perfiles listos para usar y adaptadores para los que no sean compatibles | Después del MVP |
-| Modelo local | Un servidor en el equipo, como Ollama, LM Studio o llama.cpp, con CUDA, ROCm, Vulkan o CPU, según lo que admita ese servidor | Después del MVP. El adaptador compatible puede funcionar antes, sin soporte |
+| Modelo local | Un servidor en el equipo, como Ollama, LM Studio o llama.cpp, con CUDA, ROCm, Vulkan o CPU, según lo que admita ese servidor | MVP, en S5.7 (D10) |
 | Cuenta del usuario | Inicio de sesión con el plan que ya tiene: ChatGPT o GitHub Copilot, y Grok cuando se confirme que su proveedor lo permite | Después del MVP |
 
 * Los contratos, los prompts, los esquemas y los datos guardados no dependen de un proveedor. Todas las vías pasan por la misma validación, el mismo consentimiento y la misma revisión humana.
 * Una cuenta solo se conecta por el método que su proveedor documente para aplicaciones de terceros, con el nombre de Musubi. Musubi NUNCA pide contraseñas ni *cookies* de sesión, no usa el identificador de otro programa y no emplea el plan de una persona para el trabajo de otra. Los *tokens* se guardan como los demás secretos.
 * Un servidor en el propio equipo puede reenviar las peticiones: Ollama, por ejemplo, ofrece modelos en su nube desde la API local. Por eso `localhost` se trata como un destino que requiere la misma autorización. Autorizarlo cubre cualquier modelo que sirva, también en la nube, y la interfaz lo dice. El destino `Local`, que no la requiere, queda para un modelo que ejecute el propio Musubi.
-* `http://` solo se admite para el propio equipo (`localhost`, `127.0.0.0/8` y `::1`). Cualquier otro destino exige `https://` con un certificado válido. No se siguen redirecciones a otro destino. Cada clave se guarda ligada a su destino y no se envía a otro.
+* `http://` solo se admite para el propio equipo (`localhost`, `127.0.0.0/8` y `::1`). Cualquier otro destino exige `https://` con un certificado válido. No se siguen redirecciones a otro destino. Cada clave se guarda ligada a su destino y no se envía a otro. Las peticiones al propio equipo no usan un proxy y solo se conectan a una dirección de bucle local.
 * La interfaz no recomienda un proveedor sin una medida propia que lo respalde, y muestra si el modelo elegido admite imágenes, JSON y el contexto necesario.
+
+**Cualquier manga, sin bloqueos (D10).** La detección, la lectura y la limpieza son locales y no filtran nada. Solo puede negarse el modelo de lenguaje que traduce. Para que un rechazo no detenga el capítulo, cada persona puede elegir un proveedor principal y otro de respaldo. Decisión del usuario del 2026-12-31. Lo que sigue son precisiones de implementación.
+
+* **Respaldo.** Es opcional. Puede ser un modelo local u otro servicio, y el principal también puede ser local. No se activa solo: el editor autoriza cada destino por separado, y la interfaz dice qué se enviará a cada uno. En el MVP, el respaldo recibe solo texto. Sin respaldo autorizado se aplican las reglas de rechazo anteriores. Añadirlo después no reenvía nada: el editor pide traducir lo que se rechazó.
+* **Qué pasa al respaldo.** En la pasada B, las regiones que siguen rechazadas después de dividir el lote. Si se rechazan todos los sublotes de una división, o la pasada A, que no se puede dividir, lo rechazado suele estar en el guion completo: el resto de la pasada y las siguientes van al respaldo durante esa ejecución. Lo mismo ocurre tras un número configurable de rechazos seguidos, para no pagar más intentos inútiles. Lo ya traducido se conserva.
+* **Solo por rechazo del contenido.** Un fallo de red, de saldo o de clave, o una respuesta sin el formato pedido, no cambia de proveedor: se reintenta o se informa. El editor puede pedir después que el respaldo traduzca los textos fallidos, salvo en un capítulo detenido por el límite siguiente.
+* **Límite.** D10 no ampara el material que sexualice a menores (§1). Si un servicio, principal o de respaldo, indica ese motivo con un código propio, la petición no se divide, no se reintenta y no pasa a otro proveedor. La ejecución se detiene y el motivo queda guardado en el proyecto. Reanudar, relanzar, añadir un respaldo o cambiar de proveedor o de modelo no envía nada más de ese capítulo, en ninguna de las dos pasadas, porque cada petición lleva el guion completo. Lo ya traducido se conserva y lo que falte solo se puede traducir a mano, también si el aviso era erróneo. Musubi no analiza el contenido y no puede reconocer este material por sí mismo: un rechazo genérico no permite distinguirlo, y un modelo local puede no decir nada.
+* **Mismo contexto.** El respaldo recibe el mismo guion, biblia, guía y glosario, para que no cambien los nombres, el trato ni la voz. Su resultado pasa por la misma validación y revisión.
+* **A la vista.** Cada propuesta guarda y muestra qué proveedor y modelo la hizo, y la ejecución, cuántos textos pasaron al respaldo. Cambiar de proveedor o de modelo no deja obsoleto lo ya traducido ni retira aprobaciones (§5.1), y reanudar no vuelve a pedir lo que resolvió el respaldo. Si el nombre del modelo, configurado o devuelto, es una ruta, solo se conserva el nombre del archivo: la ruta no se guarda con la propuesta ni aparece en `inspect`, registros, informes o errores.
+* **Cómo se reconoce un rechazo.** Por el código del servicio: `finish_reason = "content_filter"`, el campo `refusal`, `stop_reason = "refusal"` o un error propio, como el `400 Content Exists Risk` de DeepSeek. Puede llegar con estado HTTP 200 y cobrarse. No se buscan frases de negativa dentro de las traducciones: «no puedo» también es un diálogo normal. Una negativa escrita en lugar del JSON es una respuesta inválida, no un rechazo: con un modelo poco capaz no se pueden distinguir. [DeepSeek](https://api-docs.deepseek.com/guides/safety/), [Claude](https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback), [OpenAI](https://developers.openai.com/api/docs/guides/structured-outputs).
+* **Fidelidad.** El prompt pide traducir con fidelidad, sin suavizar, censurar ni exagerar, y declarar la región que no se vaya a traducir (Apéndice A.2). Así un rechazo parcial no arrastra al resto. Musubi no puede detectar con seguridad una traducción suavizada: la interfaz lo dice y el editor la corrige.
+* **Ajustes del servicio.** Si un servicio documenta un nivel de moderación, el perfil puede exponerlo y lo elige el usuario. Musubi no usa instrucciones para saltarse las normas de un servicio. Cumplir sus condiciones corresponde a quien pone la clave.
+* **Formato con modelos locales.** Se pide JSON con el esquema del Apéndice A si el servidor lo admite. Si un modelo no lo consigue, hay un modo reducido, con una línea por ID, que solo devuelve la traducción. El hablante, el registro y las notas quedan vacíos y la interfaz lo indica. En la pasada A, ese modo pide solo los personajes, uno por línea. Si tampoco lo consigue, se publica una biblia vacía, con un aviso, que el editor puede completar. Así un modelo local sencillo también llega a traducir.
+* **Contexto.** El guion completo tiene que caber. Ollama, por ejemplo, usa 4000 *tokens* por defecto con menos de 24 GiB de memoria gráfica, y su API compatible no permite cambiarlo. Musubi no recorta el guion en silencio: comprueba el límite configurado antes de enviar y explica cómo ampliarlo. [Contexto en Ollama](https://docs.ollama.com/context-length).
+* **Obra para adultos.** Al crear un proyecto en Desktop se puede marcar como obra para adultos, y cambiarlo después. Es opcional y empieza sin marcar. La marca sirve para dos cosas: proponer modelos que no se nieguen a traducirla y ocultar su ilustración en los proyectos recientes, donde se ve el logo. Decisión del usuario del 2026-12-31. Precisiones de implementación:
+  * No cambia la detección, los permisos, los prompts ni el límite anterior, y no deja nada obsoleto.
+  * Se guarda en cada capítulo, así que la ve quien reciba su carpeta. Un capítulo nuevo de la misma serie la propone marcada si algún otro la tiene, y basta un capítulo marcado para ocultar la ilustración de la obra, también en el banner del Inicio.
+  * No se envía a ningún proveedor ni aparece en registros, informes, anotaciones ni archivos exportados.
+* **Modelos sugeridos.** Al llegar a Traducción, Desktop puede sugerir modelos locales, como principal o como respaldo. En una obra para adultos, ordena por delante los que menos textos rechazan o suavizan, entre los que cumplen el formato y la calidad medidos. Decisión del usuario del 2026-12-31. Precisiones de implementación:
+  * Solo se sugiere lo que Musubi ha medido (S5.8), con licencia clara y desde su página oficial. Cuenta el resultado, no que el modelo se anuncie como «sin censura»: quitar el filtro a un modelo puede empeorar su español o su formato.
+  * Cada sugerencia muestra textos que se negó a traducir, textos suavizados, calidad, respuestas válidas, memoria, tiempo, licencia y fecha de la medida. Se filtran según la memoria y la tarjeta gráfica del equipo, que se leen en local y no se registran.
+  * La lista se versiona con Musubi y no se consulta por internet. Si ningún modelo medido cabe en el equipo, se dice.
+  * Musubi no aloja, descarga ni instala estos modelos. La persona los instala en su servidor, puede usar cualquier otro y autoriza el destino como siempre.
 
 **Secretos:** la API key se guarda en el almacén de credenciales del SO (crate `keyring`). Nunca va en texto plano, ni en SQLite, ni en logs.
 
@@ -621,12 +665,13 @@ Cada rasgo lleva su confianza. Si falta la máscara o la confianza es baja, el r
 4. Para cada región se busca el mayor tamaño comprobado que cabe entre `max_pt` y `min_pt` de la `StyleGuide`, con búsqueda acotada. Si se usa búsqueda binaria, se verifica el resultado ante cambios de partición.
 5. Si a `min_pt` no cabe, se añade la incidencia `Overflow`. **NUNCA** se baja del mínimo en silencio.
 6. **Tamaño común por página.** Los diálogos, pensamientos y narraciones de una página comparten tamaño, como en una rotulación profesional. Decisión del usuario del 2026-12-30, con estas precisiones de implementación:
+   * Los textos sueltos no entran, ni en etiqueta ni redibujados (D11). Tampoco un texto de globo que se redibuje por no tener una máscara apta.
    * El tamaño de la página es la mediana de los tamaños del punto 4, entre los textos que caben. Cada texto usa el menor entre ese y el suyo, sin bajar de `min_pt`. Así ninguno se sale de su globo.
    * Un texto supera el tamaño común, hasta el suyo del punto 4, si su letra original es claramente mayor que la de la página, como en un grito (D8). Un tamaño fijado por el editor en un texto sigue la regla de D8.
    * Se recalcula hasta la primera aprobación de un texto en la página, y entonces queda fijado. Sigue fijado aunque esa aprobación se retire o se deshaga. Así, corregir un globo no cambia los demás ni les retira la aprobación.
    * El editor puede cambiarlo o volver a calcularlo. Si cambian la fuente, `min_pt` o `max_pt` de la guía, también se recalcula, salvo que lo haya puesto el editor: entonces se conserva, sin bajar de `min_pt`, y se marca para revisión. Cambiar el estilo de un solo texto no recalcula un tamaño ya fijado. Las aprobaciones siguen §4.4.
 
-**Presupuesto (`budget`):** el mismo perfil de anchos, con el ancho medio de carácter de la fuente en `min_pt`, da `max_chars`. Es orientativo: el layout real decide.
+**Presupuesto (`budget`):** el mismo perfil de anchos, con el ancho medio de carácter de la fuente en `min_pt`, da `max_chars`. Es orientativo: el layout real decide. En un texto suelto, o de globo sin máscara apta, se estima con su caja, se redibuje o no, para que la decisión no deje obsoleta la traducción (D11).
 
 **Guionado:**
 * Se usa el crate `hyphenation` con patrones del español, solo como recurso cuando no cabe.
@@ -643,6 +688,8 @@ Cada rasgo lleva su confianza. Si falta la máscara o la confianza es baja, el r
 * Los diálogos de una página mantienen un aspecto uniforme: una diferencia pequeña o poco fiable entre globos no cambia la fuente ni el color.
 * Si el color no contrasta lo suficiente con el fondo, se propone también un contorno. Una etiqueta SFX siempre lleva contorno contrastante (§2.3), aunque el original no lo tenga.
 * Una propuesta NUNCA sustituye un rasgo fijado por el editor (§4.4). Un rasgo sin propuesta usa la guía. El editor ve qué es sugerido y puede volver a la guía, que es lo que significa despejar un rasgo (`ClearedByHuman`).
+
+**Textos redibujados (D11).** La traducción se coloca en la caja o el contorno del original, con el estilo y la rotación sugeridos por D8 y sin el margen interior de un globo. Una SFX puede superar `max_pt`. El mínimo, `Overflow` y las colisiones se aplican igual.
 
 **Etiquetas SFX:** contorno (*stroke*) de color contrastante calculado sobre el fondo, y rotación opcional.
 
@@ -662,7 +709,7 @@ Cada rasgo lleva su confianza. Si falta la máscara o la confianza es baja, el r
 | `print` | Sin pérdida, resolución de trabajo, gris si el original es gris | Vector, fuentes incrustadas | Entrega a imprenta o a un tercero |
 | `web` | JPEG (calidad configurable), 150–200 DPI | Vector | Lectura digital y previsualización |
 
-* **Final.** CLI y Desktop llaman a la misma comprobación en `pipeline` antes de renderizar PDF o PNG. La comprobación exige una escena completa y vigente, regiones y notas incluidas aprobadas para esa revisión, y confirmación de las páginas sin rotulación. Impiden publicar las dependencias obsoletas (salvo lo que §4.4 prevé para las traducciones y las notas aprobadas), los conflictos, los recursos requeridos que falten, las máscaras que impidan limpiar, los glifos ausentes, las colisiones y el desborde. Una duda de OCR o tipo que siga afectando la salida debe resolverse o confirmarse, y §4.4 fija cuándo basta con aprobar. Un globo sin texto impide publicar, salvo que el editor haya despejado su traducción y lo haya aprobado. Las banderas orientativas del LLM se evalúan al revisar la propuesta y no sustituyen los controles de la escena.
+* **Final.** CLI y Desktop llaman a la misma comprobación en `pipeline` antes de renderizar PDF o PNG. La comprobación exige una escena completa y vigente, regiones y notas incluidas aprobadas para esa revisión, y confirmación de las páginas sin rotulación. Impiden publicar las dependencias obsoletas (salvo lo que §4.4 prevé para las traducciones y las notas aprobadas), los conflictos, los recursos requeridos que falten, las máscaras que impidan limpiar, los glifos ausentes, las colisiones y el desborde. Una duda de OCR o tipo que siga afectando la salida debe resolverse o confirmarse, y §4.4 fija cuándo basta con aprobar. Un globo, un texto suelto o una SFX redibujada (D11) sin traducción impide publicar, salvo que el editor haya despejado su traducción y lo haya aprobado. Las banderas orientativas del LLM se evalúan al revisar la propuesta y no sustituyen los controles de la escena.
 * Se exporta la misma instantánea de datos, escenas y referencias inmutables que pasó la comprobación. El perfil puede cambiar resolución o compresión sin mover la composición. Si cambia la composición, se aplica la revisión correspondiente. Ante un bloqueo, la CLI y Desktop listan los elementos afectados.
 * **Borrador.** Puede usar el arte original, decodificado y vuelto a codificar, y las capas disponibles en las páginas ingeridas. Cada página lleva una marca de agua visible y `BORRADOR` en el nombre de salida y en los metadatos del formato.
 * Si se necesita linealización web (*Fast Web View*), se puede evaluar una etapa opcional con `qpdf`.
@@ -681,10 +728,11 @@ musubi init-models [--verify]
 musubi run --project cap01.musubi [--input cap01.pdf --lang ja --target es-419]
            [--series serie.sqlite]
            [--from <etapa>] [--until <etapa>] [--local-only]
-           [--allow-remote-llm] [--allow-remote-images] [--report report.json]
+           [--allow-remote-llm] [--allow-fallback-llm] [--allow-remote-images]
+           [--report report.json]
            [--draft --out cap01_es.pdf]
 musubi export cap01.musubi --out cap01_es.pdf [--profile web|print] [--draft]
-musubi inspect <proyecto> [--page N]               # resumen de regiones, etapas, incidencias, cola de revisión; --page añade el ID y la ruta relativa de la imagen
+musubi inspect <proyecto> [--page N]               # resumen de regiones, etapas, incidencias, cola de revisión; --page añade el ID, la ruta relativa de la imagen y el proveedor y modelo de cada texto
 musubi export-annotations <proyecto> --out <dir> --alias <alias> --split calibration|evaluation
 musubi glossary import|export <serie> <archivo.csv>
 musubi bench --dataset <dir_privado> --project <proyecto> [--project ...] [--report report.json]   # métricas del §9
@@ -695,9 +743,9 @@ musubi bench --dataset <dir_privado> --project <proyecto> [--project ...] [--rep
 * `run` crea un proyecto con `--input` o reanuda el proyecto existente. Al crear, `--series` indica el archivo de la serie, que se crea si no existe y pueden compartir varios capítulos. Sin esa opción se crea una serie nueva junto al proyecto, con su mismo nombre. Si ya existe ese archivo, se reutiliza y la CLI avisa de ello. Decisiones del usuario del 2026-12-23.
 * `--from` fija la primera etapa que se puede ejecutar y comprueba que estén vigentes las salidas previas que necesitan todas las unidades de esa primera etapa. No repite lo que está vigente: solo se rehace lo pendiente u obsoleto. Decisión del usuario del 2026-12-23.
 * El proyecto y la serie deben estar en un disco local (§4.5). `--input`, `--out` y `--report` admiten rutas de red. Ni el informe ni el borrador pueden sustituir la entrada, la serie ni archivos internos del proyecto, salvo dentro de su carpeta `exports`. Tampoco un archivo que ya sea una base de SQLite, un PDF, un ZIP o un CBZ que no sean un borrador de Musubi, un PNG, un JPEG o un WEBP, ni uno que no se pueda leer. Las rutas de dispositivo de Windows (`\\.\...`) se rechazan en todas las opciones.
-* `--local-only` limita la ejecución al trabajo local y es incompatible con las opciones de envío remoto. Para detenerse tras limpiar de forma local se usa `--local-only --until clean`. Con `--draft` publica un borrador posterior al procesamiento y exige `--out`.
-* Las unidades remotas obsoletas solo se relanzan si se pide expresamente (§5.1). S5.4 añade la opción de `run` para pedirlo, que se puede limitar a unas páginas.
-* `--allow-remote-llm` da consentimiento de texto para esa ejecución del proyecto y el destino resuelto en su configuración. La CLI muestra el destino efectivo antes del primer envío. Habilitar imágenes en la configuración requiere también `--allow-remote-images` para enviarlas.
+* `--local-only` limita la ejecución al trabajo local y es incompatible con `--allow-remote-llm`, `--allow-fallback-llm` y `--allow-remote-images`. No hace ninguna llamada a un modelo de lenguaje, tampoco a un servidor en `localhost`. Para detenerse tras limpiar de forma local se usa `--local-only --until clean`. Con `--draft` publica un borrador posterior al procesamiento y exige `--out`.
+* Las unidades remotas obsoletas solo se relanzan si se pide expresamente (§5.1). S5.4 añade la opción de `run` para pedirlo, que se puede limitar a unas páginas. S5.7 la amplía a lo rechazado y lo fallido, y permite dirigirlo al respaldo, salvo en un capítulo detenido por el límite de D10 (§6.5).
+* `--allow-remote-llm` da consentimiento de texto para esa ejecución del proyecto y el destino resuelto en su configuración. La CLI muestra el destino efectivo antes del primer envío. Si el proyecto tiene un proveedor de respaldo (D10), ese destino se autoriza aparte, con `--allow-fallback-llm`, y se muestra también. Sin `--allow-remote-llm`, esa opción solo permite lo que se pida dirigir al respaldo. Un servidor en `localhost` necesita las mismas opciones, y la CLI avisa de que puede reenviar a la nube. Habilitar imágenes en la configuración requiere también `--allow-remote-images` para enviarlas.
 * `export-annotations` exporta las anotaciones de un proyecto completamente importado al formato versionado del corpus (`manifest.json` y `pages/*.json`) bajo `--out`, usando `--alias` (identificador ASCII, nunca el nombre de la carpeta) y `--split` (`calibration` o `evaluation`). No modifica el proyecto ni archivos existentes. Rechaza una salida dentro de un proyecto de Musubi o de un repositorio de Git, porque el guion podría acabar en un commit. Decisiones del usuario del 2026-12-29.
 * `bench` mide las páginas terminadas de un corpus: todos los capítulos de `calibration` y `evaluation`, o uno solo. El corpus no incluye las imágenes, así que las toma por su huella de los proyectos de `--project`, que solo lee; abrirlos puede actualizar su formato. Procesa cada capítulo dos veces en una carpeta temporal que borra al terminar: con el detector y con las cajas anotadas, para separar los errores de cada etapa de los de la detección. No suma particiones ni idiomas. No alcanzar un objetivo no es un error de la orden; que falle una unidad, sí. El informe solo lleva cifras, alias y números de página, no puede guardarse dentro del corpus ni de un proyecto, salvo en `exports`, y solo sustituye otro informe.
 * `export` lee un proyecto existente. Sin `--draft` exige aprobaciones vigentes. La CLI de procesamiento no aprueba automáticamente materiales.
@@ -706,7 +754,8 @@ musubi bench --dataset <dir_privado> --project <proyecto> [--project ...] [--rep
 * **Panel izquierdo:** miniaturas, estado por página, contador de la cola de revisión.
 * **Panel central:**
   * Canvas por capas: `Original`, `Limpio`, `Diálogos`, `SFX`, `Notas al pie`, `Viñetas/Orden`.
-  * Permite editar cajas, anclas y orden de lectura, y repintar o restaurar la limpieza.
+  * Permite editar cajas, anclas y orden de lectura, y repintar, restaurar o rellenar una zona marcada (§6.4).
+  * Señala los textos que se pueden redibujar (D11), con una acción para aceptar o conservar cada uno y otra para señalar los que falten. Permite comparar el resultado con el original.
 * **Panel derecho:** guion sincronizado en ambos sentidos con el canvas, glosario de la serie, revisión de notas y vista de la biblia. Al seleccionar un texto se muestra su estilo, si es sugerido, manual o de la guía, y se puede cambiar (D8). La cola enlaza cada incidencia con el elemento y la revisión que el editor puede aprobar.
 * **Repetir un trabajo:** en un texto se puede pedir de nuevo su máscara, su lectura o su traducción. En una página, también la detección y la limpieza. Se conserva el trabajo humano (§4.4), y repetir una traducción sigue §5.1.
 * **Buscar y reemplazar:** en los originales, las traducciones o ambos, en todo el capítulo. Muestra cada cambio antes de hacerlo y permite aplicarlos de uno en uno o todos a la vez, con un solo paso para deshacer. Un texto cambiado pasa a ser humano y vuelve a revisión.
@@ -720,7 +769,7 @@ musubi bench --dataset <dir_privado> --project <proyecto> [--project ...] [--rep
   * Deshacer y rehacer por comandos de edición persistidos en `project_events`.
   * Autoguardado continuo en SQLite.
   * Atajos de teclado para la revisión: siguiente pendiente, aprobar, cambiar `kind`.
-* **Versión y proyectos recientes.** El Inicio muestra la versión de Musubi, según SemVer 2.0.0 (decisión del usuario del 2026-12-30). También guarda los últimos 30 proyectos abiertos, con su ruta, su idioma y su número de páginas, en un archivo local del perfil del usuario. Muestra el nombre del proyecto y el de la carpeta que lo contiene. La lista no sale del equipo y no contiene texto ni imágenes de la obra. Quitar un proyecto de ella no lo borra.
+* **Versión y proyectos recientes.** El Inicio muestra la versión de Musubi, según SemVer 2.0.0 (decisión del usuario del 2026-12-30). También guarda los últimos 30 proyectos abiertos, con su ruta, su idioma y su número de páginas, en un archivo local del perfil del usuario. Muestra el nombre del proyecto y el de la carpeta que lo contiene. La lista no sale del equipo y no contiene texto ni imágenes de la obra. La marca de obra para adultos (D10) se lee del proyecto y no se copia en ella. Quitar un proyecto de ella no lo borra.
 * **Integración por partes.** La interfaz del editor completo se va integrando, sin esperar al Sprint 7 (decisión del usuario del 2026-12-30). Como precisión de implementación, cada pantalla entra cuando existe lo que necesita y no muestra funciones que aún no están. Ya está una primera parte del Inicio, de Páginas y de Globos, que es el anotador.
 * **Crear proyectos.** Desktop crea un proyecto con una carpeta de imágenes y completa el que tenga páginas sin importar, con las reglas de §6.3 y §6.8. Muestra el avance y se puede cancelar sin perder lo importado. No ejecuta las demás etapas: eso es otra acción. Nunca completa un proyecto que otro programa acaba de crear con ese nombre. No admite PDF hasta que PDFium esté en un proceso aparte (§6.3). Tampoco permite todavía elegir la serie, que es la del nombre del proyecto, ni evita la suspensión del equipo mientras importa. La interfaz recibe el nombre de las carpetas y de los archivos que hay que revisar, nunca su ruta. De la raíz de un recurso compartido recibe el nombre del recurso, sin el servidor. Adelanto de S7.1 pedido por el usuario; los detalles son precisiones de implementación.
 * **Detectar.** Con todas las páginas importadas, Desktop ejecuta las mismas etapas locales que `musubi run --local-only`: `detect`, `bubble_seg`, `panels_order`, `classify` y `ocr`. Muestra el avance, se puede cancelar sin perder lo confirmado y no repite lo vigente. Detectar no descarga nada: si faltan los modelos o están dañados, lo dice y ofrece instalarlos. Los busca en la carpeta `models` con `manifest.toml` que esté junto al ejecutable o, si se compiló en el repositorio, en su raíz, y solo abre los que tienen la huella fijada en el programa, como PDFium (§6.3). Mientras detecta no se puede editar, y una importación y una detección no coinciden. Todavía no evita la suspensión del equipo ni muestra las lecturas dudosas que sí indica `inspect`. Adelanto de S7.1 pedido por el usuario; los detalles son precisiones de implementación.
@@ -761,12 +810,14 @@ Los valores son objetivos iniciales. Cada informe registra la versión de la mue
 |---------|----------|------------------|
 | Detección de regiones de texto | Emparejamiento uno a uno de cajas con IoU ≥ 0,5. Cobertura sobre cajas de referencia y precisión sobre detecciones | Cobertura ≥ 95 %, precisión informada |
 | Clasificación editorial | Exactitud en regiones emparejadas entre tipos que admiten limpieza y tipos protegidos. Informar resultados por clase y casos de arte clasificado como limpiable | ≥ 90 % |
-| Máscara de globo | IoU media sobre globos de referencia, con cero para las máscaras faltantes | ≥ 85 % |
+| Máscara de globo | IoU media sobre globos de referencia, con cero para las máscaras faltantes. Un texto suelto no tiene globo de referencia | ≥ 85 % |
 | Máscara de texto (D7) | Cobertura y precisión de píxeles antes de dilatar, sobre recortes de referencia anotados. Desglosar por tipo de fondo, liso o no, calculado con la regla del relleno plano de §6.4 (decisión del usuario del 2026-12-29), y mostrar falsos positivos sobre arte | Cobertura ≥ 95 % y precisión ≥ 90 %, objetivos provisionales del Sprint 3 |
 | Orden de lectura | Proporción de pares consecutivos de referencia que conservan su precedencia. Un par con una región sin detectar cuenta como fallo | ≥ 95 % |
 | OCR | Distancia de edición en caracteres dividida por la longitud del texto de referencia, agregada por idioma y tipo. Normalizar Unicode a NFC y fijar el tratamiento de espacios y puntuación antes de medir. En japonés y en inglés, la forma de un signo no cuenta: `！？` equivale a `!?`, `…` a `...`, las comillas y los apóstrofos curvos a los rectos y cada raya a un guion. Un signo que falta o que es otro sí es un error. Los símbolos como `♥`, `♪` o `★` se quitan de los dos textos, y se informa de en cuántos había (decisiones del usuario del 2026-12-31) | CER japonés en globos ≤ 10 %. Medir línea base en inglés en el Sprint 4 |
-| Protección del arte | Píxeles alterados fuera del área autorizada por la limpieza automática, incluyendo pruebas de solapamiento con SFX y texto de fondo | Cero en todas las pruebas |
+| Protección del arte | Píxeles alterados fuera del área autorizada por la limpieza automática, incluyendo pruebas de solapamiento con SFX y texto de fondo. Cualquier cambio en una SFX o un texto suelto sin aceptar cuenta como alterado (D11) | Cero en todas las pruebas |
+| Redibujado (D11) | Proporción de textos sobre el dibujo de referencia que Musubi señala. Entre los aceptados, proporción que el editor aprueba sin retocar el arte | Medir línea base en el Sprint 6 |
 | Traducción | Proporción de líneas automáticas aprobadas sin edición y distancia de edición normalizada respecto a la propuesta registrada | Medir y fijar objetivo tras el Sprint 6 |
+| Rechazos y suavizados de traducción (D10) | Textos que el modelo no traduce, por código de rechazo o `no_traducido`, y textos suavizados según el editor, entre los enviados. Por modelo, y por separado en obras para adultos según la muestra de S5.8, nunca según la marca de un proyecto. La muestra adulta no sale del equipo: se mide solo con modelos que se ejecutan en él. Solo se publican los totales | Medir en S5.8 |
 | Honoríficos y glosario | Proporción de términos aplicables conservados según la guía, con sus excepciones. Revisar los casos que el validador no pueda decidir | 100 % en casos verificables |
 | Rotulación | Proporción de regiones que requieren rótulo y obtienen una escena sin `Overflow`. Los rótulos faltantes se informan como fallos | ≥ 90 % |
 | Estilo sugerido (D8) | Exactitud de la clase de letra y diferencia de color sobre recortes de referencia anotados. Proporción de estilos sugeridos que se aprueban sin cambios | Medir línea base y fijar objetivo en el Sprint 6 |
@@ -796,16 +847,18 @@ El [plan de trabajo](plan-de-trabajo.md) describe los sprints 0–7, las pruebas
 | D1 | Destino principal de la exportación | `web` primero y por defecto; `print` después | §6.6, Sprint 6 |
 | D2 | Página como imagen al LLM | Desactivado por defecto, con consentimiento aparte; se compara en el Sprint 5 | §6.5 |
 | D3 | Honoríficos | Configurables por serie. Por defecto se conservan y van en minúscula cuando van solos, salvo al inicio de frase | §2.2 |
-| D4 | Proveedor LLM alternativo o local | Adaptador compatible con OpenAI en el Sprint 5; LLM local después del MVP. D9 la amplía | §6.5 |
+| D4 | Proveedor LLM alternativo o local | Adaptador compatible con OpenAI en el Sprint 5; LLM local después del MVP. D9 la amplía y D10 adelanta los modelos locales | §6.5 |
 | D5 | Notas al pie | `*` con una nota en la página y números con dos o más; cintillo por página, con opción de agruparlas al final del capítulo | §2.5, §6.6 |
 | D6 | Licencia del proyecto | `MIT OR Apache-2.0` (dual, a elección de quien lo use) | §8, Sprint 0 |
 | D7 | `comic-text-detector` | No se usa; se descarta definitivamente si el umbral adaptativo alcanza las métricas | §6.4, Sprint 3 |
 | D8 | Estilo de rotulación a partir del texto original | Incluido en el MVP (2026-12-23). Se sugieren fuente, color, contorno y demás rasgos antes de traducir, y el tamaño se ajusta al colocar la traducción. El editor decide | §4.3, §6.4, §6.6, Sprint 6 |
-| D9 | Libertad para elegir servicio o modelo | Cada persona elige: API con clave propia, cuenta de un servicio o modelo local, con GPU o sin ella (2026-12-30). El MVP prepara los contratos y ofrece API. Las cuentas, los modelos locales y la lista de servicios llegan después. La CPU sigue siendo suficiente para las funciones obligatorias | §1, §6.4, §6.5, Sprint 5 y [después del MVP](plan-de-trabajo.md#después-del-mvp) |
+| D9 | Libertad para elegir servicio o modelo | Cada persona elige: API con clave propia, cuenta de un servicio o modelo local, con GPU o sin ella (2026-12-30). El MVP prepara los contratos y ofrece API. Las cuentas y la lista de servicios llegan después; los modelos locales los adelanta D10. La CPU sigue siendo suficiente para las funciones obligatorias | §1, §6.4, §6.5, Sprint 5 y [después del MVP](plan-de-trabajo.md#después-del-mvp) |
+| D10 | Cualquier manga, sin bloqueos | Musubi no filtra el contenido. Cada persona puede autorizar un proveedor principal y otro de respaldo, también un modelo local, que recibe lo que el principal rechace (2026-12-31). Los modelos locales pasan al MVP a través de un servidor del equipo. No ampara el material que sexualice a menores (§1), ni quitar firmas o créditos o reconstruir zonas censuradas. Las marcas de agua y los sellos se pueden borrar a mano, bajo la responsabilidad de cada persona (§1.1). Un proyecto se puede marcar como obra para adultos, y se sugieren los modelos locales medidos que mejor la traducen | §1, §1.1, §6.4, §6.5, §9, Apéndice A, Sprints 4, 5 y 7 |
+| D11 | Redibujar texto sobre el dibujo | Musubi señala las onomatopeyas y los textos sin globo. El editor acepta o no cada uno, y señala a mano los que falten (2026-12-31). Sin aceptación, el dibujo no se toca | §2.3, §4.3, §6.4, §6.6, §6.9, Sprints 4, 6 y 7 |
 
 ### 11.2 Decisiones abiertas y validaciones técnicas
 
-Las decisiones de producto D1–D9 están confirmadas. Una nueva decisión de producto se documenta con el siguiente ID, su motivo y la evidencia para confirmarla. Las siguientes elecciones técnicas se cierran con las pruebas del [plan de trabajo](plan-de-trabajo.md).
+Las decisiones de producto D1–D11 están confirmadas. Una nueva decisión de producto se documenta con el siguiente ID, su motivo y la evidencia para confirmarla. Las siguientes elecciones técnicas se cierran con las pruebas del [plan de trabajo](plan-de-trabajo.md).
 
 | Elección pendiente | Evidencia para decidir |
 |--------------------|------------------------|
@@ -922,7 +975,8 @@ Cada pasada tiene un esquema versionado de entrada y salida. El esquema valida l
 * `batch_pages` enumera las páginas del lote, y cada región aparece una vez. En la respuesta, `translations` debe contener cada ID enviado exactamente una vez. `max_chars` es un entero positivo o `null`, y orienta la redacción.
 * `speaker` es un `CharacterId` de la biblia o `null`. Si el ID tiene formato válido pero es desconocido, se registra `null` y se añade `ambiguo`.
 * `footnote` puede ser `null`. Para una nota en un rótulo, `occurrence` es la posición empezando en 1 entre las coincidencias literales del término en el texto traducido. El cliente exige una coincidencia válida y guarda el intervalo UTF-8 y la huella del texto. En `BackgroundText` tratado como `Note`, `occurrence` es `null` y el anclaje apunta a la región. En ambos casos la explicación cumple el prefijo y el límite de la guía.
-* `flags` admite `ocr_dudoso`, `no_cabe`, `ambiguo` y `juego_de_palabras`. `ocr_dudoso` se representa una vez como incidencia de confianza. `no_cabe` orienta la revisión y el desborde se verifica al componer la escena.
+* `flags` admite `ocr_dudoso`, `no_cabe`, `ambiguo`, `juego_de_palabras` y `no_traducido`. `ocr_dudoso` se representa una vez como incidencia de confianza. `no_cabe` orienta la revisión y el desborde se verifica al componer la escena. Con `no_traducido` el modelo declara que no va a traducir esa región: `text` es `null`, los demás campos se ignoran y la región sigue las reglas de un rechazo (§6.5). `text` no puede ser `null` en otro caso.
+* En el modo reducido (§6.5), la respuesta es texto plano con una línea por elemento: el ID y la traducción en B, y el alias, el nombre y el género en A. En B, un ID seguido solo de `#no_traducido` equivale a esa bandera, para que un texto rechazado no invalide el lote. El cliente la convierte en la salida normal, con los demás campos vacíos, y aplica la misma validación de IDs.
 
 ## Apéndice B — Manifiesto de modelos (ejemplo)
 
