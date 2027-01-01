@@ -776,7 +776,7 @@ fn row_detection_versions() {
         |chain| {
             chain
                 .config
-                .set_version(StageVersion::new(Detect, "2", "", "", ""));
+                .set_version(StageVersion::new(Detect, "otra", "", "", ""));
         },
         |set| set.pages(Detect),
     );
@@ -877,9 +877,13 @@ fn row_effective_kind() {
     check(
         "clasificación efectiva con el mismo resultado",
         |chain| {
-            chain
-                .config
-                .set_version(StageVersion::new(EffectiveClassification, "2", "", "", ""));
+            chain.config.set_version(StageVersion::new(
+                EffectiveClassification,
+                "otra",
+                "",
+                "",
+                "",
+            ));
         },
         |set| {
             let all = all_regions(set.chain);

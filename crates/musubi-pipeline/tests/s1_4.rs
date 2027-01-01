@@ -2324,7 +2324,7 @@ fn stage_version_and_settings_invalidate_only_their_units() {
     let base = key_map(&plan_project(fx.project(), &config).unwrap());
 
     let version_variants = [
-        StageVersion::new(StageKind::Ocr, "2", "", "", ""),
+        StageVersion::new(StageKind::Ocr, "otra", "", "", ""),
         StageVersion::new(StageKind::Ocr, "1", "modelo-ocr", "", ""),
         StageVersion::new(StageKind::Ocr, "1", "", "prompt-ocr", ""),
         StageVersion::new(StageKind::Ocr, "1", "", "", "esquema-ocr"),

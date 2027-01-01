@@ -1,32 +1,64 @@
 //! Píxeles que se alcanzan desde otros.
 
-use std::collections::VecDeque;
+use std::ops::Range;
 
 /// Píxeles a los que se llega desde `starts` pasando de lado por los que cumplen
-/// `is_open`. Avanza en anchura: así solo está pendiente el frente, no una parte
-/// del área.
+/// `is_open`.
 pub(crate) fn flood(
     size: (usize, usize),
     starts: impl Iterator<Item = usize>,
     is_open: impl Fn(usize) -> bool,
 ) -> Vec<bool> {
-    let mut reached = vec![false; size.0 * size.1];
-    let mut pending = VecDeque::new();
-    let mut reach = |index: usize, pending: &mut VecDeque<u32>| {
-        if !reached[index] && is_open(index) {
-            reached[index] = true;
-            pending.push_back(index as u32);
-        }
-    };
+    let is_open = |x: usize, y: usize| is_open(y * size.0 + x);
+    let reached = flood_while(size, starts, is_open, |_, _, _| true);
+    reached.expect("nada lo interrumpe")
+}
+
+/// Lo mismo con `is_open` por columna y fila. `visit` recibe lo alcanzado hasta ahora y la
+/// fila y las columnas del último tramo; si devuelve `false`, se deja y no hay resultado.
+///
+/// Avanza por tramos de fila: solo están pendientes los que tocan a los ya llenos, y
+/// cada píxel se mira unas tres veces.
+pub(crate) fn flood_while(
+    (width, height): (usize, usize),
+    starts: impl Iterator<Item = usize>,
+    mut is_open: impl FnMut(usize, usize) -> bool,
+    mut visit: impl FnMut(&[bool], usize, Range<usize>) -> bool,
+) -> Option<Vec<bool>> {
+    let mut reached = vec![false; width * height];
+    let mut pending = Vec::new();
     for start in starts {
-        reach(start, &mut pending);
-        while let Some(index) = pending.pop_front() {
-            for near in neighbors(index as usize, size).into_iter().flatten() {
-                reach(near, &mut pending);
+        pending.push(start as u32);
+        while let Some(index) = pending.pop() {
+            let (x, y) = (index as usize % width, index as usize / width);
+            let first = y * width;
+            if reached[first + x] || !is_open(x, y) {
+                continue;
+            }
+            let before = (0..x).rev().take_while(|&x| is_open(x, y));
+            let left = x - before.count();
+            let after = (x + 1..width).take_while(|&x| is_open(x, y));
+            let right = x + 1 + after.count();
+            reached[first + left..first + right].fill(true);
+            if !visit(&reached, y, left..right) {
+                return None;
+            }
+            let above = y.checked_sub(1);
+            let below = Some(y + 1).filter(|&below| below < height);
+            for near in [above, below].into_iter().flatten() {
+                let first = near * width;
+                let mut was_open = false;
+                for x in left..right {
+                    let is_open = !reached[first + x] && is_open(x, near);
+                    if is_open && !was_open {
+                        pending.push((first + x) as u32);
+                    }
+                    was_open = is_open;
+                }
             }
         }
     }
-    reached
+    Some(reached)
 }
 
 /// Los píxeles a la izquierda, a la derecha, encima y debajo.

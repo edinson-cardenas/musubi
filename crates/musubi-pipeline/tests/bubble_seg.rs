@@ -478,7 +478,7 @@ fn a_result_that_does_not_fit_the_page_changes_nothing() {
     let mut desk = Desk::completed(Found::Usable);
     let before = desk.regions(0);
     desk.set_found(Found::Foreign);
-    desk.set_version("2");
+    desk.set_version("otra");
     let report = desk.run();
     assert_eq!((report.failed, report.executed), (4, 0));
     assert_eq!(desk.regions(0), before);
@@ -540,7 +540,7 @@ fn a_mask_that_is_no_longer_found_is_withdrawn() {
     let mut desk = Desk::completed(Found::Usable);
     let [speech, _] = desk.regions(0);
     desk.set_found(Found::Nothing);
-    desk.set_version("2");
+    desk.set_version("otra");
     assert_eq!(desk.run().executed, 4);
     let after = desk.region(speech.id());
     assert!(after.bubble_mask().is_unset());
@@ -662,8 +662,12 @@ fn the_issue_follows_the_automatic_kind_without_segmenting_again() {
     let ids = [speech.id(), sound.id()];
     assert_eq!(desk.issues(ids[0]), [Issue::MissingBubbleMask]);
     for (version, kind, issues) in [
-        ("2", RegionKind::SfxFloating, &[][..]),
-        ("3", RegionKind::NarrationBox, &[Issue::MissingBubbleMask]),
+        ("otra", RegionKind::SfxFloating, &[][..]),
+        (
+            "otra-2",
+            RegionKind::NarrationBox,
+            &[Issue::MissingBubbleMask],
+        ),
     ] {
         desk.config
             .set_version(StageVersion::new(StageKind::Classify, version, "", "", ""));
@@ -725,13 +729,13 @@ fn a_moved_box_repeats_its_masks_and_the_bubbles_of_its_page() {
 #[test]
 fn a_new_detection_repeats_the_bubbles_only_if_it_changed() {
     let mut desk = Desk::completed(Found::Usable);
-    desk.set_boxes(page_boxes(0.9, BUBBLE), "2");
+    desk.set_boxes(page_boxes(0.9, BUBBLE), "otra");
     assert_eq!(desk.run().executed, 2);
     assert_eq!(desk.vision.take().segmented, BTreeSet::new());
 
     let masks = |desk: &Desk| desk.regions(0).map(|region| region.bubble_mask().clone());
     let before = masks(&desk);
-    desk.set_boxes(page_boxes(0.7, BUBBLE), "3");
+    desk.set_boxes(page_boxes(0.7, BUBBLE), "otra-2");
     let report = desk.run();
     assert_eq!((report.executed, report.reused), (6, 4));
     let work = desk.vision.take();
@@ -740,7 +744,7 @@ fn a_new_detection_repeats_the_bubbles_only_if_it_changed() {
     desk.assert_nothing_left();
 
     let bubble = [12.0, 10.0, 100.0, 80.0];
-    desk.set_boxes(page_boxes(0.7, bubble), "4");
+    desk.set_boxes(page_boxes(0.7, bubble), "otra-3");
     assert_eq!(desk.run().executed, 6);
     let [speech, _] = desk.regions(0);
     let request = desk.vision.request(speech.id());
@@ -768,7 +772,7 @@ fn a_text_is_loose_only_if_nothing_says_it_is_in_a_bubble() {
             desk.set_found(found);
             let mut boxes = vec![detection(class, 0.9, SPEECH)];
             boxes.extend(in_bubble.then_some(bubble));
-            desk.set_boxes(boxes, "2");
+            desk.set_boxes(boxes, "otra");
             desk.run();
             let id = desk.project.page(desk.pages[0]).unwrap().0.regions[0].id();
             assert_eq!(desk.outside(id), UnitResult::OutsideBubble(outside));
@@ -817,7 +821,7 @@ fn a_loose_text_without_its_mask_is_not_missing_a_bubble() {
         0.9,
         [100.0, 180.0, 90.0, 100.0],
     ));
-    desk.set_boxes(boxes, "2");
+    desk.set_boxes(boxes, "otra");
     desk.run();
     assert_eq!(desk.issues(sound), [Issue::MissingBubbleMask]);
     assert!(desk.region(sound).bubble_mask().is_cleared_by_human());
@@ -913,7 +917,7 @@ fn a_result_of_a_previous_version_does_not_say_that_a_text_is_loose() {
     });
     assert_eq!(desk.issues(sound), [Issue::MissingBubbleMask]);
     // Con otra huella se repite y se sabe.
-    desk.set_version("2");
+    desk.set_version("otra");
     desk.run();
     assert_eq!(desk.issues(sound), []);
 }
@@ -950,8 +954,8 @@ fn a_mask_of_the_editor_is_never_replaced() {
 
         // Ni con otra caja, ni con otros globos, ni con otro algoritmo.
         desk.move_to(id, MOVED);
-        desk.set_boxes(page_boxes(0.8, [8.0, 8.0, 104.0, 84.0]), "2");
-        desk.set_version("2");
+        desk.set_boxes(page_boxes(0.8, [8.0, 8.0, 104.0, 84.0]), "otra");
+        desk.set_version("otra");
         desk.set_found(Found::Nothing);
         desk.run();
         let work = desk.vision.take();
@@ -1025,7 +1029,7 @@ fn a_region_of_the_editor_does_not_need_the_detection_of_its_page() {
     // Si la siguiente falla, conserva la máscara y espera, en lugar de
     // sustituirla por otra calculada sin el globo.
     let mask = desk.region(id).bubble_mask().clone();
-    desk.set_boxes(page_boxes(0.9, BUBBLE), "2");
+    desk.set_boxes(page_boxes(0.9, BUBBLE), "otra");
     desk.vision.detection_fails.store(true, Ordering::SeqCst);
     let report = desk.run();
     assert_eq!((report.failed, report.executed), (2, 0));
@@ -1086,7 +1090,7 @@ fn an_edit_during_the_segmentation_wins() {
         *desk.vision.during.lock().unwrap() = Some((Some(id), Box::new(hook)));
         // Lo que se está calculando se distingue de lo que había.
         desk.set_found(Found::Provisional);
-        desk.set_version("2");
+        desk.set_version("otra");
         let report = desk.run();
         assert_eq!(report.failed, 0, "{case}");
         assert!(desk.vision.during.lock().unwrap().is_none(), "{case}");
@@ -1147,7 +1151,7 @@ fn lost_automatic_inputs_are_calculated_again() {
                 std::fs::remove_file(&path).unwrap();
             }
         }
-        desk.set_version("2");
+        desk.set_version("otra");
         let report = desk.run();
         assert_eq!((report.failed, report.executed), (0, 6));
         let work = desk.vision.take();
@@ -1213,7 +1217,7 @@ fn intact_detections_with_invalid_content_fail_the_bubbles_of_their_page() {
             writer.confirm_asset(&asset)?;
             writer.put_unit_state(&unit.state, &unit.outputs, unit.result)
         });
-        desk.set_version("2");
+        desk.set_version("otra");
         let report = desk.run();
         assert_eq!((report.failed, report.executed), (2, 2));
         let segmented = desk.vision.take().segmented;
@@ -1257,7 +1261,7 @@ fn an_unreadable_text_mask_of_the_editor_only_fails_its_bubble() {
                 std::fs::remove_file(&path).unwrap();
             }
         }
-        desk.set_version("2");
+        desk.set_version("otra");
         let report = desk.run();
         assert_eq!((report.failed, report.executed), (1, 3));
         assert_eq!(desk.status(id), Some(UnitStatus::Failed));

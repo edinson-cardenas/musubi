@@ -1,8 +1,10 @@
 //! Región de fondo que contiene el texto.
 
+use musubi_domain::geometry::{PixelPoint, PixelRect};
 use musubi_domain::image::ImageView;
 
 use super::{Area, Window, pixel_rect};
+use crate::raster::area;
 use crate::raster::components::Pieces;
 use crate::raster::flood::{flood, neighbors};
 use crate::raster::window::{closed, window_sums};
@@ -34,21 +36,37 @@ pub(super) struct Region {
     pub(super) has_dots: bool,
     /// El fondo del texto tiene textura.
     pub(super) is_rough: bool,
+    /// Área de los huecos que no se han rellenado: dibujo o lo que rodean los globos.
+    pub(super) drawing: usize,
 }
 
 impl Region {
+    /// La región y el píxel del fondo del texto del que sale.
     pub(super) fn find(
         image: &ImageView<'_>,
+        background: &Background,
         window: &Window,
         others: &[Area],
         ink: Option<&[bool]>,
-    ) -> Option<Self> {
-        let size = window.size();
-        let difference = difference(image, window);
+    ) -> Option<(Self, usize)> {
+        let difference = background.difference(image, window.rect);
         let is_open = |index: usize| difference[index] < WALL;
         let start = largest_start(is_open, window)?;
-        let mut mask = flood(size, [start].into_iter(), is_open);
+        let mask = flood(window.size(), [start].into_iter(), is_open);
+        let mut region = Self::fill(mask, window, others, ink);
+        region.is_rough = is_rough(image, window, &difference);
+        Some((region, start))
+    }
 
+    /// Rellena los huecos del texto y de la trama en `mask`, el fondo unido al del
+    /// texto. No mira si tiene textura.
+    pub(super) fn fill(
+        mut mask: Vec<bool>,
+        window: &Window,
+        others: &[Area],
+        ink: Option<&[bool]>,
+    ) -> Self {
+        let size = window.size();
         let mut in_text = vec![false; mask.len()];
         for area in others.iter().chain([&window.text]) {
             for row in area.rows(size.0) {
@@ -62,47 +80,126 @@ impl Region {
             dots += usize::from(is_speck && !is_text);
             is_text || is_speck
         };
-        fill_holes(&mut mask, size, |index| in_text[index], is_filled);
+        let drawing = fill_holes(&mut mask, size, |index| in_text[index], is_filled);
         if let Some(ink) = ink {
             join_letters(&mut mask, ink, size);
         }
-        Some(Self {
+        Self {
             mask,
             in_text,
             has_dots: dots >= MIN_DOTS,
-            is_rough: is_rough(image, window, &difference),
-        })
+            is_rough: false,
+            drawing,
+        }
     }
 }
 
-/// Lo que se aparta cada píxel del fondo del texto, en el canal que más.
-fn difference(image: &ImageView<'_>, window: &Window) -> Vec<u8> {
-    let (text, origin) = (window.text, window.rect.origin());
-    let text_rect = pixel_rect(
-        origin.x + text.left as u32,
-        origin.y + text.top as u32,
-        text.width() as u32,
-        text.height() as u32,
-    );
-    let mut difference = Vec::new();
-    for channel in 0..image.format().channels() {
-        let level = |pixel: &[u8]| pixel[channel];
-        let background = background_level(
-            &plane(image, text_rect, level),
-            (text.width(), text.height()),
-        );
-        let levels = plane(image, window.rect, |pixel| {
-            pixel[channel].abs_diff(background)
-        });
-        if difference.is_empty() {
-            difference = levels;
-        } else {
-            for (difference, level) in difference.iter_mut().zip(levels) {
-                *difference = level.max(*difference);
+/// Fondo de un texto: el nivel más común de su caja en cada canal. En gris solo cuenta
+/// el primero.
+pub(crate) struct Background([u8; 3]);
+
+impl Background {
+    pub(crate) fn new(image: &ImageView<'_>, text: PixelRect) -> Self {
+        let size = (text.size().width() as usize, text.size().height() as usize);
+        let mut levels = [0; 3];
+        let channels = levels.iter_mut().take(image.format().channels());
+        for (channel, background) in channels.enumerate() {
+            *background = background_level(&plane(image, text, |pixel| pixel[channel]), size);
+        }
+        Self(levels)
+    }
+
+    /// Lo que se aparta de él cada píxel de `rect`, en el canal que más.
+    fn difference(&self, image: &ImageView<'_>, rect: PixelRect) -> Vec<u8> {
+        let width = rect.size().width() as usize;
+        let mut difference = vec![0; width * rect.size().height() as usize];
+        for (y, row) in difference.chunks_exact_mut(width).enumerate() {
+            let start = PixelPoint {
+                x: rect.origin().x,
+                y: rect.origin().y + y as u32,
+            };
+            self.measure(image, start, row);
+        }
+        difference
+    }
+
+    /// Lo mismo en los píxeles seguidos desde `start`, que están en la misma fila.
+    fn measure(&self, image: &ImageView<'_>, start: PixelPoint, difference: &mut [u8]) {
+        let channels = image.format().channels();
+        let start = start.y as usize * image.size().width() as usize + start.x as usize;
+        let pixels = &image.data()[start * channels..(start + difference.len()) * channels];
+        let [first, second, third] = self.0;
+        // Con tres canales fijos, el compilador mide varios píxeles a la vez.
+        match pixels.as_chunks::<3>() {
+            (pixels, []) if channels == 3 => {
+                for (difference, &[red, green, blue]) in difference.iter_mut().zip(pixels) {
+                    let others = green.abs_diff(second).max(blue.abs_diff(third));
+                    *difference = red.abs_diff(first).max(others);
+                }
+            }
+            _ => {
+                for (difference, &level) in difference.iter_mut().zip(pixels) {
+                    *difference = level.abs_diff(first);
+                }
             }
         }
     }
-    difference
+}
+
+/// Qué píxeles de una parte de la página son fondo. Solo mira los que se piden y los de
+/// su lado.
+pub(crate) struct OpenPixels<'a> {
+    image: &'a ImageView<'a>,
+    background: &'a Background,
+    origin: PixelPoint,
+    width: usize,
+    /// [`UNSEEN`], [`OPEN`] o pared.
+    seen: Vec<u8>,
+}
+
+const UNSEEN: u8 = 0;
+const OPEN: u8 = 1;
+/// Píxeles que se miran a la vez.
+const BLOCK: usize = 64;
+
+impl<'a> OpenPixels<'a> {
+    pub(crate) fn new(
+        image: &'a ImageView<'a>,
+        background: &'a Background,
+        rect: PixelRect,
+    ) -> Self {
+        let width = rect.size().width() as usize;
+        Self {
+            image,
+            background,
+            origin: rect.origin(),
+            width,
+            seen: vec![UNSEEN; width * rect.size().height() as usize],
+        }
+    }
+
+    #[inline]
+    pub(crate) fn is_open(&mut self, x: usize, y: usize) -> bool {
+        let index = y * self.width + x;
+        if self.seen[index] == UNSEEN {
+            self.look(x, y);
+        }
+        self.seen[index] == OPEN
+    }
+
+    fn look(&mut self, x: usize, y: usize) {
+        let left = x / BLOCK * BLOCK;
+        let right = (left + BLOCK).min(self.width);
+        let start = PixelPoint {
+            x: self.origin.x + left as u32,
+            y: self.origin.y + y as u32,
+        };
+        let block = &mut self.seen[y * self.width + left..y * self.width + right];
+        self.background.measure(self.image, start, block);
+        for difference in block {
+            *difference = if *difference < WALL { OPEN } else { OPEN + 1 };
+        }
+    }
 }
 
 /// Un píxel de la zona abierta que más ocupa en la caja del texto. En las esquinas
@@ -193,10 +290,25 @@ pub(super) fn fill_holes(
 /// Añade las letras pegadas al borde del globo, que no son un hueco. Solo entra la
 /// tinta entre dos partes cercanas de la región: el contorno del globo la tiene a
 /// un solo lado.
-fn join_letters(mask: &mut [bool], ink: &[bool], size: (usize, usize)) {
-    let closed = closed(mask, size, STROKE);
-    for (index, set) in mask.iter_mut().enumerate() {
-        *set |= closed[index] && ink[index];
+pub(crate) fn join_letters(mask: &mut [bool], ink: &[bool], size: (usize, usize)) {
+    let Some(letters) = area::bounds(ink, size) else {
+        return;
+    };
+    // Lo que queda más lejos de la tinta no cambia el resultado.
+    let margin = 2 * STROKE;
+    let near = Area {
+        left: letters.left.saturating_sub(margin),
+        top: letters.top.saturating_sub(margin),
+        right: (letters.right + margin).min(size.0),
+        bottom: (letters.bottom + margin).min(size.1),
+    };
+    let rows = || near.rows(size.0);
+    let around: Vec<bool> = rows().flat_map(|row| &mask[row]).copied().collect();
+    let closed = closed(&around, (near.width(), near.height()), STROKE);
+    for (row, closed) in rows().zip(closed.chunks_exact(near.width())) {
+        for ((set, &ink), &closed) in mask[row.clone()].iter_mut().zip(&ink[row]).zip(closed) {
+            *set |= closed && ink;
+        }
     }
 }
 

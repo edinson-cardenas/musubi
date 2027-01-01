@@ -81,6 +81,12 @@ fn joined(shapes: Vec<Shape>) -> Shape {
     })
 }
 
+/// Caja de un globo con su línea.
+fn box_of((x, y): (f32, f32), (rx, ry): (f32, f32)) -> [f32; 4] {
+    let (rx, ry) = (rx + STROKE, ry + STROKE);
+    [x - rx, y - ry, 2.0 * rx, 2.0 * ry]
+}
+
 struct Scene {
     canvas: Canvas,
     region: [f32; 4],
@@ -395,27 +401,64 @@ impl Pair {
         joined(ovals.into_iter().chain([self.neck(width)]).collect())
     }
 
-    /// Comprueba la parte de cada texto. La referencia corta el cuello por la mitad.
-    /// Como su anchura es constante, vale cualquier corte que no entre en el otro globo.
+    /// Anchura de un paso que es `part` de la del globo.
+    fn part(&self, part: f32) -> f32 {
+        part * 2.0 * self.radii.1
+    }
+
+    /// Caja de un solo globo. El otro no cabe en su ventana.
+    fn own_box(&self, index: usize) -> [f32; 4] {
+        box_of(self.centers[index], self.radii)
+    }
+
+    /// Comprueba la parte de cada texto con la caja de los dos globos.
     #[track_caller]
     fn check(&self, name: &str, width: f32, quality: MaskQuality) {
+        let whole = self.whole(width);
+        self.check_with(name, width, (quality, 0.95, 0.0), |_, texts| {
+            Scene::new(drawing(), &whole, texts, Some(self.container))
+        });
+    }
+
+    /// Lo mismo en la escena que da `scene` para cada texto y el otro. La referencia corta
+    /// el cuello por la mitad. Como su anchura es constante, vale cualquier corte que no
+    /// entre en el otro globo más de `depth`, ni nunca en la caja de su texto.
+    #[track_caller]
+    fn check_with(
+        &self,
+        name: &str,
+        width: f32,
+        (quality, iou, depth): (MaskQuality, f64, f32),
+        scene: impl Fn(usize, &[[f32; 4]]) -> Scene,
+    ) {
         for index in [0, 1] {
             let (own, other) = (self.centers[index], self.centers[1 - index]);
-            let texts = [self.texts[index], self.texts[1 - index]];
-            let scene = Scene::new(drawing(), &self.whole(width), &texts, Some(self.container));
+            let scene = scene(index, &[self.texts[index], self.texts[1 - index]]);
             let half = move |x: f32, y: f32| {
                 let (dx, dy) = (other.0 - own.0, other.1 - own.1);
                 let (x, y) = (x - (own.0 + other.0) / 2.0, y - (own.1 + other.1) / 2.0);
                 (x * dx + y * dy) / dx.hypot(dy)
             };
             let (part, neck) = (oval(own, self.radii), self.neck(width));
-            let truth: Shape = Box::new(move |x, y| part(x, y).min(neck(x, y)).max(half(x, y)));
+            // Lo de fuera de la caja no cuenta.
+            let [x, y, width, height] = scene.container.unwrap();
+            let (rx, ry) = (width / 2.0, height / 2.0);
+            let limit = rectangle((x + rx, y + ry), (rx, ry), 0.0, 0.0);
+            let truth: Shape = Box::new(move |x, y| {
+                let part = part(x, y).min(neck(x, y));
+                part.max(half(x, y)).max(limit(x, y))
+            });
             let (own_oval, other_oval) = (oval(own, self.radii), oval(other, self.radii));
             let neck = self.neck(width);
-            let allowed: Shape =
-                Box::new(move |x, y| own_oval(x, y).min(neck(x, y).max(-other_oval(x, y))));
+            let [x, y, width, height] = self.texts[1 - index];
+            let (rx, ry) = (width / 2.0, height / 2.0);
+            let text = rectangle((x + rx, y + ry), (rx, ry), 0.0, 0.0);
+            let allowed: Shape = Box::new(move |x, y| {
+                let neck = neck(x, y).max(-depth - other_oval(x, y));
+                own_oval(x, y).min(neck).max(-text(x, y))
+            });
             let name = format!("{name}, texto {index}");
-            assert_within(&name, &scene, &truth, &allowed, quality, 0.95);
+            assert_within(&name, &scene, &truth, &allowed, quality, iou);
         }
     }
 }
@@ -430,38 +473,382 @@ fn balloons_joined_by_a_narrow_neck_are_split_in_any_direction() {
     Pair::DIAGONAL.check("unidos en diagonal", 14.0, Usable);
 }
 
+/// Entre dos textos, en un grupo cerrado y sin dibujo, el corte cae sobre fondo liso.
+/// Con la caja de cada globo, el otro está fuera de la ventana.
 #[test]
-fn a_wide_neck_is_doubtful() {
-    Pair::HORIZONTAL.check("cuello ancho", 70.0, Provisional);
-    Pair::VERTICAL.check("cuello ancho en vertical", 58.0, Provisional);
+fn balloons_joined_by_a_wide_neck_are_split_in_any_direction() {
+    // En diagonal, el corte de un paso ancho puede estar en cualquiera de sus extremos y
+    // la referencia lo pone en la mitad. Con los globos más lejos, aún se apartan más.
+    let diagonal = Pair {
+        centers: [(146.0, 102.0), (250.0, 192.0)],
+        texts: [[116.0, 77.0, 60.0, 50.0], [220.0, 167.0, 60.0, 50.0]],
+        container: [78.0, 39.0, 240.0, 216.0],
+        ..Pair::DIAGONAL
+    };
+    for (side, pair, iou, depth) in [
+        ("horizontal", Pair::HORIZONTAL, 0.97, 2.0),
+        ("vertical", Pair::VERTICAL, 0.97, 2.0),
+        ("diagonal", diagonal, 0.82, 32.0),
+    ] {
+        for part in [0.32, 0.45, 0.6, 0.76] {
+            let width = pair.part(part);
+            let whole = pair.whole(width);
+            let name = format!("{side}, cuello de {part}");
+            for (line, fill) in [(0, 255), (255, 10)] {
+                // La boca del otro globo es ancha y el corte puede entrar un poco en ella.
+                let expected = (Usable, iou, depth);
+                let name = format!("{name}, fondo {fill}");
+                pair.check_with(&name, width, expected, |_, texts| {
+                    let container = Some(pair.container);
+                    Scene::colored(drawing(), &whole, texts, container, line, fill)
+                });
+                let name = format!("{name}, caja propia");
+                pair.check_with(&name, width, expected, |index, texts| {
+                    let container = Some(pair.own_box(index));
+                    Scene::colored(drawing(), &whole, texts, container, line, fill)
+                });
+            }
+        }
+    }
 }
 
-/// A cada lado del cuello claro (30 %) y del globo compartido (80 %).
+/// Con el otro globo abierto hasta el borde de la página no hay un grupo: solo vale el
+/// cuello claro.
+#[test]
+fn a_wide_neck_is_doubtful_if_the_group_is_open() {
+    let pair = Pair::HORIZONTAL;
+    for (part, quality) in [(0.28, Usable), (0.36, Provisional), (0.7, Provisional)] {
+        let whole = pair.whole(pair.part(part));
+        // Con la caja de los dos, el otro texto está en la ventana.
+        for (index, container) in [0, 1].into_iter().flat_map(|index| {
+            let containers = [pair.own_box(index), pair.container];
+            containers.map(|container| (index, container))
+        }) {
+            let texts = [pair.texts[index], pair.texts[1 - index]];
+            let mut scene = Scene::new(drawing(), &whole, &texts, Some(container));
+            let other = pair.centers[1 - index];
+            let edge = if index == 0 { SIZE.0 as f32 } else { 0.0 };
+            // Por debajo del otro texto.
+            let gap = band((other.0, 205.0), (edge, 205.0), 16.0);
+            scene.canvas = scene.canvas.paint(&interior(&gap), &[255]);
+            let found = scene.found().unwrap();
+            assert_eq!(found.quality, quality, "cuello de {part}, texto {index}");
+        }
+    }
+}
+
+/// A cada lado del globo compartido (80 %). El del cuello claro (30 %) solo se nota si el
+/// grupo está abierto.
 #[test]
 fn the_width_of_the_neck_decides() {
     for pair in [Pair::HORIZONTAL, Pair::VERTICAL] {
-        let height = 2.0 * pair.radii.1;
-        pair.check("cuello del 28 %", 0.28 * height, Usable);
-        pair.check("cuello del 36 %", 0.36 * height, Provisional);
+        for part in [0.28, 0.36] {
+            pair.check(&format!("cuello de {part}"), pair.part(part), Usable);
+        }
     }
     let pair = Pair::HORIZONTAL;
-    let height = 2.0 * pair.radii.1;
-    pair.check("cuello del 76 %", 0.76 * height, Provisional);
-    let whole = pair.whole(0.84 * height);
+    pair.check("cuello del 76 %", pair.part(0.76), Usable);
+    let whole = pair.whole(pair.part(0.84));
     let scene = Scene::new(drawing(), &whole, &pair.texts, Some(pair.container));
     assert_found("cuello del 84 %", &scene, &whole, Usable, 0.98);
 }
 
+#[test]
+fn three_balloons_in_a_row_are_split_at_wide_necks() {
+    let (centers, radii) = ([70.0, 200.0, 330.0], (54.0, 62.0));
+    let center = |index: usize| (centers[index], 150.0);
+    let text = |index: usize| [centers[index] - 26.0, 124.0, 52.0, 52.0];
+    for part in [0.35, 0.5, 0.7] {
+        let necks = || band(center(0), center(2), part * 2.0 * radii.0);
+        let ovals = [0, 1, 2].map(|index| oval(center(index), radii));
+        let shape = joined(ovals.into_iter().chain([necks()]).collect());
+        for order in [[0, 1, 2], [1, 2, 0], [2, 0, 1]] {
+            let container = Some(box_of(center(order[0]), radii));
+            let scene = Scene::new(drawing(), &shape, &order.map(text), container);
+            let others = || joined(order[1..].iter().map(|&i| oval(center(i), radii)).collect());
+            let (own, necks, others) = (oval(center(order[0]), radii), necks(), others());
+            let allowed: Shape = Box::new(move |x, y| {
+                let near = (x - centers[order[0]]).abs() - 76.0;
+                own(x, y).min(necks(x, y).max(-others(x, y)).max(near))
+            });
+            let own = oval(center(order[0]), radii);
+            let name = format!("cadena con cuellos de {part}, texto {}", order[0]);
+            assert_within(&name, &scene, &own, &allowed, Usable, 0.90);
+        }
+    }
+}
+
+/// Los rabillos salen de la caja del detector y no impiden el corte.
+#[test]
+fn joined_balloons_with_tails_are_split() {
+    let pair = Pair::HORIZONTAL;
+    let width = pair.part(0.5);
+    let tails = || {
+        let down = tail((100.0, 205.0), (60.0, 275.0), 36.0);
+        joined(vec![down, tail((300.0, 95.0), (345.0, 25.0), 36.0)])
+    };
+    let whole = joined(vec![pair.whole(width), tails()]);
+    for index in [0, 1] {
+        let texts = [pair.texts[index], pair.texts[1 - index]];
+        let scene = Scene::new(drawing(), &whole, &texts, Some(pair.own_box(index)));
+        let own = || oval(pair.centers[index], pair.radii);
+        let other = oval(pair.centers[1 - index], pair.radii);
+        let (inside, neck, tails) = (own(), pair.neck(width), tails());
+        let allowed: Shape = Box::new(move |x, y| {
+            let joined = neck(x, y).min(tails(x, y));
+            inside(x, y).min(joined.max(-other(x, y)))
+        });
+        let name = format!("con rabillo, texto {index}");
+        assert_within(&name, &scene, &own(), &allowed, Usable, 0.90);
+    }
+}
+
+/// Dos globos con la línea del segundo rota hacia unas rayas que llegan a la página.
+#[test]
+fn a_group_with_a_broken_balloon_is_provisional() {
+    let pair = Pair::HORIZONTAL;
+    let whole = pair.whole(pair.part(0.5));
+    let stripes = Layer::new(SIZE.0, SIZE.1, |x, y| (x + y / 2.0).rem_euclid(32.0) < 2.0);
+    for broken in [0, 1] {
+        let canvas = Canvas::new(SIZE, &[255]).paint(&stripes, &[0]);
+        for index in [0, 1] {
+            let texts = [pair.texts[index], pair.texts[1 - index]];
+            let container = Some(pair.own_box(index));
+            let mut scene = Scene::new(canvas.clone(), &whole, &texts, container);
+            let center = pair.centers[broken].0;
+            let gap = Layer::new(SIZE.0, SIZE.1, |x, y| {
+                let on_the_line = (-1.0..STROKE + 1.0).contains(&whole(x, y));
+                on_the_line && y > 150.0 && (x - center).abs() < 15.0
+            });
+            scene.canvas = scene.canvas.paint(&gap, &[255]);
+            let found = scene.found().unwrap();
+            let name = format!("roto el {broken}, texto {index}");
+            assert_eq!(found.quality, Provisional, "{name}");
+        }
+    }
+}
+
+/// Una viñeta blanca cerrada parece un grupo. La distingue el dibujo.
+#[test]
+fn two_texts_in_a_panel_with_a_drawing_are_not_a_group() {
+    let panel = rectangle((200.0, 150.0), (180.0, 130.0), 0.0, 0.0);
+    let texts = [[60.0, 60.0, 80.0, 60.0], [260.0, 60.0, 80.0, 60.0]];
+    for (radius, quality) in [(20.0, Usable), (50.0, Provisional)] {
+        for index in [0, 1] {
+            let [x, y, width, height] = texts[index];
+            let container = Some([x - 14.0, y - 14.0, width + 28.0, height + 28.0]);
+            let texts = [texts[index], texts[1 - index]];
+            let mut scene = Scene::new(drawing(), &panel, &texts, container);
+            let figure = oval((200.0, 215.0), (radius, radius));
+            scene.canvas = scene.canvas.paint(&interior(&figure), &[90]);
+            let found = scene.found().unwrap();
+            assert_eq!(found.quality, quality, "figura de {radius}, texto {index}");
+        }
+    }
+}
+
+/// La caja del otro texto cruza el cuello ancho.
+#[test]
+fn a_wide_cut_through_a_text_is_not_valid() {
+    let pair = Pair::HORIZONTAL;
+    let whole = pair.whole(pair.part(0.5));
+    let mut scene = Scene::new(drawing(), &whole, &pair.texts, Some(pair.own_box(0)));
+    assert_eq!(scene.found().unwrap().quality, Usable);
+    scene.others = vec![[165.0, 115.0, 160.0, 70.0]];
+    assert_eq!(scene.found().unwrap().quality, Provisional);
+}
+
+/// En un grupo, un hueco sin texto unido por un paso ancho sigue siendo una duda.
+#[test]
+fn a_lobe_without_text_in_a_group_is_doubtful() {
+    let pair = Pair::HORIZONTAL;
+    let lobe = (pair.centers[0].0, 255.0);
+    for (width, has_text, quality) in [
+        (16.0, false, Usable),
+        (30.0, false, Provisional),
+        (30.0, true, Usable),
+    ] {
+        let shape = joined(vec![
+            pair.whole(pair.part(0.5)),
+            oval(lobe, (60.0, 30.0)),
+            band(pair.centers[0], lobe, width),
+        ]);
+        let mut scene = Scene::new(drawing(), &shape, &pair.texts, Some(pair.own_box(0)));
+        if has_text {
+            scene.others.push([lobe.0 - 25.0, 242.0, 50.0, 26.0]);
+        }
+        let found = scene.found().unwrap();
+        let name = format!("lóbulo con cuello de {width}, con texto: {has_text}");
+        assert_eq!(found.quality, quality, "{name}");
+    }
+}
+
+/// El borde de la página corta uno de los dos globos.
+#[test]
+fn a_group_that_touches_the_page_is_not_closed() {
+    let pair = Pair::HORIZONTAL;
+    for (moved, quality) in [(20.0, Usable), (40.0, Provisional)] {
+        let (centers, radii) = ([(110.0 - moved, 150.0), (290.0 - moved, 150.0)], pair.radii);
+        let shape = joined(vec![
+            oval(centers[0], radii),
+            oval(centers[1], radii),
+            band(centers[0], centers[1], pair.part(0.5)),
+        ]);
+        let text = |index: usize| [centers[index].0 - 30.0, 120.0, 60.0, 60.0];
+        for index in [0, 1] {
+            let [x, y, width, height] = box_of(centers[index], radii);
+            let container = Some([x.max(0.0), y, width + x.min(0.0), height]);
+            let texts = [text(index), text(1 - index)];
+            let scene = Scene::new(drawing(), &shape, &texts, container);
+            let found = scene.found().unwrap();
+            assert_eq!(found.quality, quality, "a {moved}, texto {index}");
+        }
+    }
+}
+
+/// El fondo se escapa a una casilla blanca cerrada. Sin otro texto en ella no es un
+/// grupo, aunque haya uno en otra parte o el mismo tenga dos cajas.
+#[test]
+fn a_leak_with_a_single_text_is_not_a_group() {
+    for (name, other) in [
+        ("texto lejano", [20.0, 250.0, 40.0, 30.0]),
+        ("caja repetida", [154.0, 109.0, 92.0, 82.0]),
+    ] {
+        let mut scene = broken(white_cell(), 34.0, -0.7);
+        scene.others = vec![other];
+        // La casilla se ve entera con las dos cajas.
+        for container in [[70.0, 50.0, 260.0, 200.0], BOX] {
+            scene.container = Some(container);
+            let found = scene.found().unwrap();
+            assert_eq!(found.quality, Provisional, "{name}");
+        }
+    }
+}
+
+/// Un globo unido a un rectángulo de `side` píxeles de lado con `count` textos.
+fn beside_a_large_one(side: u32, count: u32) -> MaskQuality {
+    let page = (side + 400, side + 40);
+    let is_in = |value: u32, start: u32, length: u32| (start..start + length).contains(&value);
+    let is_open = |x: u32, y: u32, line: u32| {
+        let small = is_in(x, 20 - line, 200 + 2 * line) && is_in(y, 20 - line, 200 + 2 * line);
+        let neck = is_in(x, 200, 100) && is_in(y, 70 - line, 100 + 2 * line);
+        let large = is_in(x, 260 - line, side + 2 * line) && is_in(y, 20 - line, side + 2 * line);
+        small || neck || large
+    };
+    let data: Vec<u8> = (0..page.0 * page.1)
+        .map(|i| (i % page.0, i / page.0))
+        .map(|(x, y)| match (is_open(x, y, 0), is_open(x, y, 3)) {
+            (true, _) => 255,
+            (_, true) => 0,
+            _ => 120,
+        })
+        .collect();
+    let size = PixelSize::new(page.0, page.1).unwrap();
+    let image = ImageView::new(size, PixelFormat::Gray8, &data).unwrap();
+    let others: Vec<Rect> = (0..count)
+        .map(|i| (320 + i % 5 * 50, 60 + i / 5 * 50))
+        .map(|(x, y)| rect([x as f32, y as f32, 30.0, 30.0]))
+        .collect();
+    let input = BubbleSegmentInput {
+        other_text_boxes: &others,
+        ..input(
+            image,
+            [80.0, 80.0, 80.0, 80.0],
+            Some([17.0, 17.0, 206.0, 206.0]),
+        )
+    };
+    let found = ClassicBubbleSegmenter.segment(&input).unwrap();
+    found.unwrap().quality
+}
+
+/// Un grupo no pasa del área máxima de un globo ni tiene miles de textos.
+#[test]
+fn a_group_that_is_too_large_is_provisional() {
+    assert_eq!(beside_a_large_one(600, 1), Usable);
+    assert_eq!(beside_a_large_one(4000, 1), Provisional);
+    assert_eq!(beside_a_large_one(600, 16), Usable);
+    assert_eq!(beside_a_large_one(600, 17), Provisional);
+}
+
+/// Dos globos unidos al azar: una máscara apta no tiene nada de fuera ni letras del otro.
+#[test]
+fn a_cut_never_takes_anything_from_outside() {
+    let mut state = 2027_u64;
+    let mut random = |from: f32, to: f32| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        from + (to - from) * ((state >> 40) as f32 / (1_u32 << 24) as f32)
+    };
+    let mut usable = 0;
+    for case in 0..30 {
+        let radii = [0, 1].map(|_| (random(45.0, 72.0), random(42.0, 72.0)));
+        let turn = random(-0.5, 0.5);
+        let (sin, cos) = turn.sin_cos();
+        let away = radii[0].0 + radii[1].0 + random(4.0, 14.0);
+        let first = (200.0 - away * cos / 2.0, 150.0 - away * sin / 2.0);
+        let centers = [first, (first.0 + away * cos, first.1 + away * sin)];
+        let narrowest = [radii[0].0, radii[0].1, radii[1].0, radii[1].1];
+        let narrowest = 2.0 * narrowest.into_iter().fold(f32::MAX, f32::min);
+        let width = random(0.1, 0.78) * narrowest;
+        let is_box = case % 4 == 3;
+        let balloon = |index: usize| match is_box && index == 0 {
+            true => rectangle(centers[0], radii[0], 0.0, 14.0),
+            false => oval(centers[index], radii[index]),
+        };
+        let neck = || band(centers[0], centers[1], width);
+        let whole = joined(vec![balloon(0), balloon(1), neck()]);
+        let (line, fill) = if case % 5 == 4 { (255, 5) } else { (0, 255) };
+        let paper = Canvas::new(SIZE, &[fill]);
+        let canvas = match case % 3 {
+            0 => drawing(),
+            1 => paper.paint(&tone(6.0, 1.7), &[line]),
+            _ => {
+                let stripes = Layer::new(SIZE.0, SIZE.1, |x, y| (x + y).rem_euclid(23.0) < 2.0);
+                paper.paint(&stripes, &[line])
+            }
+        };
+        let text = |index: usize| {
+            let (center, radii) = (centers[index], radii[index]);
+            let (width, height) = (radii.0 * 0.95, radii.1 * 0.95);
+            [
+                center.0 - width / 2.0,
+                center.1 - height / 2.0,
+                width,
+                height,
+            ]
+        };
+        for index in [0, 1] {
+            let [x, y, width, height] = box_of(centers[index], radii[index]);
+            let (dx, dy) = (random(-4.0, 4.0), random(-4.0, 4.0));
+            let container = Some([x + dx, y + dy, width, height]);
+            let texts = [text(index), text(1 - index)];
+            let scene = Scene::colored(canvas.clone(), &whole, &texts, container, line, fill);
+            let found = scene.found().unwrap();
+            if found.quality != Usable {
+                continue;
+            }
+            usable += 1;
+            let name = format!("caso {case}, texto {index}");
+            assert_eq!(score(&found, &interior(&whole)).outside, 0, "{name}");
+            let other = letters(text(1 - index));
+            let taken = other.level.iter().enumerate().filter(|&(i, &level)| {
+                let (x, y) = ((i % SIZE.0) as u32, (i / SIZE.0) as u32);
+                level > 0.0 && found.mask.is_set_at_page(PixelPoint { x, y })
+            });
+            assert_eq!(taken.count(), 0, "{name}");
+        }
+    }
+    // Si casi ninguna es apta, no se ha comprobado nada.
+    assert!(usable >= 50, "{usable}");
+}
+
 /// Dos pasos separados, con dibujo entre ellos.
 #[test]
-fn balloons_joined_by_two_necks_are_split_or_doubtful() {
+fn balloons_joined_by_two_necks_are_split() {
     let (centers, radii) = ([(110.0, 150.0), (290.0, 150.0)], (80.0, 100.0));
     let texts = [[75.0, 110.0, 70.0, 80.0], [255.0, 110.0, 70.0, 80.0]];
-    for (width, away, quality) in [
-        (10.0, 60.0, Usable),
-        (30.0, 45.0, Usable),
-        (55.0, 50.0, Provisional),
-    ] {
+    for (width, away) in [(10.0, 60.0), (30.0, 45.0), (55.0, 50.0)] {
         let necks = || {
             let neck = |y: f32| band((centers[0].0, y), (centers[1].0, y), width);
             joined(vec![neck(150.0 - away), neck(150.0 + away)])
@@ -480,7 +867,7 @@ fn balloons_joined_by_two_necks_are_split_or_doubtful() {
             let allowed: Shape = Box::new(move |x, y| own(x, y).min(necks(x, y).max(-other(x, y))));
             let own = oval(centers[index], radii);
             let name = format!("dos pasos de {width}, texto {index}");
-            assert_within(&name, &scene, &own, &allowed, quality, 0.90);
+            assert_within(&name, &scene, &own, &allowed, Usable, 0.90);
         }
     }
 }
@@ -742,6 +1129,25 @@ fn a_white_cell_as_wide_as_the_gap_can_leak() {
     let (all, drawn) = leaked(&scene, &found);
     assert!(all <= 2400, "{all}");
     assert_eq!(drawn, 0);
+}
+
+/// Alcance decidido por el usuario el 2027-01-01: con dos textos en el globo es un grupo,
+/// y una línea rota hacia una casilla blanca cerrada no impide que sea apto. Lo que entra
+/// es papel y no pasa de la caja.
+#[test]
+fn a_broken_balloon_with_two_texts_can_take_white_paper_from_a_cell() {
+    let halves = [[150.0, 105.0, 46.0, 90.0], [204.0, 105.0, 46.0, 90.0]];
+    for (texts, quality) in [(&halves[..], Usable), (&halves[..1], Provisional)] {
+        let mut scene = broken(white_cell(), 34.0, -0.7);
+        scene.region = texts[0];
+        scene.others = texts[1..].to_vec();
+        let found = scene.found().unwrap();
+        assert_eq!(found.quality, quality, "{} textos", texts.len());
+        // Comprueba también que no sale de la caja.
+        let (all, drawn) = leaked(&scene, &found);
+        assert!((1..=2400).contains(&all), "{all}");
+        assert_eq!(drawn, 0);
+    }
 }
 
 /// Más allá de la página no hay globo: la línea pegada a su borde no está rota.
@@ -1258,7 +1664,7 @@ fn find(
     ClassicBubbleSegmenter.segment(&input(image, region, container))
 }
 
-fn input(
+pub(super) fn input(
     image: ImageView<'_>,
     region: [f32; 4],
     container: Option<[f32; 4]>,
@@ -1417,6 +1823,8 @@ fn the_version_identifies_the_result() {
         (6, true, Some([10.0, 14.0, 212.0, 112.0])),
         (0, false, None),
         (6, false, Some([12.0, 17.0, 100.0, 90.0])),
+        // El otro globo está fuera de la ventana.
+        (24, false, Some([12.0, 17.0, 100.0, 90.0])),
     ] {
         let level = |x: u32, y: u32| {
             let is_dot = dots && x % 7 < 2 && y % 7 < 2;
@@ -1513,7 +1921,7 @@ fn the_version_identifies_the_result() {
     assert_eq!(
         qualities,
         [
-            true, false, true, true, true, false, true, true, false, true
+            true, true, true, true, true, true, false, true, true, false, true
         ]
     );
     assert_eq!(
@@ -1522,8 +1930,8 @@ fn the_version_identifies_the_result() {
             format!("{:x}", hasher.finalize()).as_str()
         ),
         (
-            "1",
-            "5a38b75eb7e2c68ca1e1fbb595af3200c9083a9d0e665033069322777f1fe454"
+            "2",
+            "8ee96e274525aebb545cc5c3f82fc1121d8004deea3dd2162520d3a3162465fe"
         )
     );
 }

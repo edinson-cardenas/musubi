@@ -4,7 +4,7 @@ use super::region::{MAX_SPECK, Region, fill_holes, largest_start};
 use super::{MAX_DRAWING, Window};
 use crate::raster::components::Pieces;
 use crate::raster::flood::flood;
-use crate::raster::window::{closed, window_sums};
+use crate::raster::window::{closed, opened};
 
 /// Mitad de la anchura del contorno más grueso que se reconoce con el globo a los
 /// dos lados, en píxeles.
@@ -29,12 +29,7 @@ pub(super) fn finish(mut mask: Vec<bool>, window: &Window) -> Option<(Vec<bool>,
             (limit.left..limit.right).contains(&x) && (limit.top..limit.bottom).contains(&y);
         *set &= inside;
     }
-    let mut solid = vec![false; mask.len()];
-    let missing = |index: usize| (!mask[index]).then_some(1);
-    window_sums(size, 1, missing, |i, _, count| solid[i] = count == 0);
-    let kept = |index: usize| solid[index].then_some(1);
-    window_sums(size, 1, kept, |i, _, count| mask[i] = count > 0);
-    drop(solid);
+    let mask = opened(mask, size, 1);
 
     // Sin los salientes, algún trozo puede haberse quedado suelto.
     let start = largest_start(|index| mask[index], window)?;

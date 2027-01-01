@@ -470,7 +470,7 @@ fn panels_are_numbered_and_each_region_goes_to_its_own() {
 fn finding_the_same_again_changes_nothing() {
     let mut desk = Desk::completed();
     let before = desk.project.page(desk.page).unwrap();
-    let report = desk.repeat(&[StageKind::Detect, StageKind::PanelsOrder], "2");
+    let report = desk.repeat(&[StageKind::Detect, StageKind::PanelsOrder], "otra");
     assert_eq!((report.executed, report.failed), (2, 0));
     let calls = [(StageKind::Detect, 1), (StageKind::PanelsOrder, 1)];
     assert_eq!(desk.vision.take(), BTreeMap::from(calls));
@@ -479,7 +479,7 @@ fn finding_the_same_again_changes_nothing() {
     assert_eq!(after.1.page(desk.page), before.1.page(desk.page));
 
     // Lo mismo con los tipos.
-    let report = desk.repeat(&[StageKind::Classify], "2");
+    let report = desk.repeat(&[StageKind::Classify], "otra");
     assert_eq!(report.executed, 3);
     assert_eq!(desk.content(), before.0);
     desk.vision.take();
@@ -507,7 +507,7 @@ fn overlapping_panels_are_told_apart() {
         assert_eq!(panel(&desk, SOUND), Some(left));
         let automatic = is_left.then_some(left);
         assert_eq!(panel(&desk, text), automatic);
-        desk.repeat(&STAGES, "2");
+        desk.repeat(&STAGES, "otra");
         assert_eq!(panel(&desk, text), automatic);
 
         // El editor decide, y ninguna repetición lo cambia.
@@ -544,7 +544,7 @@ fn detecting_again_keeps_the_order_given_by_the_panels() {
     let order = desk.ids([foot, top, LOOSE]);
     assert_eq!(desk.region_order(), order);
     let before = desk.content();
-    for (version, confidence) in [("2", 0.9), ("3", 0.8)] {
+    for (version, confidence) in [("otra", 0.9), ("otra-2", 0.8)] {
         let mut boxes = desk.vision.boxes.lock().unwrap();
         for found in boxes.iter_mut() {
             found.confidence = Confidence::new(confidence).unwrap();
@@ -573,7 +573,7 @@ fn a_manual_order_survives_repeating_every_stage() {
     assert_eq!(panels, [PANEL_C, PANEL_A, PANEL_B].map(boxed));
     assert_eq!(desk.region_order(), [loose, sound, speech]);
 
-    for version in ["2", "3"] {
+    for version in ["otra", "otra-2"] {
         let report = desk.repeat(&STAGES, version);
         assert_eq!((report.failed, report.blocked), (0, 0));
         assert_eq!(desk.panel_order(), panels);
@@ -585,7 +585,7 @@ fn a_manual_order_survives_repeating_every_stage() {
     boxes[3].bbox = boxed(extra);
     boxes.push(page_boxes(0.9, false)[3]);
     *desk.vision.boxes.lock().unwrap() = boxes;
-    desk.repeat(&STAGES, "4");
+    desk.repeat(&STAGES, "otra-3");
     let new = desk.at(extra).id();
     assert_eq!(desk.region_order(), [new, loose, sound, speech]);
     assert_eq!(desk.at(extra).panel_id().value(), Some(&c));
@@ -632,7 +632,7 @@ fn a_dismissed_panel_does_not_come_back_until_it_is_restored() {
         panels.iter().any(|panel| panel.id() == dismissed)
     };
     desk.command(&EditorialCommand::ArchivePanel(dismissed));
-    for version in ["2", "3"] {
+    for version in ["otra", "otra-2"] {
         desk.repeat(&STAGES, version);
         assert_eq!(desk.panel_order(), [PANEL_A, PANEL_C].map(boxed));
         assert!(!has_it(&desk));
@@ -720,7 +720,7 @@ fn a_panel_of_the_editor_that_is_split_is_a_conflict() {
     let before = desk.content().panels;
     let halves = [[0.0, 150.0, 100.0, 100.0], [100.0, 150.0, 100.0, 100.0]];
     *desk.vision.panels.lock().unwrap() = vec![PANEL_A, PANEL_B, halves[0], halves[1]];
-    for version in ["2", "3"] {
+    for version in ["otra", "otra-2"] {
         assert_eq!(desk.repeat(&[StageKind::PanelsOrder], version).failed, 0);
         assert_eq!(desk.content().panels, before);
         let conflicts = desk.project.conflicts(desk.page).unwrap().0.panels;
@@ -800,7 +800,7 @@ fn the_order_waits_for_the_detection_only_if_there_was_one() {
 
     desk.vision.detection_fails.store(true, Ordering::SeqCst);
     let before = desk.content();
-    let report = desk.repeat(&[StageKind::Detect, StageKind::PanelsOrder], "2");
+    let report = desk.repeat(&[StageKind::Detect, StageKind::PanelsOrder], "otra");
     assert_eq!((report.failed, report.executed), (1, 0));
     let order = UnitKey::new(StageKind::PanelsOrder, UnitScope::Page(desk.page));
     assert_eq!(report.outcome_for(&order), Some(UnitOutcome::Blocked));
@@ -821,7 +821,7 @@ fn each_region_is_classified_with_what_was_found_in_it() {
             .push((SOUND, RegionKind::BackgroundText, false));
     });
     // El trabajo de `completed_with` ya se olvidó: se repite solo el tipo.
-    desk.repeat(&[StageKind::Classify], "2");
+    desk.repeat(&[StageKind::Classify], "otra");
     let [speech, sound, _] = desk.ids(BOXES);
     let expected = Request {
         region: speech,
@@ -923,7 +923,7 @@ fn a_region_of_the_editor_does_not_wait_for_a_detection_that_never_was() {
         desk.vision.detection_fails.store(false, Ordering::SeqCst);
         assert_eq!(desk.run().failed, 0);
         desk.vision.detection_fails.store(true, Ordering::SeqCst);
-        let report = desk.repeat(&[StageKind::Detect, StageKind::Classify], "2");
+        let report = desk.repeat(&[StageKind::Detect, StageKind::Classify], "otra");
         assert_eq!(report.outcome_for(&classify), Some(UnitOutcome::Blocked));
     }
 }
@@ -935,13 +935,13 @@ fn a_new_detection_repeats_the_kinds_only_if_it_changed() {
     let mut desk = Desk::completed();
     let speech = desk.at(SPEECH).id();
     let detect = [StageKind::Detect];
-    desk.repeat(&detect, "2");
+    desk.repeat(&detect, "otra");
     let only_detection = BTreeMap::from([(StageKind::Detect, 1)]);
     assert_eq!(desk.vision.take(), only_detection);
 
     *desk.vision.boxes.lock().unwrap() = page_boxes(0.8, false);
     let before = desk.content();
-    desk.repeat(&detect, "3");
+    desk.repeat(&detect, "otra-2");
     let mut with_kinds = only_detection.clone();
     with_kinds.insert(StageKind::BubbleSeg, 3);
     with_kinds.insert(StageKind::Classify, 3);
@@ -953,7 +953,7 @@ fn a_new_detection_repeats_the_kinds_only_if_it_changed() {
     assert_eq!(kinds(&desk.content()), kinds(&before));
 
     *desk.vision.boxes.lock().unwrap() = page_boxes(0.8, true);
-    desk.repeat(&detect, "4");
+    desk.repeat(&detect, "otra-3");
     assert_eq!(desk.vision.take(), with_kinds);
     assert_eq!(desk.doubt(speech), (true, 0));
     // La clasificación efectiva solo se repite si cambia el tipo o la duda.
@@ -977,7 +977,7 @@ fn the_kind_of_the_editor_is_never_replaced() {
             .lock()
             .unwrap()
             .push((SPEECH, RegionKind::ThoughtBubble, true));
-        for version in ["2", "3"] {
+        for version in ["otra", "otra-2"] {
             assert_eq!(desk.repeat(&STAGES, version).failed, 0);
             assert_eq!(desk.at(SPEECH).kind(), &decided, "{edit:?}");
             assert_eq!(desk.vision.take()[&StageKind::Classify], 2);
@@ -1011,7 +1011,7 @@ fn proposals_that_the_editor_must_make_are_rejected() {
         .push((SPEECH, RegionKind::Ignore, false));
     // Una viñeta que sale de la página.
     *desk.vision.panels.lock().unwrap() = vec![PANEL_A, [150.0, 0.0, 60.0, 100.0]];
-    let report = desk.repeat(&[StageKind::Classify, StageKind::PanelsOrder], "2");
+    let report = desk.repeat(&[StageKind::Classify, StageKind::PanelsOrder], "otra");
     assert_eq!((report.failed, report.executed, report.blocked), (2, 2, 1));
     assert_eq!(desk.content(), before);
 }
@@ -1153,7 +1153,7 @@ fn a_failed_classification_keeps_the_last_doubt() {
         .lock()
         .unwrap()
         .push((SPEECH, RegionKind::Ignore, false));
-    assert_eq!(desk.repeat(&[StageKind::Classify], "2").failed, 1);
+    assert_eq!(desk.repeat(&[StageKind::Classify], "otra").failed, 1);
     assert_eq!(desk.doubt(id), (true, 0));
 }
 
@@ -1179,7 +1179,7 @@ fn a_region_is_only_cleanable_with_everything_current() {
     let config = desk.config.clone();
     for stage in STAGES {
         desk.config
-            .set_version(StageVersion::new(stage, "2", "", "", ""));
+            .set_version(StageVersion::new(stage, "otra", "", "", ""));
         let expected = usize::from(stage == StageKind::PanelsOrder);
         assert_eq!(cleanable(&desk), expected, "{stage:?}");
         desk.config = config.clone();
@@ -1208,7 +1208,7 @@ fn a_region_is_only_cleanable_with_everything_current() {
     });
     assert_eq!(cleanable(&desk), 0);
     let id = desk.at(SPEECH).id();
-    desk.repeat(&[StageKind::Classify], "2");
+    desk.repeat(&[StageKind::Classify], "otra");
     let quality = desk.vision.request(id).bubble;
     assert_eq!(quality, Some(MaskQuality::Provisional));
     desk.edit(id, RegionEdit::BubbleMask(OptionalFieldEdit::Confirm));
@@ -1275,7 +1275,7 @@ fn the_masks_of_the_editor_do_not_vouch_for_the_box() {
     assert_eq!(desk.doubt(id), (false, 1));
 
     desk.config
-        .set_version(StageVersion::new(StageKind::Detect, "2", "", "", ""));
+        .set_version(StageVersion::new(StageKind::Detect, "otra", "", "", ""));
     assert_eq!(desk.doubt(id), (false, 0));
     desk.edit(id, RegionEdit::Geometry(FieldEdit::Confirm));
     assert_eq!(desk.doubt(id), (false, 1));
@@ -1286,7 +1286,7 @@ fn the_masks_of_the_editor_do_not_vouch_for_the_box() {
 fn the_effective_classification_does_not_touch_the_region() {
     let mut desk = Desk::completed();
     let before = desk.project.page(desk.page).unwrap();
-    let report = desk.repeat(&[StageKind::EffectiveClassification], "2");
+    let report = desk.repeat(&[StageKind::EffectiveClassification], "otra");
     assert_eq!(report.executed, 3);
     let after = desk.project.page(desk.page).unwrap();
     assert_eq!(after.0, before.0);
@@ -1341,7 +1341,7 @@ fn an_edit_during_the_calculation_wins() {
     };
     // La primera región que se clasifica es la primera en orden de lectura.
     *desk.vision.during.lock().unwrap() = Some((StageKind::Classify, Box::new(hook)));
-    let report = desk.repeat(&[StageKind::Classify], "2");
+    let report = desk.repeat(&[StageKind::Classify], "otra");
     assert_eq!(report.failed, 0);
     let region = desk.at(SPEECH);
     assert_eq!(region.kind().value(), &RegionKind::Ignore);
@@ -1361,7 +1361,7 @@ fn an_edit_during_the_calculation_wins() {
         });
     };
     *desk.vision.during.lock().unwrap() = Some((StageKind::PanelsOrder, Box::new(hook)));
-    let report = desk.repeat(&[StageKind::PanelsOrder], "2");
+    let report = desk.repeat(&[StageKind::PanelsOrder], "otra");
     assert_eq!(report.failed, 0);
     assert_eq!(desk.panel_at(drawn).id(), panel);
     assert_eq!(desk.vision.take()[&StageKind::PanelsOrder], 2);
