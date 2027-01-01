@@ -16,6 +16,7 @@ Desde la consola:
 - Detectar globos, textos y viñetas, proponer el tipo y el orden de lectura y leer los textos en japonés o en inglés.
 - Exportar un borrador en PDF, marcado como tal y todavía con el arte original, sin traducir.
 - Exportar las anotaciones de un capítulo.
+- Medir con esas anotaciones el acierto de la detección y la lectura.
 
 En la aplicación:
 

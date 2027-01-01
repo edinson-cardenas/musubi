@@ -26,10 +26,13 @@ type Api = Pick<Backend, "readModels" | "planModels" | "installModels" | "cancel
 
 export class Installer extends Work<InstallStep, "installed" | "cancelled", InstallerState> {
   readonly #backend: Api;
+  readonly #onInstalled: () => void;
 
-  constructor(backend: Api) {
+  /** `onInstalled` olvida lo que se contó por faltar los modelos, que ya no vale. */
+  constructor(backend: Api, onInstalled: () => void) {
     super(IDLE, () => backend.cancelWork());
     this.#backend = backend;
+    this.#onInstalled = onInstalled;
   }
 
   /** Mira si falta algo. Es rápido y no descarga nada. */
@@ -44,7 +47,7 @@ export class Installer extends Work<InstallStep, "installed" | "cancelled", Inst
       const offer = await this.#backend.planModels();
       if (offer?.missing.length === 0) {
         // Se arregló por otro lado.
-        this.conclude({ outcome: "installed", missing: false });
+        this.#installed();
       } else {
         this.conclude({ offer });
       }
@@ -68,13 +71,19 @@ export class Installer extends Work<InstallStep, "installed" | "cancelled", Inst
       const { missing, error } = this.snapshot();
       // Se anuncia al terminar de comprobar, y solo si no queda nada pendiente.
       if (!installed) this.conclude({ outcome: "cancelled" });
-      else if (!missing && error === null) this.conclude({ outcome: "installed" });
+      else if (!missing && error === null) this.#installed();
     });
   }
 
   /** Lo que falta no depende del proyecto. */
   override dismiss(): void {
     if (!this.snapshot().busy) this.set({ error: null, outcome: null });
+  }
+
+  /** Avisa antes de anunciarlo: así no se ven a la vez dos mensajes contrarios. */
+  #installed(): void {
+    this.#onInstalled();
+    this.conclude({ outcome: "installed", missing: false });
   }
 
   async #look(): Promise<void> {

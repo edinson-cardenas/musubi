@@ -32,11 +32,19 @@ pub fn read() -> Result<ModelsView, CommandError> {
 
 /// Lo que se descargará si el usuario acepta, también lo dañado. `None` si se canceló.
 pub fn plan(cancel: &CancellationToken) -> Result<Option<ModelsView>, CommandError> {
-    let missing = folder()?.models_to_install(cancel);
-    Ok(unless_cancelled(missing, cancel)?.map(view))
+    plan_from(&folder()?, cancel)
 }
 
-/// Instala lo que falte o esté dañado. `None` si se canceló.
+fn plan_from(
+    folder: &ModelFolder,
+    cancel: &CancellationToken,
+) -> Result<Option<ModelsView>, CommandError> {
+    let missing = unless_cancelled(folder.models_to_install(cancel))?;
+    // Si se pidió parar, ya no se pregunta nada.
+    Ok(missing.filter(|_| !cancel.is_cancelled()).map(view))
+}
+
+/// Instala lo que falte o esté dañado. `None` si se canceló antes de terminar.
 pub fn install(
     cancel: &CancellationToken,
     on_progress: impl FnMut(InstallStep),
@@ -76,17 +84,14 @@ fn install_from(
             on_progress(step);
         }
     });
-    unless_cancelled(installed, cancel)
+    // Cancelar cuando ya estaba todo no deshace nada: cuenta como instalado.
+    unless_cancelled(installed)
 }
 
 /// Un fallo de verdad se explica aunque se hubiera pedido parar; solo cancelar
 /// de verdad cuenta como cancelación.
-fn unless_cancelled<T>(
-    result: Result<T, InstallError>,
-    cancel: &CancellationToken,
-) -> Result<Option<T>, CommandError> {
+fn unless_cancelled<T>(result: Result<T, InstallError>) -> Result<Option<T>, CommandError> {
     match result {
-        Ok(_) if cancel.is_cancelled() => Ok(None),
         Ok(value) => Ok(Some(value)),
         Err(error) if error.failure() == InstallFailure::Cancelled => Ok(None),
         Err(error) => Err(explain(error)),

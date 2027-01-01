@@ -90,7 +90,7 @@ export function App({ session }: { session: Session }) {
   const importing = useSyncExternalStore(importer.subscribe, importer.snapshot);
   const [detector] = useState(() => new Detector(backend, session));
   const detecting = useSyncExternalStore(detector.subscribe, detector.snapshot);
-  const [installer] = useState(() => new Installer(backend));
+  const [installer] = useState(() => new Installer(backend, () => detector.dismiss()));
   const installing = useSyncExternalStore(installer.subscribe, installer.snapshot);
   /** Pantalla a la que se ha ido. Sin ella, la de entrada del proyecto. */
   const [visited, setVisited] = useState<Screen | null>(null);
@@ -294,11 +294,6 @@ export function App({ session }: { session: Session }) {
     await detector.detect();
     await installer.check();
   };
-  const install = async (accepted: boolean) => {
-    await installer.answer(accepted);
-    // Lo que se contó por faltar los modelos ya no vale.
-    if (installer.snapshot().outcome === "installed") detector.dismiss();
-  };
 
   // El Inicio se lee al entrar en él: al arrancar y al cerrar un proyecto.
   const atHome = project === null;
@@ -494,7 +489,10 @@ export function App({ session }: { session: Session }) {
   ) : installing.progress ? (
     <InstallProgress progress={installing.progress} onCancel={() => installer.cancel()} />
   ) : installing.offer ? (
-    <InstallDialog models={installing.offer} onAnswer={(accepted) => void install(accepted)} />
+    <InstallDialog
+      models={installing.offer}
+      onAnswer={(accepted) => void installer.answer(accepted)}
+    />
   ) : null;
   if (!project) {
     return (

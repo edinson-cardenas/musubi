@@ -232,6 +232,8 @@ fn what_is_missing_is_known_before_downloading_and_counted_while_doing_it() {
     };
     assert_eq!((damaged.id.as_str(), damaged.bytes), ("sample", 3));
     assert!(!folder.verify_models(&cancel, |_| {}).unwrap());
+    folder.install_models(source, &cancel, |_| {}).unwrap();
+    assert_eq!(fs::read(downloads.join("sample")).unwrap(), b"abc");
     fs::write(downloads.join("sample"), b"corto").unwrap();
     assert_eq!(folder.missing_models().unwrap().len(), 1);
 }
@@ -296,6 +298,20 @@ fn only_old_leftovers_are_removed() {
         .collect();
     left.sort();
     assert_eq!(left, [".musubi-model-b", "otro", "sample"]);
+}
+
+/// Consultar lo que falta también limpia, aunque no se llegue a instalar.
+#[test]
+fn asking_what_is_missing_removes_old_leftovers() {
+    let workspace = tempfile::tempdir().unwrap();
+    let (_, downloads) = sample_assets(workspace.path());
+    fs::create_dir(&downloads).unwrap();
+    let old = SystemTime::now() - Duration::from_secs(2 * 60 * 60);
+    let leftover = fs::File::create(downloads.join(".musubi-model-a")).unwrap();
+    leftover.set_modified(old).unwrap();
+    drop(leftover);
+    assert_eq!(folder(workspace.path()).missing_models().unwrap().len(), 1);
+    assert_eq!(fs::read_dir(&downloads).unwrap().count(), 0);
 }
 
 /// Cada fallo dice qué puede hacer el usuario.

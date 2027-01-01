@@ -1458,6 +1458,8 @@ async function stopDetecting(app, { count, models }) {
   await usable(app, "Detectar globos");
   await app.button("Detectar globos");
   await told(app, "el aviso del modelo dañado", "está dañado");
+  // Lo que se dijo al instalarlos ya no vale.
+  assert.equal((await detection(app)).includes("Los modelos están instalados"), false);
   await app.button("Instalar los modelos");
   await app.until("la pregunta", `!!document.querySelector("dialog .licenses")`, 60_000);
   assert.equal(await app.evaluate(`document.querySelectorAll("dialog .licenses li").length`), 1);

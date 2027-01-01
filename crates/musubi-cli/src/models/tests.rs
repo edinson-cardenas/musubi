@@ -7,12 +7,11 @@ use musubi_pipeline::Download;
 
 const GOOD_SHA256: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 
-fn sample_assets(workspace: &Path) -> PathBuf {
-    let downloads = workspace.join("downloads");
-    let data = format!(
+fn entry(id: &str) -> String {
+    format!(
         r#"
 [[model]]
-id = "sample"
+id = "{id}"
 role = "test"
 url = "https://example.invalid/fixture"
 sha256 = "{GOOD_SHA256}"
@@ -22,10 +21,35 @@ license = "Apache-2.0"
 license_url = "https://example.invalid/license"
 optional = false
 "#
+    )
+}
+
+fn sample_assets(workspace: &Path) -> PathBuf {
+    fs::write(workspace.join("manifest.toml"), entry("sample")).unwrap();
+    workspace.join("downloads")
+}
+
+/// La consola cuenta cada recurso, pero no los bytes que van llegando.
+#[test]
+fn install_writes_one_line_per_step() {
+    let workspace = tempfile::tempdir().unwrap();
+    let manifest = workspace.path().join("manifest.toml");
+    fs::write(manifest, entry("absent") + &entry("ready")).unwrap();
+    let downloads = workspace.path().join("downloads");
+    fs::create_dir(&downloads).unwrap();
+    fs::write(downloads.join("ready"), b"abc").unwrap();
+
+    let mut output = Vec::new();
+    super::run(workspace.path(), false, &mut output, || {
+        |_: Download<'_>| Ok(Cursor::new(b"abc"))
+    })
+    .unwrap();
+    assert_eq!(
+        String::from_utf8(output).unwrap(),
+        "absent: descargando (licencia: Apache-2.0)\n\
+         absent: instalado y verificado\n\
+         ready: ya verificado\n"
     );
-    let path = workspace.join("manifest.toml");
-    fs::write(&path, data).unwrap();
-    downloads
 }
 
 #[test]

@@ -94,8 +94,7 @@ fn a_damaged_model_is_told_before_accepting_and_cancelling_does_not_hide_it() {
     cancel.cancel();
     let done = install_from(&folder, good, &cancel, |_| {}).unwrap();
     assert!(done.is_none());
-    let planned = unless_cancelled(folder.models_to_install(&cancel), &cancel);
-    assert!(planned.unwrap().is_none());
+    assert!(plan_from(&folder, &cancel).unwrap().is_none());
 }
 
 #[test]
@@ -140,8 +139,44 @@ fn a_real_failure_is_explained_even_if_cancelling_was_asked_for() {
     let error = install_from(&folder, source, &cancel, |_| {}).unwrap_err();
     assert_eq!(error.code, ErrorCode::Install);
     assert_eq!(error, CommandError::install(InstallFailure::Connection));
-    // Si aun así terminó bien, cuenta como cancelado.
-    assert!(unless_cancelled::<()>(Ok(()), &cancel).unwrap().is_none());
+}
+
+/// Cancelar cuando ya llegó todo no deshace nada.
+#[test]
+fn cancelling_when_everything_has_arrived_counts_as_installed() {
+    let (_directory, folder) = workspace();
+    let cancel = CancellationToken::new();
+    let source = |wanted: Download<'_>| {
+        let end: Body = match wanted.id {
+            "second" => Box::new(CancelsAtEnd(cancel.clone())),
+            _ => Box::new(io::empty()),
+        };
+        Ok(Box::new(good(wanted)?.chain(end)) as Body)
+    };
+    let done = install_from(&folder, source, &cancel, |_| {}).unwrap();
+    assert!(cancel.is_cancelled());
+    assert!(done.is_some());
+    assert!(missing(&folder).unwrap().missing.is_empty());
+}
+
+/// Al comprobar qué falta sí cuenta, aunque ya se sepa: no se debe preguntar nada.
+#[test]
+fn cancelling_while_checking_what_to_install_asks_nothing() {
+    let (_directory, folder) = workspace();
+    let cancel = CancellationToken::new();
+    assert!(plan_from(&folder, &cancel).unwrap().is_some());
+    cancel.cancel();
+    assert!(plan_from(&folder, &cancel).unwrap().is_none());
+}
+
+/// Pide cancelar al terminar la descarga.
+struct CancelsAtEnd(CancellationToken);
+
+impl Read for CancelsAtEnd {
+    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+        self.0.cancel();
+        Ok(0)
+    }
 }
 
 /// La conexión se corta a mitad.
