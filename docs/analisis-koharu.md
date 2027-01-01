@@ -16,7 +16,7 @@ Musubi es de código abierto y quiere que cualquier persona con ganas de trabaja
 |------|------------------------------|-------|
 | Un tamaño de letra común por página | El texto nunca se sale del globo, y el tamaño se fija con la primera aprobación | §6.6, S6.2 |
 | Buscar y reemplazar en el capítulo | Los textos cambiados vuelven a revisión | §6.9, S7.2 |
-| Seguir cuando un servicio rechaza un texto | Se divide el lote, que aquí lleva varias páginas. No sirve si el servicio rechaza el guion completo, que va en cada petición | §6.5, S5.4 |
+| Seguir cuando un servicio rechaza un texto | Se divide el lote, que aquí lleva varias páginas. No sirve si el servicio rechaza el guion completo, que va en cada petición: para eso está el proveedor de respaldo (D10) | §6.5, S5.4 y S5.7 |
 | Rellenar degradados sin modelo | Se mantiene la protección del arte | §6.4, S4.3 |
 | Repetir un solo texto o página | En Koharu, repetir sustituye lo editado si no está bloqueado. Aquí se conserva | §5.1 y §6.9, S5.4 y S7.2 |
 | Importar y exportar CBZ | Límites frente a archivos maliciosos y la misma aprobación que el PDF. Sin RAR | §6.3 y §6.6, S6.9 |
@@ -31,7 +31,7 @@ Musubi es de código abierto y quiere que cualquier persona con ganas de trabaja
 
 ## Libertad para elegir servicio y modelo (D9)
 
-El primer análisis descartaba las cuentas, la lista de servicios y la aceleración con CUDA, ROCm y Vulkan. Con el criterio de arriba, pasan a [después del MVP](../plan-de-trabajo.md#después-del-mvp).
+El primer análisis descartaba las cuentas, la lista de servicios y la aceleración con CUDA, ROCm y Vulkan. Con el criterio de arriba, pasan a [después del MVP](../plan-de-trabajo.md#después-del-mvp). El 2026-12-31, D10 adelantó al Sprint 5 los modelos locales en un servidor del equipo.
 
 | Vía | Qué se comprobó | Consecuencia |
 |-----|-----------------|--------------|

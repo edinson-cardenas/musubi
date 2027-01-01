@@ -10,7 +10,7 @@
 **Traduce y rotula manga al español sin perder el arte original**
 
 <img alt="Estado de la CI" src="https://img.shields.io/github/actions/workflow/status/edinson-cardenas/musubi/ci.yml?branch=main&label=CI&style=for-the-badge">
-<img alt="Avance: 20 de 48 tareas" src="https://img.shields.io/badge/avance-20%20de%2048-ff8a3c?style=for-the-badge">
+<img alt="Avance: 20 de 50 tareas" src="https://img.shields.io/badge/avance-20%20de%2050-ff8a3c?style=for-the-badge">
 <img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-10668c?style=for-the-badge">
 <img alt="Licencia MIT o Apache 2.0" src="https://img.shields.io/badge/licencia-MIT%20%7C%20Apache--2.0-5a1a5c?style=for-the-badge">
 
@@ -230,6 +230,18 @@ De S2.4 están listos el formato del corpus y su exportación, probados con un c
 
 La evidencia de cada tarea está en los registros del [Sprint 0](docs/validacion/sprint-0.md), del [Sprint 1](docs/validacion/sprint-1.md), del [Sprint 2](docs/validacion/sprint-2.md), del [Sprint 3](docs/validacion/sprint-3.md) y del [Sprint 4](docs/validacion/sprint-4.md).
 
+## Cualquier manga, con el modelo que elijas
+
+Musubi sirve para cualquier obra y no juzga ni filtra su contenido, con un límite: tolerancia cero con el material que sexualice a menores. La detección y la lectura funcionan en tu equipo. Para la traducción, prevista en el Sprint 5, cada persona elegirá:
+
+- **Un servicio con su propia clave.** Se envía el texto si lo autorizas; las imágenes, solo con otra autorización.
+- **Un modelo en su equipo**, con un servidor como Ollama, LM Studio o llama.cpp.
+- **Los dos:** si el servicio rechaza una parte, la traduce el modelo de respaldo con el mismo contexto.
+
+Un proyecto se podrá marcar como obra para adultos. Musubi sugerirá entonces los modelos locales que mejor la traduzcan según sus propias medidas, y ocultará su portada en los recientes.
+
+También se puede traducir a mano, sin ningún modelo. Musubi no aloja obras ni distribuye modelos de lenguaje. Cada persona responde de sus derechos sobre la obra y de las condiciones del servicio que use.
+
 ## Documentación
 
 - [Especificación técnica](contexto.md), versión 2.3: alcance, reglas editoriales, arquitectura y modelo de datos.
@@ -238,6 +250,7 @@ La evidencia de cada tarea está en los registros del [Sprint 0](docs/validacion
 - [Desarrollo](docs/desarrollo.md): entorno de Windows, comprobaciones locales y flujo de ramas y pull requests.
 - [Protocolo de anotación](docs/anotacion.md): reglas para anotar y formato del corpus de prueba.
 - [Notas de interfaz](docs/diseno-interfaz.md): criterios, decisiones y bocetos del editor.
+- [Cómo contribuir](CONTRIBUTING.md): cómo proponer cambios y normas del proyecto.
 
 ## Estructura
 

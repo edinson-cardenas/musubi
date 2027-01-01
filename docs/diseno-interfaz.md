@@ -48,6 +48,7 @@ Es la ventana que aparece al entrar en la aplicación. Sigue una imagen de refer
 - **A la izquierda, siempre:** «Nuevo proyecto», buscador, orden por recientes o de la A a la Z y lista de proyectos con miniatura y tipo de obra.
 - **Sin proyecto abierto (por defecto):** el banner muestra el logo de Musubi, con «Nuevo proyecto», «Abrir proyecto» y «Ajustes». Debajo van los pasos del trabajo, el estado de la aplicación y el último proyecto.
 - **Con un proyecto abierto:** el banner muestra su ilustración, con «Continuar», «Nuevo capítulo», «Glosario», «Exportar PDF» y «Ajustes». Debajo van los capítulos con su estado y los datos del proyecto: entorno, idiomas, progreso y opciones. Un proyecto sin portada conserva el logo.
+- **Obra para adultos:** al crear un proyecto hay una casilla opcional, sin marcar. Si se marca, los recientes muestran el logo en lugar de la ilustración, y Traducción sugiere modelos medidos para esas obras (D10, decisión del usuario del 2026-12-31).
 - **Ventana propia:** es la ventana de proyectos y no lleva pestañas. Al elegir un proyecto se ven sus capítulos. Abrir un capítulo o crear un proyecto lleva a la ventana del proyecto.
 - **Módulo por definir:** hueco para el glosario rápido, la cola de IA o las notas del traductor. La demo permite elegir uno.
 - **Color:** es fijo, con versión clara y oscura. El color de la obra se reserva para revisar y editar.
@@ -120,7 +121,7 @@ En el Inicio, la lista muestra hoy capítulos sueltos, con el nombre de su carpe
 
 - **A mano:** el botón para pasar al siguiente paso se activa cuando no queda nada pendiente. En cada paso se puede pedir ayuda a un agente solo para ese paso.
 - **Con agentes:** avanzan hasta Revisión y dejan en amarillo lo que necesita una persona. Se pueden pausar, o hacer que paren al terminar cada paso. Nunca cambian lo que escribió una persona ni aprueban nada.
-- **Permiso:** la traducción usa un servicio externo. El permiso se pide antes de empezar y sale sin marcar. Sin él, los agentes paran antes de Traducción.
+- **Permiso:** la traducción usa un servicio externo o un servidor de modelos del propio equipo, y los dos necesitan permiso (D10). El permiso se pide antes de empezar y sale sin marcar. Sin él, los agentes paran antes de Traducción.
 - **Volver atrás:** se puede volver a cualquier paso hecho. Cambiar el original marca su traducción para repasarla y retira la aprobación, sin borrar nada.
 - **Por tipo de obra:** la novela ligera no tiene Limpieza y llama Párrafos y Maquetación a los pasos 2 y 6. El manhwa llama Tira al primero.
 
