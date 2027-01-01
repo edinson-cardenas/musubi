@@ -65,6 +65,8 @@ cargo run --locked -p musubi-cli -- --version
 
 Si el enlazador MSVC no está disponible, comprobar la instalación de los componentes C++ y del SDK y repetir desde una consola de desarrollo x64 de Visual Studio.
 
+Musubi no se ha compilado todavía en Linux. Además de lo que pide Tauri, harán falta las cabeceras de OpenSSL (`openssl-devel` en Fedora) para el instalador de modelos.
+
 ## Modelos y bibliotecas locales
 
 Ejecutar desde la raíz de Musubi. Hace falta antes de importar un PDF, para detectar textos y antes de `cargo test`, porque las pruebas usan PDFium, ONNX Runtime y los modelos. La primera vez descarga unos 670 MB. La aplicación también los puede [instalar](#detectar-los-globos).
@@ -76,7 +78,7 @@ cargo run --locked -p musubi-cli -- init-models --verify
 
 El instalador, que está en `musubi-pipeline` y comparten la CLI y Desktop, lee [models/manifest.toml](../models/manifest.toml) y escribe los artefactos en `models/downloads/<id>`. Si el archivo local coincide con el SHA-256 del manifiesto, lo reutiliza. Primero comprueba todos los recursos y después descarga los que falten o estén alterados. Cada uno se activa solo después de verificar su huella. Los recursos y temporales descargados quedan fuera del repositorio.
 
-`--verify` comprueba los archivos locales sin descargar ni crear directorios. Un archivo requerido ausente o cualquier archivo alterado hace fallar la comprobación. Si solo faltan recursos opcionales, informa las ausencias y termina con éxito. El manifiesto contiene el detector de globos y textos, el OCR japonés con su vocabulario y sus configuraciones, el OCR inglés con su detector de líneas y su lista de caracteres, el modelo mínimo de la prueba de S0.4, PDFium y ONNX Runtime.
+`--verify` comprueba los archivos locales sin descargar ni crear directorios. Un archivo requerido ausente o cualquier archivo alterado hace fallar la comprobación. Si solo faltan recursos opcionales, informa las ausencias y termina con éxito. Hoy el manifiesto solo trae bibliotecas para Windows x64: en otra plataforma las dos órdenes lo dicen y terminan con éxito, sin instalar ni comprobar los modelos. El manifiesto contiene el detector de globos y textos, el OCR japonés con su vocabulario y sus configuraciones, el OCR inglés con su detector de líneas y su lista de caracteres, el modelo mínimo de la prueba de S0.4, PDFium y ONNX Runtime.
 
 PDFium lee los PDF. `init-models` descarga su versión fijada para Windows x64, conserva en `models/downloads/pdfium-win-x64` el archivo comprimido original, que incluye las licencias, y deja la biblioteca en `models/downloads/pdfium.dll`. `run` la busca ahí, desde la carpeta de trabajo, y solo la carga si está en un disco del equipo, no en una unidad de red, y su SHA-256 es el que lleva fijado `musubi-ingest`. Para cambiar de versión hay que actualizar a la vez el manifiesto, esa huella y la versión de la API en `pdfium-render`. Las pruebas usan otra copia si `MUSUBI_PDFIUM` indica su ruta absoluta.
 

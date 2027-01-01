@@ -690,7 +690,7 @@ musubi glossary import|export <serie> <archivo.csv>
 musubi bench --dataset <dir_privado> --project <proyecto> [--project ...] [--report report.json]   # métricas del §9
 ```
 
-* `init-models` instala los modelos y las bibliotecas nativas del manifiesto y verifica su SHA-256 antes de activarlos. Con `--verify` solo comprueba los recursos locales.
+* `init-models` instala los modelos y las bibliotecas nativas del manifiesto y verifica su SHA-256 antes de activarlos. Con `--verify` solo comprueba los recursos locales. Si ninguna biblioteca del manifiesto es de esta plataforma, no instala ni comprueba los modelos, que no se podrían ejecutar, y lo dice (precisión de implementación). Hoy solo hay bibliotecas para Windows x64.
 * `--input` admite una carpeta de imágenes o un archivo PDF y, desde S6.9, CBZ o ZIP (§6.3).
 * `run` crea un proyecto con `--input` o reanuda el proyecto existente. Al crear, `--series` indica el archivo de la serie, que se crea si no existe y pueden compartir varios capítulos. Sin esa opción se crea una serie nueva junto al proyecto, con su mismo nombre. Si ya existe ese archivo, se reutiliza y la CLI avisa de ello. Decisiones del usuario del 2026-12-23.
 * `--from` fija la primera etapa que se puede ejecutar y comprueba que estén vigentes las salidas previas que necesitan todas las unidades de esa primera etapa. No repite lo que está vigente: solo se rehace lo pendiente u obsoleto. Decisión del usuario del 2026-12-23.

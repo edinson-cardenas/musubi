@@ -73,6 +73,10 @@ pub enum InstallEvent<'a> {
         id: &'a str,
         platform: &'a str,
     },
+    /// Ninguna biblioteca es de esta plataforma: los modelos tampoco se tratan.
+    NothingForThisPlatform {
+        platform: &'a str,
+    },
     AlreadyVerified {
         id: &'a str,
     },
@@ -112,6 +116,11 @@ impl fmt::Display for InstallEvent<'_> {
             Self::OtherPlatform { id, platform } => {
                 write!(f, "{id}: omitido, es para otra plataforma ({platform})")
             }
+            Self::NothingForThisPlatform { platform } => write!(
+                f,
+                "Ninguna biblioteca del manifiesto es para esta plataforma ({platform}): \
+                 no se instala ni se comprueba ningún modelo"
+            ),
             Self::AlreadyVerified { id } => write!(f, "{id}: ya verificado"),
             Self::Downloading { id, license } => {
                 write!(f, "{id}: descargando (licencia: {license})")
@@ -349,7 +358,7 @@ fn install<R: Read>(
 ) -> Result<(), InstallError> {
     transfer::remove_leftovers(downloads);
     if !usable_here(manifest) {
-        // Nada que instalar aquí, pero se dice qué se omite.
+        // Nada que instalar aquí, pero se dice qué se omite y por qué.
         tell_other_platform(manifest, events);
         return Ok(());
     }
@@ -399,12 +408,14 @@ fn usable_here(manifest: &Manifest) -> bool {
     libraries.is_empty() || libraries.iter().any(Library::is_for_this_platform)
 }
 
-/// Cuenta las bibliotecas que son de otra plataforma, en orden del manifiesto.
+/// Cuenta que todas las bibliotecas son de otra plataforma y qué supone.
 fn tell_other_platform(manifest: &Manifest, mut tell: impl FnMut(InstallEvent<'_>)) {
     for library in &manifest.libraries {
         let Library { id, platform, .. } = library;
         tell(InstallEvent::OtherPlatform { id, platform });
     }
+    let platform = &manifest::this_platform();
+    tell(InstallEvent::NothingForThisPlatform { platform });
 }
 
 /// Repone lo que falte del archivo comprimido y de su biblioteca. No sustituye

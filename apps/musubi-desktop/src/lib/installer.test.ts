@@ -1,7 +1,9 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import type { ModelsView } from "../generated/types";
+import { Detector } from "./detector";
 import { error, FakeBackend } from "./fake-backend";
 import { Installer } from "./installer";
+import { Session } from "./session";
 
 const absent: ModelsView = {
   megabytes: 690,
@@ -9,11 +11,13 @@ const absent: ModelsView = {
 };
 const none: ModelsView = { megabytes: 0, missing: [] };
 let backend: FakeBackend;
+let detector: Detector;
 let installer: Installer;
 
 beforeEach(() => {
   backend = new FakeBackend();
-  installer = new Installer(backend);
+  detector = new Detector(backend, new Session(backend));
+  installer = new Installer(backend, () => detector.dismiss());
 });
 
 it("dice qué se va a descargar y no lo descarga hasta que se acepta", async () => {
@@ -38,6 +42,38 @@ it("dice qué se va a descargar y no lo descarga hasta que se acepta", async () 
   // Al cambiar de proyecto se olvida lo que se contó, no lo que hay instalado.
   installer.dismiss();
   expect(installer.snapshot()).toMatchObject({ missing: false, outcome: null });
+});
+
+it("al quedar instalados se olvida que la detección los echó en falta", async () => {
+  vi.spyOn(backend, "detect").mockRejectedValue(error("install"));
+  const plan = vi.spyOn(backend, "planModels").mockResolvedValue(absent);
+  // Nunca se ve a la vez que están instalados y que faltan.
+  const contradictions: unknown[] = [];
+  const watch = () => {
+    const { outcome } = installer.snapshot();
+    if (outcome === "installed" && detector.snapshot().error) contradictions.push(outcome);
+  };
+  installer.subscribe(watch);
+
+  await detector.detect();
+  await installer.prepare();
+  // Mientras no se acepte, siguen faltando.
+  await installer.answer(false);
+  expect(detector.snapshot().error?.code).toBe("install");
+  await installer.prepare();
+  await installer.answer(true);
+  expect(installer.snapshot().outcome).toBe("installed");
+  expect(detector.snapshot().error).toBeNull();
+
+  // También si se instalaron por consola y ya no hay nada que preguntar.
+  installer.dismiss();
+  await detector.detect();
+  expect(detector.snapshot().error?.code).toBe("install");
+  plan.mockResolvedValue(none);
+  await installer.prepare();
+  expect(installer.snapshot()).toMatchObject({ offer: null, outcome: "installed" });
+  expect(detector.snapshot().error).toBeNull();
+  expect(contradictions).toEqual([]);
 });
 
 it("no da la instalación por terminada hasta terminar de comprobar lo que quedó", async () => {

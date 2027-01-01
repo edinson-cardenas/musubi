@@ -64,8 +64,12 @@ pub(super) struct Library {
 
 impl Library {
     pub(super) fn is_for_this_platform(&self) -> bool {
-        self.platform == format!("{OS}-{ARCH}")
+        self.platform == this_platform()
     }
+}
+
+pub(super) fn this_platform() -> String {
+    format!("{OS}-{ARCH}")
 }
 
 pub(super) fn load(path: &Path) -> Result<Manifest, InstallError> {
