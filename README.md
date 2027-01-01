@@ -225,6 +225,7 @@ De S2.4 están listos el formato del corpus y su exportación, probados con un c
 | S3.5 OCR japonés | Verificada |
 | S3.6 Benchmark local | Abierta: la orden está lista, falta medir con páginas reales |
 | S4.1 OCR inglés | Abierta: falta medir el acierto con páginas reales |
+| S4.2 Área autorizada y protección del arte | Abierta: probada con páginas dibujadas, falta la tolerancia con páginas reales |
 
 </details>
 

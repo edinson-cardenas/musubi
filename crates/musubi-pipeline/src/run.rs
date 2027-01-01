@@ -41,7 +41,8 @@ use std::thread;
 
 use musubi_domain::stages::translation::RemoteAuthorization;
 use musubi_domain::{
-    AssetRef, ChapterContent, Fingerprint, PageId, StageKind, UnitResult, UnitScope, UnitStatus,
+    AssetRef, ChapterContent, Fingerprint, PageId, RegionId, StageKind, UnitResult, UnitScope,
+    UnitStatus,
 };
 use musubi_store::{
     ChapterWriter, CommandKind, Committed, EntityKind, ErrorOrigin, Precondition, Project,
@@ -49,6 +50,7 @@ use musubi_store::{
 };
 
 use crate::PipelineError;
+use crate::clean::Cleaning;
 use crate::config::{ConcurrencyLimits, PipelineConfig};
 use crate::editorial::inputs::{Settings, unit_content};
 use crate::editorial::review::{
@@ -110,12 +112,14 @@ struct Candidate {
     /// Se puede despachar aunque falte el modelo de la etapa.
     skips_model: bool,
     dependencies: Vec<Dependency>,
+    cleaning: Vec<(RegionId, Cleaning)>,
 }
 
 /// Unidad lista para admitirse o en vuelo.
 struct Task {
     plan: UnitPlan,
     dependencies: Vec<Dependency>,
+    cleaning: Vec<(RegionId, Cleaning)>,
     pages: Vec<PageId>,
     /// Alcances que lee la unidad. Dos unidades que comparten alguno no se
     /// ejecutan a la vez.
@@ -128,6 +132,7 @@ struct Job {
     unit: PlannedUnit,
     snapshot: Arc<ChapterSnapshot>,
     dependencies: Vec<DependencyResult>,
+    cleaning: Vec<(RegionId, Cleaning)>,
     authorization: Option<RemoteAuthorization>,
 }
 
@@ -427,6 +432,7 @@ impl<'a> Run<'a> {
                 blocked: false,
                 skips_model: false,
                 dependencies: Vec::new(),
+                cleaning: Vec::new(),
             });
         }
         let blocked = unmet_requirements(planner, self.registry, key)
@@ -453,6 +459,7 @@ impl<'a> Run<'a> {
             blocked,
             skips_model: planner.skips_model(key),
             dependencies,
+            cleaning: planned_cleaning(planner, key),
         })
     }
 
@@ -824,6 +831,7 @@ impl<'a> Run<'a> {
             scopes,
             plan: candidate.plan,
             dependencies: candidate.dependencies,
+            cleaning: candidate.cleaning,
         })
     }
 
@@ -893,6 +901,7 @@ impl<'a> Run<'a> {
                 .iter()
                 .filter_map(|dependency| dependency.result.clone())
                 .collect(),
+            cleaning: task.cleaning.clone(),
             authorization,
         }))
     }
@@ -1160,8 +1169,21 @@ fn execute_job(
         dependencies: &job.dependencies,
         cancel: &options.cancel,
         authorization: job.authorization.as_ref(),
+        cleaning: &job.cleaning,
         images,
     })
+}
+
+/// Qué hará `clean` con las regiones de su página. Las demás etapas no lo leen.
+fn planned_cleaning(planner: &Planner<'_>, key: &UnitKey) -> Vec<(RegionId, Cleaning)> {
+    let page = match (key.stage, &key.scope) {
+        (StageKind::Clean, UnitScope::Page(id)) => planner.page(*id),
+        _ => None,
+    };
+    page.into_iter()
+        .flat_map(|page| planner.cleaning(page))
+        .map(|(region, cleaning)| (region.id(), cleaning))
+        .collect()
 }
 
 /// Autorización aplicable ahora mismo a un envío de este capítulo.

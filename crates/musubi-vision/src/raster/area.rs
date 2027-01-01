@@ -24,6 +24,17 @@ impl Area {
         self.width() * self.height()
     }
 
+    /// Lo que comparten. `None` si no se tocan.
+    pub(crate) fn intersection(self, other: Self) -> Option<Self> {
+        let shared = Self {
+            left: self.left.max(other.left),
+            top: self.top.max(other.top),
+            right: self.right.min(other.right),
+            bottom: self.bottom.min(other.bottom),
+        };
+        (shared.left < shared.right && shared.top < shared.bottom).then_some(shared)
+    }
+
     /// Índices de los píxeles de cada fila.
     pub(crate) fn rows(self, width: usize) -> impl Iterator<Item = Range<usize>> {
         (self.top..self.bottom).map(move |y| y * width + self.left..y * width + self.right)

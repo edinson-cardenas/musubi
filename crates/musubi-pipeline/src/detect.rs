@@ -17,8 +17,8 @@ use musubi_domain::stages::vision::{
     DetectInput, Detection, DetectionClass, Detector, TextMaskInput,
 };
 use musubi_domain::{
-    AssetRole, AutomaticProvenance, Fingerprint, PageId, Proposal, RegionGeometry, RegionId,
-    RegionKind, StageKind, UnitResult, UnitScope,
+    AssetRole, AutomaticProvenance, PageId, Proposal, RegionGeometry, RegionId, RegionKind,
+    StageKind, UnitScope,
 };
 use musubi_store::{ChapterWriter, PublishedAsset, StoreError, SystemIdGenerator};
 
@@ -65,7 +65,6 @@ impl DetectStage {
         Ok(PageBoxes {
             page_id,
             stored: found.encode().map_err(rejected)?,
-            bubbles: found.bubbles_digest(),
             regions: found.detections().iter().filter_map(region).collect(),
         })
     }
@@ -133,8 +132,6 @@ fn region(found: &Detection) -> Option<RegionDetection> {
 struct PageBoxes {
     page_id: PageId,
     stored: Vec<u8>,
-    /// Resumen de las cajas de los globos.
-    bubbles: Fingerprint,
     regions: Vec<RegionDetection>,
 }
 
@@ -145,12 +142,6 @@ impl StageOutcome for PageBoxes {
             role: AssetRole::Detections,
             bytes: self.stored.clone(),
         }]
-    }
-
-    /// Es lo que entra en la huella de `bubble_seg`: así no se repite si solo
-    /// cambian las confianzas o las cajas de texto.
-    fn result(&self) -> UnitResult {
-        UnitResult::Digest(self.bubbles)
     }
 
     fn apply(

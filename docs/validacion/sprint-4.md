@@ -80,3 +80,79 @@ Verificación del 2026-12-31 en el mismo equipo que S3.1. Implementaron `vision-
 - S6.4: una SFX en la que no se lee nada queda sin texto y sin incidencia propia, como en S3.5.
 - Una lectura no se puede cancelar a mitad.
 - S7.4: DirectML y CUDA no se han probado con estos modelos.
+
+## S4.2 Área autorizada y protección del arte
+
+**Estado.** Abierta. Los tres pasos están hechos y probados con páginas dibujadas. Falta fijar con páginas reales, en S3.6, cuánto puede salirse de su globo una máscara apta. Por decisión del usuario del 2026-12-31 se empezó sin esperar a esa medida.
+
+Verificación del 2026-12-31 y el 2027-01-01 en el mismo equipo que S3.1. Implementaron `domain-store` (resultado de `bubble_seg` y versión 9 del esquema), `vision-ingest` (cálculo del área) y `pipeline-cli` (decisión por región, etapa e incidencias). No hay dependencias nuevas.
+
+**Ningún programa limpia todavía.** La etapa `clean` existe, pero ni la consola ni Desktop la registran: los rellenos de verdad son de S4.3. `run --until clean` sigue avisando de que no está disponible.
+
+**Qué se decide en cada región** (`Planner::cleaning`). Lo mismo entra en la huella de `clean` y llega a su ejecutor.
+
+| Región | Qué hace `clean` |
+|---|---|
+| `can_clean` lo permite | La limpia |
+| Cualquier otra, con una máscara de texto fiable | Protege la máscara, dilatada con el mismo margen |
+| Cualquier otra | Protege su caja entera |
+
+- Se protege toda región que no se limpia: SFX, textos sueltos, fondo, descartes, dudosas, sin máscara apta o con una decisión obsoleta. Así el globo vecino no borra un texto pendiente. §6.4 lo recoge como precisión.
+- Antes de limpiar nada se mira si cada región que se iba a limpiar tiene texto dentro de su globo. La que no, se conserva y se protege igual que las demás.
+- Un texto que el editor borró no se protege (decisión del usuario del 2027-01-01). Para proteger un dibujo se marca como `Ignore`.
+- Una máscara es fiable si es apta o del editor y corresponde a la caja actual. La automática de una región `Ignore` no se recalcula, así que se protege su caja. Cierra el pendiente de S3.2. Con una máscara vacía se protege la caja.
+- Una caja que no toca la página no protege nada ni impide limpiarla.
+
+**Área** (`crates/musubi-vision/src/clean/`). Es la máscara de texto dilatada, dentro de la del globo y sin las zonas protegidas. La protección siempre gana. `compose` copia solo esos píxeles, aunque el relleno devuelva más, y comprueba todo antes de tocar el arte.
+
+**Margen: 3 px a 300 DPI.** Es el menor que no deja, junto a las letras que la máscara encuentra, restos de más de 8 niveles. Píxeles sin cubrir con las máscaras de Musubi, sobre textos dibujados; entre paréntesis, los que difieren más de 8 niveles del fondo:
+
+| Texto a 300 DPI, según su desenfoque | 2 px | 3 px | 4 px |
+|---|---|---|---|
+| Negro sobre blanco y al revés, sigma 0 y 0,5 | 0 | 0 | 0 |
+| Igual, sigma 0,8 | 353 (0) | 0 | 0 |
+| Igual, sigma 1,2 | 1297 (41) | 327 (0) | 0 |
+| Trazo fino, sigma 1,2 | 1042 (72) | 260 (72) | 164 (72) |
+
+- Los 72 del trazo fino no bajan con ningún margen: parece tinta que la máscara no marca.
+- El margen se escala por eje con la resolución, con 1 px como mínimo: 1 a 100 DPI, 2 a 150, 6 a 600.
+
+**Texto suelto y globo que falló.** `bubble_seg` guarda si el texto está fuera de todo globo: ninguna caja `bubble` lo contiene y el detector no lo vio dentro de uno. Con eso, un diálogo sin globo ya no lleva `MissingBubbleMask`, y un globo cuya máscara falló la conserva. Sin una detección vigente no se sabe, y la incidencia se mantiene. `project.sqlite` pasa a la versión 9. Al ejecutar un proyecto anterior se repite `bubble_seg` una vez; `detect`, no.
+
+**Por qué se conservó una zona.** Además de las incidencias que ya había, `clean` guarda las que solo se saben al mirar los píxeles:
+
+| Caso | Incidencia |
+|---|---|
+| Una zona protegida tapa texto del globo | `ProtectedArtOverlap` |
+| La máscara de texto del editor está vacía | `MissingTextMask` |
+| El globo no contiene el texto | `MissingBubbleMask` |
+
+Guardarlas no cambia la huella de `clean` ni retira aprobaciones. Solo cuentan mientras ese `clean` está vigente, así que desaparecen al corregir. Un texto suelto queda intacto y sin aviso propio hasta S4.7, que añade `RedrawSuggested`.
+
+**Evidencia.**
+
+- Cero cambios fuera del área y cero en lo protegido, canal a canal, en gris y en RGB. El relleno de prueba pinta también fuera del área: en `vision`, el recorte entero con el inverso de cada canal; en el pipeline, un color que no está en la página. En `vision` se comparan además 4000 combinaciones deterministas con una implementación ingenua.
+- Casos del plan, con el orquestador y un proyecto de verdad (`crates/musubi-pipeline/tests/clean.rs`): globo que invade una SFX, con máscara y con caja; caja dudosa; fondo; `Ignore`, también tras mover su caja; texto suelto; globo fallido; máscaras ausentes, vacías, provisionales y confirmadas; decisión obsoleta; globos que se tocan; una región conservada junto a otra que se limpia; varias zonas protegidas a la vez; 150 DPI; parches en otra página; textos borrados y restaurados; cancelación, fallo y edición a mitad. En cada uno se comprueba la incidencia de la cola.
+- Errores introducidos a propósito en una copia: se detectan los 31 de `vision` y 36 de los 38 del pipeline. De los otros dos, uno quita comprobaciones de cancelación que no cambian lo publicado y el otro es equivalente al código.
+- Tiempo en `release` de una página de 1764×2508 con 15 globos, sin el relleno: 16 ms. Con 128 MiB y máscaras de página entera, hasta 1,4 s por región y 256 MiB además de las entradas; con 20 000 cajas protegidas del tamaño de la página, 3,1 s.
+- Capítulo real `cap-01`, en una copia y solo con recuentos, con el relleno de prueba: las 21 páginas terminan sin fallos. De 251 diálogos, narraciones y pensamientos se podrían limpiar 69. Ninguno choca con una zona protegida. Faltan 165 porque su globo se encuentra, pero sale `Provisional`, y 8 porque no hay máscara de globo; los demás, por la máscara de texto, una duda de tipo o una decisión obsoleta. No mide el acierto, y el proyecto se importó con la escala antigua, así que el margen fue de 1 px. La copia se ha borrado.
+- Código final: 1699 pruebas de Rust correctas, 0 fallos y 15 omitidas. Formato, Clippy, documentación y Cargo Deny correctos. El grafo de `cargo metadata --locked` cumple §3.1 y `Cargo.lock` no cambia.
+
+**Revisiones.** `spec-conformance`, `rust-quality`, `test-qa` y `security-privacy` aprueban tras corregir lo que encontraron:
+
+- Una región que se conservaba al mirar sus píxeles no quedaba protegida, y el globo vecino podía borrarle letras.
+- Miles de cajas protegidas muy grandes, en un proyecto preparado para ello, alargaban mucho la limpieza.
+- El arreglo de la primera reservaba memoria según el tamaño que declara la página, antes de comprobar su imagen. Ahora se comprueba antes, y una página sin nada que limpiar no lee ninguna máscara.
+- `ProtectedArtOverlap` seguía visible después de corregir.
+- Faltaban pruebas con varias zonas protegidas a la vez, con los dos órdenes de las regiones y de los límites del texto suelto.
+
+**Pendiente.**
+
+- Antes o a la vez que S4.3: averiguar por qué dos de cada tres globos de `cap-01` salen `Provisional` y ajustar los umbrales de S3.3 con páginas reales. Con los de hoy, la limpieza automática dejaría sin tocar la mayoría de los diálogos.
+- S3.6: medir con páginas reales cuánto se sale de su globo una máscara `Usable` y fijar la tolerancia, como pide S3.3.
+- S4.3: una máscara de globo apta puede dejar fuera hasta un 10 % de la tinta del texto. Esa parte no se limpia y nada lo avisa. Hay que decidir si merece una incidencia al revisar el texto residual.
+- S4.3: por debajo de 125 DPI el margen es de 1 px y quedan restos si el texto está desenfocado. Comprobarlo con páginas reales.
+- S4.3: el relleno recibe la página original, con el texto de los globos vecinos. Un modelo podría arrastrar letras.
+- S4.4: una página con parches se rechaza, para no perderlos en silencio.
+- S4.3: si una máscara de globo deja fuera parte del texto de su región, esa parte se conserva, pero no se protege de un vecino cuyo globo la cubra. Se decide junto con el 10 % anterior.
+- S4.3: las páginas se limpian de una en una, y cada una que cambia una incidencia hace releer el capítulo. En un capítulo sintético de 200 páginas pequeñas son 15 s en lugar de 5. Medirlo con páginas de tamaño normal antes de registrar la etapa.

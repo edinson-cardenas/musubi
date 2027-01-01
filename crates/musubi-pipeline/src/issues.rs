@@ -1,10 +1,16 @@
 //! Incidencias de una región: las guardadas y las que se calculan al leer.
 //!
-//! `MissingTextMask`, `MissingBubbleMask` y `LowKindConfidence` no se guardan.
+//! `MissingTextMask`, `MissingBubbleMask` y `LowKindConfidence` se calculan.
 //! Dependen solo del tipo, de las máscaras y de sus unidades, y así están siempre al
 //! día tras confirmar una unidad, editar, deshacer, reconciliar o cambiar el tipo
 //! automático, sin escribir nada ni afectar a ninguna aprobación. Las de una nota y
 //! una viñeta también se calculan al resumir el proyecto.
+//!
+//! `clean` guarda lo que solo se sabe al mirar los píxeles (`clean.rs`):
+//! `ProtectedArtOverlap`, que pone y retira ella, y las dos `Missing…` de una máscara
+//! que no sirve aunque parezca apta, como una vacía. Solo cuentan mientras ese `clean`
+//! está vigente, así que desaparecen en cuanto el editor corrige, sin esperar a que se
+//! repita.
 //!
 //! `LowOcrConfidence` se calcula para una onomatopeya de lectura dudosa. Además puede
 //! estar guardada: `translate` la escribe con el aviso `ocr_dudoso` (A.2), también para
@@ -14,7 +20,7 @@ use std::collections::BTreeSet;
 
 use musubi_domain::{
     FieldState, Issue, MaskRef, OptionalField, RegionKind, StageKind, TextRegion, Tracked,
-    UnitScope, UnitStatus,
+    UnitResult, UnitScope, UnitStatus,
 };
 
 use crate::fingerprint::Planner;
@@ -26,15 +32,27 @@ pub(crate) fn region_issues(planner: &Planner<'_>, region: &TextRegion) -> BTree
         let status = planner.stored(&unit).map(|unit| unit.state.status);
         is_missing(region, mask, status)
     };
+    // Todo lo que las resuelve entra en la huella de `clean`: el tipo, las cajas y las
+    // máscaras de la página.
+    let found_by_clean = |issue| {
+        let clean = UnitKey::new(StageKind::Clean, UnitScope::Page(region.page_id()));
+        region.issues().contains(&issue) && planner.current(&clean).is_some()
+    };
     let mut issues = region.issues().clone();
     for (issue, present) in [
         (
             Issue::MissingTextMask,
-            missing(region.text_mask(), StageKind::Detect),
+            missing(region.text_mask(), StageKind::Detect)
+                || found_by_clean(Issue::MissingTextMask),
         ),
         (
             Issue::MissingBubbleMask,
-            missing(region.bubble_mask(), StageKind::BubbleSeg),
+            missing(region.bubble_mask(), StageKind::BubbleSeg) && !is_loose_text(planner, region)
+                || found_by_clean(Issue::MissingBubbleMask),
+        ),
+        (
+            Issue::ProtectedArtOverlap,
+            found_by_clean(Issue::ProtectedArtOverlap),
         ),
         // La decisión del editor resuelve la duda; aprobar la región, no (§4.4).
         (
@@ -52,6 +70,18 @@ pub(crate) fn region_issues(planner: &Planner<'_>, region: &TextRegion) -> BTree
         issues.insert(Issue::LowOcrConfidence);
     }
     issues
+}
+
+/// Diálogo, pensamiento o narración escrito fuera de todo globo y sin recuadro (§6.4,
+/// D11): no le falta la máscara de globo, porque no tiene globo. Una provisional no lo
+/// es. Tampoco si `bubble_seg` no está vigente: el globo puede existir.
+pub(crate) fn is_loose_text(planner: &Planner<'_>, region: &TextRegion) -> bool {
+    let unit = UnitKey::new(StageKind::BubbleSeg, UnitScope::Region(region.id()));
+    region.kind().value().is_cleanable()
+        && region.bubble_mask().value().is_none()
+        && planner
+            .current(&unit)
+            .is_some_and(|unit| unit.result == UnitResult::OutsideBubble(true))
 }
 
 /// Confianza desde la que se da por buena la lectura de una onomatopeya. Es provisional:

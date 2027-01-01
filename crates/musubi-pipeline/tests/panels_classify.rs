@@ -929,7 +929,7 @@ fn a_region_of_the_editor_does_not_wait_for_a_detection_that_never_was() {
 }
 
 /// El tipo depende de la clase del texto, su duda y los globos. Una confianza
-/// distinta repite los tipos, pero no los globos.
+/// distinta repite los tipos y los globos, y nada más.
 #[test]
 fn a_new_detection_repeats_the_kinds_only_if_it_changed() {
     let mut desk = Desk::completed();
@@ -943,6 +943,7 @@ fn a_new_detection_repeats_the_kinds_only_if_it_changed() {
     let before = desk.content();
     desk.repeat(&detect, "3");
     let mut with_kinds = only_detection.clone();
+    with_kinds.insert(StageKind::BubbleSeg, 3);
     with_kinds.insert(StageKind::Classify, 3);
     assert_eq!(desk.vision.take(), with_kinds);
     let kinds = |content: &PageContent| -> Vec<_> {

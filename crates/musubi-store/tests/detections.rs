@@ -166,7 +166,7 @@ fn detections_are_retained_like_any_other_derivative() {
 
 /// Tipo, nombre, tabla y SQL de cada objeto del esquema. Sin el SQL de
 /// `work_unit_outputs`, `work_units` y `regions`, lo único que cambian las
-/// versiones 6, 7 y 8.
+/// versiones 6 a 9.
 fn objects(root: &Path) -> Vec<(String, String, String, Option<String>)> {
     let raw = Connection::open(root.join(PROJECT_DATABASE)).unwrap();
     raw.prepare(

@@ -1327,6 +1327,74 @@ fn derived_effects_need_no_declared_scope_and_are_recorded() {
     assert_eq!(record.action, None);
 }
 
+/// Una incidencia que guarda una etapa, como `ProtectedArtOverlap`, no es un campo
+/// editorial: conserva la aprobación, y deshacer o rehacer deja la que haya.
+#[test]
+fn an_issue_saved_by_a_stage_keeps_the_approval_and_outlives_undo_and_redo() {
+    const ISSUE: Issue = Issue::ProtectedArtOverlap;
+    for at_edit in [false, true] {
+        let mut fixture = ordered_fixture();
+        let page = fixture.page_id(0);
+        let original = fixture.content.pages[0].regions[0].clone();
+        let id = original.id();
+        assert!(original.review().is_approved_for(hash(28)));
+        let project = &mut fixture.project;
+        let mark = |project: &mut Project, present: bool| {
+            let precondition = project
+                .revisions()
+                .unwrap()
+                .expect_pipeline([RevisionScope::Page(page)])
+                .unwrap();
+            project
+                .commit(precondition, &command("pipeline.clean"), |writer| {
+                    writer.update_region(id, |region| {
+                        if present {
+                            region.issues_mut().insert(ISSUE);
+                        } else {
+                            region.issues_mut().remove(&ISSUE);
+                        }
+                        Ok(())
+                    })
+                })
+                .unwrap()
+                .changed
+        };
+        // La región completa: revisión, textos y demás incidencias incluidas.
+        let check = |project: &Project, base: &TextRegion, present: bool| {
+            let mut expected = base.clone();
+            if present {
+                expected.issues_mut().insert(ISSUE);
+            }
+            assert_eq!(region(project, id).unwrap(), expected);
+            let (content, conflicts, ..) = state(project);
+            assert_eq!(content.notes, fixture.content.notes);
+            assert!(conflicts.iter().all(|page| page.is_empty()));
+        };
+
+        assert!(mark(project, true));
+        check(project, &original, true);
+        // No entra en la pila, y guardar la misma no crea una revisión.
+        assert_eq!(history(project), EditorialHistory::default());
+        assert!(!mark(project, true));
+        mark(project, at_edit);
+
+        edit(project, set_translation(id, "nueva"));
+        let mut edited = original.clone();
+        edited
+            .translation_mut()
+            .set_by_human(text("nueva"), Some(hash(210)));
+        check(project, &edited, at_edit);
+        for present in [!at_edit, at_edit] {
+            mark(project, present);
+            undo(project).unwrap();
+            check(project, &original, present);
+            mark(project, !present);
+            redo(project).unwrap();
+            check(project, &edited, !present);
+        }
+    }
+}
+
 #[test]
 fn after_restoring_only_derived_effects_are_accepted() {
     let mut fixture = fixture();

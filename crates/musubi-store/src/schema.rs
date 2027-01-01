@@ -661,6 +661,110 @@ ALTER TABLE regions ADD COLUMN dismissed INTEGER NOT NULL DEFAULT 0
     CHECK (dismissed = 0 OR (dismissed = 1 AND archived_revision IS NOT NULL));
 ";
 
+/// Resultado `outside_bubble` de una unidad (S4.2): si el texto de una región
+/// está fuera de todo globo.
+///
+/// Crea de nuevo `work_units` y `work_unit_outputs` por las mismas razones que la
+/// versión 7, y conserva todas sus filas. Las unidades `bubble_seg` anteriores
+/// siguen sin resultado.
+///
+/// Repetida, la primera inserción falla, como en la versión 6.
+const PROJECT_V9: &str = r#"
+CREATE TABLE work_units_v9 (
+    stage TEXT NOT NULL CHECK (stage IN (
+        'ingest', 'detect', 'bubble_seg', 'panels_order', 'classify', 'ocr', 'bible',
+        'effective_classification', 'clean', 'budget', 'translate', 'resolve_notes',
+        'sfx_anchor', 'typeset', 'export')),
+    scope TEXT NOT NULL,
+    status TEXT NOT NULL
+        CHECK (status IN ('pending', 'current', 'stale', 'failed', 'skipped', 'uncertain')),
+    input_key BLOB CHECK (input_key IS NULL OR length(input_key) = 32),
+    revision INTEGER NOT NULL REFERENCES revisions(revision),
+    result_kind TEXT NOT NULL DEFAULT 'none'
+        CHECK (result_kind IN ('none', 'max_chars', 'digest', 'cleaning_doubt', 'outside_bubble')),
+    result_max_chars INTEGER
+        CHECK (result_max_chars IS NULL
+               OR (result_kind = 'max_chars' AND result_max_chars BETWEEN 1 AND 4294967295)),
+    result_digest BLOB
+        CHECK ((result_kind = 'digest') = (result_digest IS NOT NULL)
+               AND (result_digest IS NULL OR length(result_digest) = 32)),
+    result_cleaning_doubt INTEGER
+        CHECK ((result_kind = 'cleaning_doubt') = (result_cleaning_doubt IS NOT NULL)
+               AND (result_cleaning_doubt IS NULL OR result_cleaning_doubt IN (0, 1))),
+    result_outside_bubble INTEGER
+        CHECK ((result_kind = 'outside_bubble') = (result_outside_bubble IS NOT NULL)
+               AND (result_outside_bubble IS NULL OR result_outside_bubble IN (0, 1))),
+    PRIMARY KEY (stage, scope)
+) STRICT, WITHOUT ROWID;
+
+INSERT INTO work_units_v9(stage)
+SELECT NULL FROM sqlite_schema
+WHERE name = 'work_units' AND instr(sql, '''outside_bubble''') > 0;
+
+INSERT INTO work_units_v9(stage, scope, status, input_key, revision,
+                          result_kind, result_max_chars, result_digest,
+                          result_cleaning_doubt)
+SELECT stage, scope, status, input_key, revision, result_kind, result_max_chars, result_digest,
+       result_cleaning_doubt
+FROM work_units;
+CREATE TABLE saved_outputs AS
+SELECT stage, scope, position, page_id, fingerprint, role FROM work_unit_outputs;
+DROP TABLE work_unit_outputs;
+DROP TABLE work_units;
+ALTER TABLE work_units_v9 RENAME TO work_units;
+
+CREATE TABLE "work_unit_outputs" (
+    stage TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    position INTEGER NOT NULL CHECK (position >= 0),
+    page_id TEXT NOT NULL,
+    fingerprint BLOB NOT NULL,
+    role TEXT NOT NULL CHECK (role IN (
+        'source_image', 'clean_art', 'text_mask', 'bubble_mask', 'patch_mask', 'patch_paint',
+        'detections')),
+    PRIMARY KEY (stage, scope, position),
+    FOREIGN KEY (stage, scope) REFERENCES work_units(stage, scope) ON DELETE CASCADE,
+    FOREIGN KEY (page_id, fingerprint) REFERENCES assets(page_id, fingerprint)
+) STRICT, WITHOUT ROWID;
+INSERT INTO work_unit_outputs(stage, scope, position, page_id, fingerprint, role)
+SELECT stage, scope, position, page_id, fingerprint, role FROM saved_outputs;
+DROP TABLE saved_outputs;
+
+CREATE TRIGGER ingest_units_insert BEFORE INSERT ON work_units
+WHEN NEW.stage = 'ingest' AND NOT EXISTS (
+    SELECT 1 FROM import_slots
+    WHERE page_id = substr(NEW.scope, 6) AND NEW.scope = 'page:' || page_id
+        AND ((NEW.status = 'current' AND original_fp = NEW.input_key)
+             OR (NEW.status = 'failed' AND failure IS NOT NULL)))
+BEGIN SELECT RAISE(ABORT, 'slot'); END;
+CREATE TRIGGER ingest_units_update BEFORE UPDATE ON work_units
+WHEN (OLD.stage = 'ingest' OR NEW.stage = 'ingest') AND (
+    OLD.status = 'current'
+    OR NEW.stage IS NOT OLD.stage
+    OR NEW.scope IS NOT OLD.scope
+    OR NOT EXISTS (
+        SELECT 1 FROM import_slots
+        WHERE page_id = substr(NEW.scope, 6)
+            AND ((NEW.status = 'current' AND original_fp = NEW.input_key)
+                 OR (NEW.status = 'failed' AND failure IS NOT NULL))))
+BEGIN SELECT RAISE(ABORT, 'slot'); END;
+CREATE TRIGGER ingest_units_delete BEFORE DELETE ON work_units
+WHEN OLD.stage = 'ingest'
+BEGIN SELECT RAISE(ABORT, 'slot'); END;
+CREATE TRIGGER ingest_outputs_insert BEFORE INSERT ON work_unit_outputs
+WHEN NEW.stage = 'ingest' AND NOT (
+    NEW.position = 0 AND NEW.role = 'source_image' AND EXISTS (
+        SELECT 1 FROM pages
+        WHERE id = NEW.page_id AND NEW.scope = 'page:' || id AND source_fp = NEW.fingerprint))
+BEGIN SELECT RAISE(ABORT, 'slot'); END;
+CREATE TRIGGER ingest_outputs_update BEFORE UPDATE ON work_unit_outputs
+WHEN OLD.stage = 'ingest' OR NEW.stage = 'ingest'
+BEGIN SELECT RAISE(ABORT, 'slot'); END;
+CREATE TRIGGER ingest_outputs_delete BEFORE DELETE ON work_unit_outputs
+WHEN OLD.stage = 'ingest'
+BEGIN SELECT RAISE(ABORT, 'slot'); END;
+"#;
+
 /// Esquema inicial de `series.sqlite`. Cada versión confirmada de la serie
 /// guarda su instantánea completa, que los capítulos copian al adoptarla.
 const SERIES_V1: &str = r#"
@@ -714,6 +818,7 @@ const PROJECT_MIGRATIONS: &[M<'static>] = &[
     M::up(PROJECT_V6),
     M::up(PROJECT_V7),
     M::up(PROJECT_V8),
+    M::up(PROJECT_V9),
 ];
 const SERIES_MIGRATIONS: &[M<'static>] = &[M::up(SERIES_V1)];
 

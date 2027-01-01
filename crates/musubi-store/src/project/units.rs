@@ -76,37 +76,51 @@ fn parse_scope(key: &str) -> Option<UnitScope> {
     (scope_key(&scope) == key).then_some(scope)
 }
 
-/// Columnas `result_kind`, `result_max_chars`, `result_digest` y
-/// `result_cleaning_doubt` de una unidad.
-pub(crate) type ResultColumns = (String, Option<i64>, Option<Vec<u8>>, Option<i64>);
+/// Columnas `result_kind`, `result_max_chars`, `result_digest`,
+/// `result_cleaning_doubt` y `result_outside_bubble` de una unidad.
+pub(crate) type ResultColumns = (
+    String,
+    Option<i64>,
+    Option<Vec<u8>>,
+    Option<i64>,
+    Option<i64>,
+);
 
 pub(crate) fn encode_result(result: UnitResult) -> ResultColumns {
-    let (kind, max_chars, digest, doubt) = match result {
-        UnitResult::None => ("none", None, None, None),
+    let (kind, max_chars, digest, doubt, outside) = match result {
+        UnitResult::None => ("none", None, None, None, None),
         UnitResult::MaxChars(value) => {
             let value = value.map(|value| i64::from(value.get()));
-            ("max_chars", value, None, None)
+            ("max_chars", value, None, None, None)
         }
-        UnitResult::Digest(value) => ("digest", None, Some(value.as_bytes().to_vec()), None),
-        UnitResult::CleaningDoubt(value) => ("cleaning_doubt", None, None, Some(i64::from(value))),
+        UnitResult::Digest(value) => ("digest", None, Some(value.as_bytes().to_vec()), None, None),
+        UnitResult::CleaningDoubt(value) => {
+            ("cleaning_doubt", None, None, Some(i64::from(value)), None)
+        }
+        UnitResult::OutsideBubble(value) => {
+            ("outside_bubble", None, None, None, Some(i64::from(value)))
+        }
     };
-    (kind.to_owned(), max_chars, digest, doubt)
+    (kind.to_owned(), max_chars, digest, doubt, outside)
 }
 
 fn decode_result(
-    (kind, max_chars, digest, doubt): ResultColumns,
+    (kind, max_chars, digest, doubt, outside): ResultColumns,
 ) -> Result<UnitResult, StoreError> {
-    match (kind.as_str(), max_chars, digest, doubt) {
-        ("none", None, None, None) => Ok(UnitResult::None),
-        ("max_chars", None, None, None) => Ok(UnitResult::MaxChars(None)),
-        ("max_chars", Some(value), None, None) => u32::try_from(value)
+    match (kind.as_str(), max_chars, digest, doubt, outside) {
+        ("none", None, None, None, None) => Ok(UnitResult::None),
+        ("max_chars", None, None, None, None) => Ok(UnitResult::MaxChars(None)),
+        ("max_chars", Some(value), None, None, None) => u32::try_from(value)
             .ok()
             .and_then(NonZeroU32::new)
             .map(|value| UnitResult::MaxChars(Some(value)))
             .ok_or(corrupt("work_unit")),
-        ("digest", None, Some(bytes), None) => fingerprint(&bytes).map(UnitResult::Digest),
-        ("cleaning_doubt", None, None, Some(value @ (0 | 1))) => {
+        ("digest", None, Some(bytes), None, None) => fingerprint(&bytes).map(UnitResult::Digest),
+        ("cleaning_doubt", None, None, Some(value @ (0 | 1)), None) => {
             Ok(UnitResult::CleaningDoubt(value == 1))
+        }
+        ("outside_bubble", None, None, None, Some(value @ (0 | 1))) => {
+            Ok(UnitResult::OutsideBubble(value == 1))
         }
         _ => Err(corrupt("work_unit")),
     }
@@ -130,6 +144,7 @@ fn unit_json(unit: &StoredUnit) -> Value {
             json!({"kind": "digest", "value": codec::fingerprint(value)})
         }
         UnitResult::CleaningDoubt(value) => json!({"kind": "cleaning_doubt", "value": value}),
+        UnitResult::OutsideBubble(value) => json!({"kind": "outside_bubble", "value": value}),
     };
     json!({
         "status": status_name(unit.state.status),
@@ -144,6 +159,11 @@ fn decode_unit(stage: StageKind, scope: &UnitScope, value: &Value) -> Decoded<St
     let malformed = DecodeError::Malformed;
     let optional = |value: &Value| (!value.is_null()).then(|| value.clone());
     let result = codec::get(value, "result")?;
+    let flag = || {
+        codec::get(result, "value")?
+            .as_bool()
+            .ok_or(DecodeError::Malformed)
+    };
     let result = match codec::string(codec::get(result, "kind")?)? {
         "none" => UnitResult::None,
         "max_chars" => UnitResult::MaxChars(
@@ -157,11 +177,8 @@ fn decode_unit(stage: StageKind, scope: &UnitScope, value: &Value) -> Decoded<St
                 .transpose()?,
         ),
         "digest" => UnitResult::Digest(codec::decode_fingerprint(codec::get(result, "value")?)?),
-        "cleaning_doubt" => UnitResult::CleaningDoubt(
-            codec::get(result, "value")?
-                .as_bool()
-                .ok_or(DecodeError::Malformed)?,
-        ),
+        "cleaning_doubt" => UnitResult::CleaningDoubt(flag()?),
+        "outside_bubble" => UnitResult::OutsideBubble(flag()?),
         _ => return Err(malformed),
     };
     let revision = i64::try_from(codec::unsigned(codec::get(value, "revision")?)?)
@@ -207,19 +224,25 @@ pub(crate) fn write_unit(
         )?;
         return Ok(());
     };
-    let (result_kind, result_max_chars, result_digest, result_cleaning_doubt) =
-        encode_result(unit.result);
+    let (
+        result_kind,
+        result_max_chars,
+        result_digest,
+        result_cleaning_doubt,
+        result_outside_bubble,
+    ) = encode_result(unit.result);
     connection.execute(
         "INSERT INTO work_units(stage, scope, status, input_key, revision,
                                 result_kind, result_max_chars, result_digest,
-                                result_cleaning_doubt)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                                result_cleaning_doubt, result_outside_bubble)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
          ON CONFLICT(stage, scope) DO UPDATE SET
             status = excluded.status, input_key = excluded.input_key,
             revision = excluded.revision, result_kind = excluded.result_kind,
             result_max_chars = excluded.result_max_chars,
             result_digest = excluded.result_digest,
-            result_cleaning_doubt = excluded.result_cleaning_doubt",
+            result_cleaning_doubt = excluded.result_cleaning_doubt,
+            result_outside_bubble = excluded.result_outside_bubble",
         params![
             stage,
             scope,
@@ -229,7 +252,8 @@ pub(crate) fn write_unit(
             result_kind,
             result_max_chars,
             result_digest,
-            result_cleaning_doubt
+            result_cleaning_doubt,
+            result_outside_bubble
         ],
     )?;
     for (position, output) in unit.outputs.iter().enumerate() {
@@ -338,7 +362,8 @@ pub(crate) fn read_units(
     let filter = only.map(|(stage, scope)| (stage_name(stage), scope_key(scope)));
     let mut statement = connection.prepare_cached(
         "SELECT stage, scope, status, input_key, revision,
-                result_kind, result_max_chars, result_digest, result_cleaning_doubt
+                result_kind, result_max_chars, result_digest, result_cleaning_doubt,
+                result_outside_bubble
          FROM work_units
          WHERE (?1 IS NULL OR (stage = ?1 AND scope = ?2)) ORDER BY stage, scope",
     )?;
@@ -355,7 +380,13 @@ pub(crate) fn read_units(
                     row.get::<_, String>(2)?,
                     row.get::<_, Option<Vec<u8>>>(3)?,
                     row.get::<_, i64>(4)?,
-                    (row.get(5)?, row.get(6)?, row.get(7)?, row.get(8)?),
+                    (
+                        row.get(5)?,
+                        row.get(6)?,
+                        row.get(7)?,
+                        row.get(8)?,
+                        row.get(9)?,
+                    ),
                 ))
             },
         )?
@@ -432,20 +463,28 @@ mod tests {
             UnitResult::Digest(Fingerprint::from_bytes([7; 32])),
             UnitResult::CleaningDoubt(false),
             UnitResult::CleaningDoubt(true),
+            UnitResult::OutsideBubble(false),
+            UnitResult::OutsideBubble(true),
         ] {
             assert_eq!(decode_result(encode_result(result)), Ok(result));
         }
-        let mixed: [ResultColumns; 10] = [
-            ("none".to_owned(), Some(3), None, None),
-            ("none".to_owned(), None, None, Some(0)),
-            ("max_chars".to_owned(), Some(0), None, None),
-            ("max_chars".to_owned(), Some(1 << 32), None, None),
-            ("max_chars".to_owned(), None, Some(vec![0; 32]), None),
-            ("digest".to_owned(), None, None, None),
-            ("digest".to_owned(), None, Some(vec![0; 31]), None),
-            ("cleaning_doubt".to_owned(), None, None, None),
-            ("cleaning_doubt".to_owned(), None, None, Some(2)),
-            ("cleaning_doubt".to_owned(), Some(3), None, Some(1)),
+        let mixed: [ResultColumns; 16] = [
+            ("none".to_owned(), Some(3), None, None, None),
+            ("none".to_owned(), None, None, Some(0), None),
+            ("none".to_owned(), None, None, None, Some(0)),
+            ("max_chars".to_owned(), Some(0), None, None, None),
+            ("max_chars".to_owned(), Some(1 << 32), None, None, None),
+            ("max_chars".to_owned(), None, Some(vec![0; 32]), None, None),
+            ("digest".to_owned(), None, None, None, None),
+            ("digest".to_owned(), None, Some(vec![0; 31]), None, None),
+            ("cleaning_doubt".to_owned(), None, None, None, None),
+            ("cleaning_doubt".to_owned(), None, None, Some(2), None),
+            ("cleaning_doubt".to_owned(), Some(3), None, Some(1), None),
+            ("cleaning_doubt".to_owned(), None, None, None, Some(1)),
+            ("outside_bubble".to_owned(), None, None, None, None),
+            ("outside_bubble".to_owned(), None, None, None, Some(2)),
+            ("outside_bubble".to_owned(), None, None, Some(1), None),
+            ("outside_bubble".to_owned(), None, None, Some(1), Some(1)),
         ];
         for columns in mixed {
             assert_eq!(decode_result(columns), Err(corrupt("work_unit")));
@@ -453,29 +492,42 @@ mod tests {
     }
 
     #[test]
-    fn a_cleaning_doubt_round_trips_in_the_history() {
+    fn yes_or_no_results_round_trip_in_the_history() {
+        type Variant = fn(bool) -> UnitResult;
+        let variants: [(StageKind, &str, Variant); 2] = [
+            (
+                StageKind::Classify,
+                "cleaning_doubt",
+                UnitResult::CleaningDoubt,
+            ),
+            (
+                StageKind::BubbleSeg,
+                "outside_bubble",
+                UnitResult::OutsideBubble,
+            ),
+        ];
         let scope = UnitScope::Region(RegionId::generate(&mut SequentialIdGenerator::new(9)));
-        for value in [false, true] {
+        for ((stage, kind, variant), value) in variants
+            .into_iter()
+            .flat_map(|variant| [(variant, false), (variant, true)])
+        {
             let unit = StoredUnit {
                 state: UnitState {
-                    stage: StageKind::Classify,
+                    stage,
                     scope: scope.clone(),
                     status: UnitStatus::Stale,
                     input_key: Some(Fingerprint::from_bytes([7; 32])),
                 },
                 outputs: Vec::new(),
-                result: UnitResult::CleaningDoubt(value),
+                result: variant(value),
                 revision: ProjectRevision::from_sql(3).unwrap(),
             };
             let mut json = unit_json(&unit);
-            assert_eq!(
-                json["result"],
-                json!({"kind": "cleaning_doubt", "value": value})
-            );
-            assert_eq!(decode_unit(StageKind::Classify, &scope, &json), Ok(unit));
+            assert_eq!(json["result"], json!({"kind": kind, "value": value}));
+            assert_eq!(decode_unit(stage, &scope, &json), Ok(unit));
             for damaged in [json!(null), json!(1), json!("true")] {
                 json["result"]["value"] = damaged;
-                assert!(decode_unit(StageKind::Classify, &scope, &json).is_err());
+                assert!(decode_unit(stage, &scope, &json).is_err());
             }
         }
     }

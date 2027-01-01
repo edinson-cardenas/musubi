@@ -26,7 +26,9 @@ use musubi_domain::order::READING_ORDER_VERSION;
 use musubi_domain::stages::translation::ProviderTarget;
 use musubi_domain::{Fingerprint, SourceLanguage, StageKind};
 use musubi_vision::detector::{DetectionSettings, TEXT_MASK_VERSION};
-use musubi_vision::{BUBBLE_SEG_VERSION, CLASSIFY_VERSION, PANELS_VERSION, manga_ocr, paddle_ocr};
+use musubi_vision::{
+    BUBBLE_SEG_VERSION, CLASSIFY_VERSION, CLEAN_VERSION, PANELS_VERSION, manga_ocr, paddle_ocr,
+};
 
 /// Error de construcción de la configuración.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -379,6 +381,7 @@ impl Default for PipelineConfig {
             (StageKind::BubbleSeg, BUBBLE_SEG_VERSION),
             (StageKind::PanelsOrder, PANELS_VERSION),
             (StageKind::Classify, CLASSIFY_VERSION),
+            (StageKind::Clean, CLEAN_VERSION),
         ] {
             versions.insert(stage, StageVersion::new(stage, version, "", "", ""));
         }

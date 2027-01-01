@@ -35,12 +35,11 @@
 //!   y los ajustes del detector. La de una región, su caja y la versión de la
 //!   máscara de texto; si la máscara es del editor o la región es `Ignore`, solo
 //!   que se omite.
-//! * `bubble_seg` depende de la detección de su página solo por las cajas de los
-//!   globos, que resume el resultado de esa unidad: otra confianza no lo repite.
-//!   Se omite como la máscara de texto.
-//! * `classify` depende de la detección entera de su página: lee la clase del
-//!   texto, si es dudosa y el globo que contiene la región. Otras confianzas la
-//!   repiten. Con un tipo del editor se omite.
+//! * `bubble_seg` y `classify` dependen de la detección entera de su página: leen los
+//!   globos y la clase de los textos. Otras confianzas los repiten, pero con las mismas
+//!   máscaras y tipos nadie más se repite. `bubble_seg` se omite como la máscara de
+//!   texto, salvo si el editor descartó la suya: aún dice si el texto está fuera de un
+//!   globo. `classify` se omite con un tipo del editor.
 //! * `ocr` no lee el tipo ni las máscaras. Se omite si el texto lo decidió el editor o
 //!   si descartó la región.
 //! * La clasificación efectiva no escribe `region.kind`: su resultado es
@@ -53,6 +52,8 @@
 //!   ausente: una sugerencia obsoleta que señalaba arte protegido conserva los
 //!   píxeles (§5). Para las demás etapas, una dependencia no vigente está
 //!   ausente.
+//! * `clean` lleva lo que decide de cada región (`Planner::cleaning`), que es lo mismo
+//!   que recibe su ejecutor.
 //! * `translate` lee el `max_chars` guardado de cada región de su lote,
 //!   aunque el presupuesto esté obsoleto: un cambio de geometría, máscaras o
 //!   tipografía no lo invalida hasta que el valor recalculado es otro
@@ -71,9 +72,9 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
 
 use musubi_domain::{
-    ChapterContent, CulturalNote, Fingerprint, MaskRef, NoteAnchor, NoteDestination,
-    NoteDisposition, OptionalField, PageContent, PageId, Panel, Rect, RegionId, RegionKind,
-    StageKind, StyleGuide, TextRegion, Tracked, UnitResult, UnitScope,
+    ChapterContent, CulturalNote, EditorialField, Fingerprint, MaskRef, NoteAnchor,
+    NoteDestination, NoteDisposition, OptionalField, PageContent, PageId, Panel, Rect, RegionId,
+    RegionKind, StageKind, StyleGuide, TextRegion, Tracked, UnitResult, UnitScope,
 };
 use musubi_store::{FingerprintHasher, SeriesSnapshot, StoredUnit};
 
@@ -84,8 +85,10 @@ use crate::canonical::{
     hash_style_typographic, hash_text_value, hash_tracked, hash_typography_config,
     hash_unit_result, hash_value, note_band_tag, note_destination_tag, note_disposition_tag,
 };
+use crate::clean::Cleaning;
 use crate::config::PipelineConfig;
-use crate::editorial::inputs::{RegionSite, Settings, has_stale_cleaning_decision, unit_content};
+use crate::detections::OUTSIDE_BUBBLE_VERSION;
+use crate::editorial::inputs::{RegionSite, Settings, has_stale_decision, unit_content};
 use crate::issues::{MIN_SFX_CONFIDENCE, is_unconfirmed_sfx};
 use crate::unit::{PlanState, PlannedUnit, UnitKey, UnitPlan, UnitStates};
 
@@ -172,6 +175,12 @@ pub(crate) fn skips_bubble_mask(region: &TextRegion) -> bool {
     is_ignored(region) || region.bubble_mask().is_human_decision()
 }
 
+/// La unidad de `bubble_seg` no hace nada. Si el editor descartó la máscara, no se busca
+/// otra, pero sí si el texto está fuera de un globo.
+pub(crate) fn skips_bubble_seg(region: &TextRegion) -> bool {
+    is_ignored(region) || skips_bubble_mask(region) && !region.bubble_mask().is_cleared_by_human()
+}
+
 /// El tipo lo decidió el editor: no se propone ninguno.
 pub(crate) fn skips_classify(region: &TextRegion) -> bool {
     region.kind().is_protected()
@@ -188,7 +197,7 @@ pub(crate) fn skips_ocr(region: &TextRegion) -> bool {
 /// La etapa lee las detecciones de la página para esta región.
 fn reads_detections(stage: StageKind, region: &TextRegion) -> bool {
     match stage {
-        StageKind::BubbleSeg => !skips_bubble_mask(region),
+        StageKind::BubbleSeg => !skips_bubble_seg(region),
         StageKind::Classify => !skips_classify(region),
         _ => false,
     }
@@ -758,7 +767,7 @@ impl<'a> Planner<'a> {
 
     /// La región se puede limpiar (§5, §6.4): su tipo efectivo lo permite y no es
     /// dudoso, y sus dos máscaras son aptas. Todo tiene que estar vigente, también lo
-    /// que decidió el editor. Es la única comprobación: `clean` debe usar esta.
+    /// que decidió el editor. Es la única comprobación: `clean` usa esta.
     pub(crate) fn can_clean(&self, id: RegionId) -> bool {
         let Some((page, region)) = self.region(id) else {
             return false;
@@ -779,7 +788,15 @@ impl<'a> Planner<'a> {
         region.kind().value().is_cleanable()
             && confirms_kind
             && self.has_cleaning_doubt(region) == Some(false)
-            && !self.has_stale_cleaning_decision(page, region)
+            && !self.has_stale_decision(
+                page,
+                region,
+                &[
+                    EditorialField::Kind,
+                    EditorialField::TextMask,
+                    EditorialField::BubbleMask,
+                ],
+            )
             && has_current_box
             && [
                 (region.text_mask(), StageKind::Detect),
@@ -791,7 +808,43 @@ impl<'a> Planner<'a> {
             })
     }
 
-    fn has_stale_cleaning_decision(&self, page: &PageContent, region: &TextRegion) -> bool {
+    /// Qué hace `clean` con cada región de la página, en un orden fijo. Es lo que entra
+    /// en su huella y lo que recibe su ejecutor.
+    pub(crate) fn cleaning<'p>(&self, page: &'p PageContent) -> Vec<(&'p TextRegion, Cleaning)> {
+        by_id(page)
+            .into_iter()
+            .map(|region| {
+                let cleaning = if self.can_clean(region.id()) {
+                    Cleaning::Clean
+                } else if self.has_reliable_text_mask(page, region) {
+                    Cleaning::ProtectMask
+                } else {
+                    Cleaning::ProtectBox
+                };
+                (region, cleaning)
+            })
+            .collect()
+    }
+
+    /// La máscara de texto sirve para proteger la región en lugar de su caja (§6.4): es
+    /// apta o la fijó el editor, y corresponde a la caja actual.
+    fn has_reliable_text_mask(&self, page: &PageContent, region: &TextRegion) -> bool {
+        let mask = region.text_mask();
+        allows_cleaning(mask)
+            && if mask.is_human_decision() {
+                !self.has_stale_decision(page, region, &[EditorialField::TextMask])
+            } else {
+                // La de una descartada no se recalcula: puede ser de otra caja.
+                !is_ignored(region) && self.current(&text_mask_key(region.id())).is_some()
+            }
+    }
+
+    fn has_stale_decision(
+        &self,
+        page: &PageContent,
+        region: &TextRegion,
+        fields: &[EditorialField],
+    ) -> bool {
         let settings = *self
             .cleaning_settings
             .get_or_init(|| Settings::new(&self.content.chapter, self.series, None));
@@ -800,7 +853,7 @@ impl<'a> Planner<'a> {
             panels: &[],
             region,
         };
-        has_stale_cleaning_decision(settings, site)
+        has_stale_decision(settings, site, fields)
     }
 
     // -- Huellas compartidas -----------------------------------------------
@@ -951,33 +1004,28 @@ impl<'a> Planner<'a> {
         hash_rect(h, region.geometry().value().bbox());
     }
 
-    /// Se omite como en [`Self::hash_text_mask`]. La viñeta no entra: la asigna una
-    /// etapa posterior.
+    /// La viñeta no entra: la asigna una etapa posterior.
     fn hash_bubble_seg(&self, h: &mut FingerprintHasher, page: &PageContent, region: &TextRegion) {
-        if skips_bubble_mask(region) {
+        if skips_bubble_seg(region) {
             h.text("skipped");
             return;
         }
-        hash_page_image(h, page);
         // El cálculo no lee el contorno.
         hash_rect(h, region.geometry().value().bbox());
+        h.text("outside-bubble");
+        h.text(OUTSIDE_BUBBLE_VERSION);
+        // Los globos y la clase del texto.
+        h.text("page-detection");
+        self.hash_dependency(h, &page_detection_key(page));
+        if skips_bubble_mask(region) {
+            h.text("no-mask");
+            return;
+        }
+        hash_page_image(h, page);
         hash_value(h, region.text_mask(), hash_mask_ref);
         // Las cajas de los otros textos separan globos unidos (§6.4).
         h.text("text-boxes");
         h.fingerprint(self.text_boxes(page));
-        h.text("detected-bubbles");
-        match self.current(&page_detection_key(page)) {
-            // Los globos de la página, sin las demás cajas ni las confianzas.
-            Some(StoredUnit {
-                result: UnitResult::Digest(bubbles),
-                ..
-            }) => {
-                h.text("current");
-                h.fingerprint(*bubbles);
-            }
-            // Las detecciones de versiones anteriores no tienen ese resumen.
-            _ => self.hash_dependency(h, &page_detection_key(page)),
-        }
     }
 
     /// De las viñetas y del orden, que esta etapa escribe, solo entran las
@@ -1105,11 +1153,12 @@ impl<'a> Planner<'a> {
                 hash_patch(h, patch);
             }
         }
-        for region in by_id(page) {
+        for (region, cleaning) in self.cleaning(page) {
             h.text("region");
             h.text(&region.id().to_string());
-            // Sin una máscara apta o confirmada por el editor se protege la
-            // caja (§6.4).
+            // Depende de qué unidades están vigentes y de qué decisiones del editor están
+            // obsoletas, que no están en nada de lo que sigue.
+            h.text(cleaning.tag());
             hash_geometry(h, region.geometry().value());
             hash_mask(h, region.text_mask());
             hash_mask(h, region.bubble_mask());
@@ -1243,8 +1292,10 @@ impl<'a> Planner<'a> {
         h.text("clean-art");
         let clean = UnitKey::new(StageKind::Clean, UnitScope::Page(page.page.id()));
         self.hash_dependency(h, &clean);
-        if self.current(&clean).is_none() {
-            // Sin arte limpio, la base de la escena es el original (§6.6).
+        let clean = self.current(&clean);
+        if clean.is_none_or(|unit| unit.outputs.is_empty()) {
+            // Sin arte limpio, o sin nada que limpiar, la base de la escena es el
+            // original (§6.6).
             hash_page_source(h, &page.page);
         }
         self.hash_scene_style(h);
@@ -1411,6 +1462,10 @@ fn allows_cleaning(mask: &OptionalField<MaskRef>) -> bool {
 
 fn page_detection_key(page: &PageContent) -> UnitKey {
     UnitKey::new(StageKind::Detect, UnitScope::Page(page.page.id()))
+}
+
+fn text_mask_key(region: RegionId) -> UnitKey {
+    UnitKey::new(StageKind::Detect, UnitScope::Region(region))
 }
 
 fn classify_key(region: RegionId) -> UnitKey {

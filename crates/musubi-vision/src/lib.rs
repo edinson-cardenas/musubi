@@ -15,6 +15,7 @@
 //! - [`ClassicPanelDetector`]: viñetas, sin modelo.
 //! - [`HeuristicClassifier`]: tipo de cada región, sin modelo.
 //! - [`is_background_flat`]: si el fondo de un texto es liso.
+//! - [`authorized_area`] y [`compose`]: qué se puede limpiar y su copia en el arte.
 //! - [`identity`]: modelo mínimo para ensayar la instalación.
 //!
 //! **Bloqueo.** Cargar la biblioteca, abrir un modelo, ejecutarlo y consultar su
@@ -34,6 +35,7 @@ pub mod paddle_ocr;
 mod background;
 mod bubble;
 mod classify;
+mod clean;
 mod detections;
 mod english;
 mod known;
@@ -56,6 +58,10 @@ mod tests;
 pub use background::is_background_flat;
 pub use bubble::{BUBBLE_SEG_VERSION, ClassicBubbleSegmenter};
 pub use classify::{CLASSIFY_VERSION, HeuristicClassifier};
+pub use clean::{
+    AuthorizedArea, CLEAN_VERSION, ProtectedZone, TextInBubble, authorized_area, compose,
+    text_in_bubble,
+};
 pub use detector::ComicTextDetector;
 pub use english::{PaddleOcr, PaddleOcrFiles};
 pub use known::{CheckError, Mismatch};

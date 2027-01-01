@@ -547,8 +547,12 @@ pub fn schema_version(root: &Path) -> i64 {
         .unwrap()
 }
 
-/// Columnas que añaden las versiones 7 y 8.
-pub const ADDED_COLUMNS: &[&str] = &["work_units.result_cleaning_doubt", "regions.dismissed"];
+/// Columnas que añaden las versiones 7, 8 y 9.
+pub const ADDED_COLUMNS: &[&str] = &[
+    "work_units.result_cleaning_doubt",
+    "regions.dismissed",
+    "work_units.result_outside_bubble",
+];
 
 /// Todas las filas de todas las tablas, sin las columnas `tabla.columna` de
 /// `without`.
@@ -577,10 +581,49 @@ pub fn rows(root: &Path, without: &[&str]) -> BTreeMap<String, Vec<String>> {
     tables.into_iter().map(dump).collect()
 }
 
+/// Devuelve `work_units` a su forma de la versión 8, sin el resultado
+/// `outside_bubble`.
+fn remove_outside_bubble(connection: &rusqlite::Connection) {
+    let mut table: String = connection
+        .query_row(
+            "SELECT sql FROM sqlite_schema WHERE name = 'work_units'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    for added in [
+        ", 'outside_bubble'",
+        "
+    result_outside_bubble INTEGER
+        CHECK ((result_kind = 'outside_bubble') = (result_outside_bubble IS NOT NULL)
+               AND (result_outside_bubble IS NULL OR result_outside_bubble IN (0, 1))),",
+    ] {
+        assert!(table.contains(added), "{added}");
+        table = table.replace(added, "");
+    }
+    rebuild_work_units(
+        connection,
+        &format!("{table};"),
+        "stage, scope, status, input_key, revision,
+         result_kind, result_max_chars, result_digest, result_cleaning_doubt",
+    );
+}
+
 /// Devuelve `work_units` a su forma de la versión 6, sin el resultado
-/// `cleaning_doubt`, y conserva sus filas y sus disparadores. El SQL es el de
-/// las migraciones 1 y 2, literal: el almacén compara el texto.
+/// `cleaning_doubt`. El SQL es el de las migraciones 1 y 2, literal: el almacén
+/// compara el texto.
 fn remove_cleaning_doubt(connection: &rusqlite::Connection) {
+    rebuild_work_units(
+        connection,
+        WORK_UNITS_V6,
+        "stage, scope, status, input_key, revision,
+         result_kind, result_max_chars, result_digest",
+    );
+}
+
+/// Crea de nuevo `work_units` con `create` y conserva `columns` de sus filas y sus
+/// disparadores.
+fn rebuild_work_units(connection: &rusqlite::Connection, create: &str, columns: &str) {
     let triggers = ["insert", "update", "delete"].map(|kind| -> String {
         connection
             .query_row(
@@ -595,10 +638,8 @@ fn remove_cleaning_doubt(connection: &rusqlite::Connection) {
             "PRAGMA foreign_keys = OFF;
              CREATE TEMP TABLE saved AS SELECT * FROM work_units;
              DROP TABLE work_units;
-             {WORK_UNITS_V6}
-             INSERT INTO work_units
-             SELECT stage, scope, status, input_key, revision,
-                    result_kind, result_max_chars, result_digest FROM saved;
+             {create}
+             INSERT INTO work_units SELECT {columns} FROM saved;
              DROP TABLE saved;
              {};
              PRAGMA foreign_keys = ON;",
@@ -660,14 +701,17 @@ fn remove_detections_role(connection: &rusqlite::Connection) {
         .unwrap();
 }
 
-/// Devuelve la base a una versión del esquema, de la 1 a la 7. Al abrirla, el
+/// Devuelve la base a una versión del esquema, de la 1 a la 8. Al abrirla, el
 /// almacén exige que sus tablas coincidan exactamente con las de esa versión,
 /// así que la prueba parte de una base auténtica.
 pub fn downgrade(root: &Path, version: i64) {
     let connection = rusqlite::Connection::open(root.join(PROJECT_DATABASE)).unwrap();
-    connection
-        .execute_batch("ALTER TABLE regions DROP COLUMN dismissed;")
-        .unwrap();
+    remove_outside_bubble(&connection);
+    if version <= 7 {
+        connection
+            .execute_batch("ALTER TABLE regions DROP COLUMN dismissed;")
+            .unwrap();
+    }
     if version <= 6 {
         remove_cleaning_doubt(&connection);
     }

@@ -301,9 +301,9 @@ Los estados de las tareas son **Pendiente**, **En curso**, **Bloqueada** y **Ver
 
 ### S4.2 Máscara autorizada y protección del arte
 
-**Depende de** S3.3, S3.4 y S3.6.
+**Depende de** S3.3, S3.4 y S3.6. Por decisión del usuario del 2026-12-31, los tres pasos se adelantan a S3.6 y se prueban con páginas dibujadas. La tolerancia del globo con páginas reales espera a ese benchmark.
 
-1. Construir el área de limpieza a partir de la máscara de texto dilatada de 2 a 4 px a 300 DPI, con ajuste a la resolución de trabajo, el interior apto del globo y la exclusión de zonas protegidas. Proteger SFX, textos sueltos, fondo, descartes y regiones ambiguas. Si la máscara protectora de texto resulta poco fiable, usar su caja. Distinguir un texto suelto de un globo cuya máscara falló con las reglas de §6.4, y no registrar `MissingBubbleMask` en los sueltos.
+1. Construir el área de limpieza a partir de la máscara de texto dilatada de 2 a 4 px a 300 DPI, con ajuste a la resolución de trabajo, el interior apto del globo y la exclusión de zonas protegidas. Proteger SFX, textos sueltos, fondo, regiones `Ignore` y regiones ambiguas. Si la máscara protectora de texto resulta poco fiable, usar su caja. Distinguir un texto suelto de un globo cuya máscara falló con las reglas de §6.4, y no registrar `MissingBubbleMask` en los sueltos.
 2. Usar `can_clean`, la comprobación de S3.4, e incluir lo que decide en la huella de `clean`. Mantener los píxeles originales cuando falten máscaras aptas. Emitir las incidencias de máscara o `ProtectedArtOverlap` correspondientes. Bloquear la limpieza de zonas en las que permanece una duda de clasificación.
 3. Preparar casos de máscara de globo que invade una SFX, caja de texto dudosa, fondo integrado, `Ignore` humano, texto suelto y máscaras vacías o provisionales. Usar un relleno de prueba que sea fácil detectar para comprobar que el recorte protege todas las zonas requeridas.
 

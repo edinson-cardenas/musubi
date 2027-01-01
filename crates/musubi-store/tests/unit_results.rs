@@ -54,6 +54,8 @@ fn every_unit_result_survives_reopening() {
         UnitResult::Digest(hash(81)),
         UnitResult::CleaningDoubt(false),
         UnitResult::CleaningDoubt(true),
+        UnitResult::OutsideBubble(false),
+        UnitResult::OutsideBubble(true),
     ] {
         let mut fixture = fixture();
         let state = budget(&fixture, UnitStatus::Current);
@@ -76,6 +78,8 @@ fn changing_only_the_result_is_a_change_and_replaces_the_previous_one() {
         UnitResult::MaxChars(None),
         UnitResult::CleaningDoubt(false),
         UnitResult::CleaningDoubt(true),
+        UnitResult::OutsideBubble(true),
+        UnitResult::OutsideBubble(false),
         UnitResult::None,
     ];
     for result in results {
@@ -113,6 +117,12 @@ fn the_database_rejects_a_result_with_mixed_values() {
         "result_kind = 'cleaning_doubt'",
         "result_kind = 'cleaning_doubt', result_cleaning_doubt = 2",
         "result_kind = 'cleaning_doubt', result_cleaning_doubt = 1, result_max_chars = 3",
+        "result_outside_bubble = 0",
+        "result_kind = 'outside_bubble'",
+        "result_kind = 'outside_bubble', result_outside_bubble = 2",
+        "result_kind = 'outside_bubble', result_cleaning_doubt = 1",
+        "result_kind = 'outside_bubble', result_outside_bubble = 1, result_cleaning_doubt = 1",
+        "result_kind = 'cleaning_doubt', result_outside_bubble = 1",
     ] {
         let sql = format!("UPDATE work_units SET {assignment}");
         assert!(connection.execute(&sql, []).is_err(), "{assignment}");
@@ -183,7 +193,7 @@ fn a_project_of_the_previous_schema_keeps_its_data() {
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
     // Literal a propósito: una migración nueva obliga a revisar esta prueba.
-    assert_eq!(version, 8);
+    assert_eq!(version, 9);
     assert_eq!(version, DatabaseKind::Project.schema_version());
 
     // La base migrada admite resultados nuevos.
@@ -245,7 +255,7 @@ fn a_version_6_project_keeps_every_unit_and_admits_a_cleaning_doubt() {
 
     let (_directory, root, mut project, report, content) = fixture.reopen();
     assert!(report.is_clean(), "{report:?}");
-    assert_eq!(common::schema_version(&root), 8);
+    assert_eq!(common::schema_version(&root), 9);
     assert_eq!(common::rows(&root, common::ADDED_COLUMNS), rows);
     assert_eq!(project.load().unwrap().0, content);
     assert_eq!(project.unit_states().unwrap(), units);
@@ -288,6 +298,120 @@ fn a_version_6_project_keeps_every_unit_and_admits_a_cleaning_doubt() {
     assert_eq!(common::rows(&root, &[])["work_unit_outputs"].len(), 2);
 }
 
+/// La versión 9 también crea de nuevo las unidades: conserva todos los resultados
+/// que ya existían, sus salidas y el historial.
+#[test]
+fn a_version_8_project_keeps_every_result_and_admits_an_outside_bubble() {
+    let mut fixture = fixture();
+    let page = fixture.page_id(0);
+    let detections = fixture.project.assets().publish(page, b"[]").unwrap();
+    let output = asset_ref(&detections, AssetRole::Detections);
+    let regions: Vec<_> = fixture
+        .content
+        .pages
+        .iter()
+        .flat_map(|page| &page.regions)
+        .map(|region| UnitScope::Region(region.id()))
+        .collect();
+    let unit = |stage, scope: &UnitScope, status| UnitState {
+        stage,
+        scope: scope.clone(),
+        status,
+        input_key: Some(hash(90)),
+    };
+    let bubble = unit(StageKind::BubbleSeg, &regions[0], UnitStatus::Current);
+    let detect = unit(
+        StageKind::Detect,
+        &UnitScope::Page(page),
+        UnitStatus::Current,
+    );
+    let stored = [
+        (detect, UnitResult::Digest(hash(91))),
+        (bubble.clone(), UnitResult::None),
+        (
+            unit(StageKind::Budget, &regions[0], UnitStatus::Stale),
+            UnitResult::MaxChars(NonZeroU32::new(30)),
+        ),
+        (
+            unit(StageKind::Budget, &regions[1], UnitStatus::Current),
+            UnitResult::MaxChars(None),
+        ),
+        (
+            unit(StageKind::Classify, &regions[0], UnitStatus::Current),
+            UnitResult::CleaningDoubt(false),
+        ),
+        (
+            unit(StageKind::Classify, &regions[1], UnitStatus::Failed),
+            UnitResult::CleaningDoubt(true),
+        ),
+    ];
+    // Como edición, para que las unidades queden también en el historial.
+    let region = fixture.content.pages[0].regions[0].id();
+    let base = fixture.project.revisions().unwrap().expect_all();
+    fixture
+        .project
+        .edit(base, &command("region.translate"), |writer| {
+            writer.confirm_asset(&detections)?;
+            writer.update_region(region, |region| {
+                region
+                    .translation_mut()
+                    .set_by_human(EditorialText::new("otra"), None);
+                Ok(())
+            })?;
+            for (state, result) in &stored {
+                let outputs: &[_] = if state.stage == StageKind::Detect {
+                    &[output]
+                } else {
+                    &[]
+                };
+                writer.put_unit_state(state, outputs, *result)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let units = fixture.project.unit_states().unwrap();
+    let history = fixture.project.history().unwrap();
+    let content = fixture.project.load().unwrap();
+    let latest = (common::rows(&fixture.root, &[]), schema(&fixture.root));
+    common::downgrade(&fixture.root, 8);
+    assert_eq!(common::schema_version(&fixture.root), 8);
+    let rows = common::rows(&fixture.root, &[]);
+    // Las seis y la de importación de cada página.
+    assert_eq!(rows["work_units"].len(), 8);
+    assert_eq!(rows["work_unit_outputs"].len(), 3);
+    assert_eq!(rows["unit_events"].len(), 6);
+
+    let (_directory, root, mut project, report, _) = fixture.reopen();
+    assert!(report.is_clean(), "{report:?}");
+    assert_eq!(common::schema_version(&root), 9);
+    let added = ["work_units.result_outside_bubble"];
+    assert_eq!(common::rows(&root, &added), rows);
+    assert_eq!((common::rows(&root, &[]), schema(&root)), latest);
+    assert_eq!(project.load().unwrap(), content);
+    assert_eq!(project.unit_states().unwrap(), units);
+    assert_eq!(project.history().unwrap(), history);
+
+    let outside = UnitResult::OutsideBubble(true);
+    project
+        .commit(
+            Precondition::CheckedByCaller,
+            &command("pipeline.bubble_seg"),
+            |writer| writer.put_unit_state(&bubble, &[], outside),
+        )
+        .unwrap();
+    // Un proyecto ya migrado se abre sin cambios.
+    let migrated = (common::rows(&root, &[]), schema(&root));
+    drop(project);
+    let (project, _) = Project::open(&root).unwrap();
+    assert_eq!((common::rows(&root, &[]), schema(&root)), migrated);
+    let units = project.unit_states().unwrap();
+    assert!(
+        units
+            .iter()
+            .any(|unit| unit.state == bubble && unit.result == outside)
+    );
+}
+
 /// Definición completa de cada tabla, índice y disparador.
 fn schema(root: &Path) -> Vec<String> {
     let raw = Connection::open(root.join(PROJECT_DATABASE)).unwrap();
@@ -302,10 +426,16 @@ fn schema(root: &Path) -> Vec<String> {
     .unwrap()
 }
 
-/// La migración 7 falla al copiar una salida sin recurso, cuando ya ha borrado
+/// Las migraciones 7 y 9 fallan al copiar una salida sin recurso, cuando ya han borrado
 /// las dos tablas: la base queda como estaba (§6.2).
 #[test]
-fn a_failed_migration_from_version_6_changes_nothing() {
+fn a_failed_migration_of_the_units_changes_nothing() {
+    for version in [6, 8] {
+        check_failed_migration(version);
+    }
+}
+
+fn check_failed_migration(version: i64) {
     let mut fixture = fixture();
     let state = budget(&fixture, UnitStatus::Stale);
     put(
@@ -320,7 +450,7 @@ fn a_failed_migration_from_version_6_changes_nothing() {
         ..
     } = fixture;
     drop(project);
-    common::downgrade(&root, 6);
+    common::downgrade(&root, version);
     let raw = Connection::open(root.join(PROJECT_DATABASE)).unwrap();
     raw.execute_batch(
         "PRAGMA foreign_keys = OFF;
@@ -335,7 +465,7 @@ fn a_failed_migration_from_version_6_changes_nothing() {
     assert_eq!(rows["work_units"].len(), 3);
 
     assert_eq!(Project::open(&root).unwrap_err(), StoreError::Migration);
-    assert_eq!(common::schema_version(&root), 6);
+    assert_eq!(common::schema_version(&root), version);
     assert_eq!(common::rows(&root, &[]), rows);
     assert_eq!(schema(&root), schema_before);
 
@@ -345,18 +475,19 @@ fn a_failed_migration_from_version_6_changes_nothing() {
         .unwrap();
     drop(raw);
     Project::open(&root).unwrap();
-    assert_eq!(common::schema_version(&root), 8);
+    assert_eq!(common::schema_version(&root), 9);
     drop(directory);
 }
 
-/// La tabla que crea la migración 7 rechaza los mismos valores que la anterior.
+/// La tabla que crean las migraciones 7 y 9 rechaza los mismos valores que la
+/// original.
 #[test]
 fn a_migrated_project_still_rejects_invalid_units() {
     let fixture = fixture();
     common::downgrade(&fixture.root, 6);
     let (_directory, root, project, _report, _content) = fixture.reopen();
     drop(project);
-    assert_eq!(common::schema_version(&root), 8);
+    assert_eq!(common::schema_version(&root), 9);
     let raw = Connection::open(root.join(PROJECT_DATABASE)).unwrap();
     let insert = |scope: &str, stage: &str, status: &str, key: &str| {
         raw.execute_batch(&format!(
