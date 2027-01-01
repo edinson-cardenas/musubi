@@ -547,7 +547,11 @@ pub fn schema_version(root: &Path) -> i64 {
         .unwrap()
 }
 
-/// Todas las filas de todas las tablas, sin las columnas `without`.
+/// Columnas que añaden las versiones 7 y 8.
+pub const ADDED_COLUMNS: &[&str] = &["work_units.result_cleaning_doubt", "regions.dismissed"];
+
+/// Todas las filas de todas las tablas, sin las columnas `tabla.columna` de
+/// `without`.
 pub fn rows(root: &Path, without: &[&str]) -> BTreeMap<String, Vec<String>> {
     let raw = rusqlite::Connection::open(root.join(PROJECT_DATABASE)).unwrap();
     let list = |sql: &str| -> Vec<String> {
@@ -563,7 +567,7 @@ pub fn rows(root: &Path, without: &[&str]) -> BTreeMap<String, Vec<String>> {
         let columns = list(&format!("SELECT name FROM pragma_table_info('{table}')"));
         let values: Vec<String> = columns
             .iter()
-            .filter(|column| !without.contains(&column.as_str()))
+            .filter(|column| !without.contains(&format!("{table}.{column}").as_str()))
             .map(|column| format!("quote({column})"))
             .collect();
         let values = values.join(" || ',' || ");
@@ -656,12 +660,17 @@ fn remove_detections_role(connection: &rusqlite::Connection) {
         .unwrap();
 }
 
-/// Devuelve la base a una versión del esquema, de la 1 a la 6. Al abrirla, el
+/// Devuelve la base a una versión del esquema, de la 1 a la 7. Al abrirla, el
 /// almacén exige que sus tablas coincidan exactamente con las de esa versión,
 /// así que la prueba parte de una base auténtica.
 pub fn downgrade(root: &Path, version: i64) {
     let connection = rusqlite::Connection::open(root.join(PROJECT_DATABASE)).unwrap();
-    remove_cleaning_doubt(&connection);
+    connection
+        .execute_batch("ALTER TABLE regions DROP COLUMN dismissed;")
+        .unwrap();
+    if version <= 6 {
+        remove_cleaning_doubt(&connection);
+    }
     if version <= 5 {
         remove_detections_role(&connection);
     }

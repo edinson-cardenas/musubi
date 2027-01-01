@@ -20,18 +20,48 @@
 
 import type {
   CommandError,
+  CreateRequest,
+  DetectView,
+  DraftView,
   EditRequest,
   EditResult,
   HistoryStep,
+  HomeView,
+  ImportView,
+  ModelsView,
   PageEdit,
   PageView,
   ProjectView,
+  RecentProject,
 } from "../generated/types";
 import type { ContourDraft } from "./contour";
-import { complete, elementOf, keyOf, mapIds, preview, rename, without } from "./edits";
+import { firstScreen, type Screen } from "./steps";
+import { complete, decides, elementOf, keyOf, mapIds, preview, rename, without } from "./edits";
 
 export interface Backend {
+  readHome(): Promise<HomeView>;
+  openRecent(id: number): Promise<ProjectView>;
+  /** Devuelve los que quedan. No borra nada del proyecto. */
+  forgetRecent(id: number): Promise<RecentProject[]>;
   chooseProject(): Promise<ProjectView | null>;
+  /** Pregunta por las imágenes de un proyecto nuevo. `null` si no se elige nada. */
+  choosePages(): Promise<DraftView | null>;
+  /** Pregunta dónde guardarlo. */
+  chooseDestination(): Promise<DraftView | null>;
+  /** Crea el proyecto y lo abre. `null` si se canceló antes de crearlo. */
+  createProject(request: CreateRequest): Promise<ImportView | null>;
+  /** Pregunta por las imágenes del proyecto abierto e importa las que faltan. */
+  completeImport(): Promise<ImportView | null>;
+  /** Qué modelos faltan. Es rápido: no descarga nada. */
+  readModels(): Promise<ModelsView>;
+  /** Lo que se descargará, también lo dañado. Tarda en comprobarlo. `null` si se canceló. */
+  planModels(): Promise<ModelsView | null>;
+  /** Lo descarga. `false` si se canceló. */
+  installModels(): Promise<boolean>;
+  /** Detecta en el proyecto abierto lo que falte. Conserva lo que marcó el usuario. */
+  detect(): Promise<DetectView>;
+  /** Lo que esté en marcha termina en cuanto puede y contesta como siempre. */
+  cancelWork(): Promise<void>;
   closeProject(): Promise<void>;
   readPage(page: string): Promise<PageView>;
   /** Falla con el motivo por el que no se puede mostrar la imagen. */
@@ -49,6 +79,8 @@ export type Saving = "saved" | "saving" | "failed";
 
 export interface Snapshot {
   project: ProjectView | null;
+  /** Pantalla con la que se entra en el proyecto. */
+  entry: Screen;
   /** Página con los cambios pendientes ya aplicados. */
   page: PageView | null;
   /** Página que se está leyendo. */
@@ -126,6 +158,7 @@ export class Session {
   readonly #backend: Backend;
   readonly #listeners = new Set<() => void>();
   #project: ProjectView | null = null;
+  #entry: Screen = "pages";
   /** Lo último que confirmó Rust. */
   #page: PageView | null = null;
   #queue: Operation[] = [];
@@ -170,18 +203,44 @@ export class Session {
 
   // -- Proyecto y páginas ----------------------------------------------------
 
-  /** Pide un proyecto y muestra su primera página disponible. */
-  async open(): Promise<void> {
+  /**
+   * Abre un proyecto reciente o, sin `recent`, el que se elija. Muestra su
+   * primera página disponible.
+   */
+  open(recent?: number): Promise<void> {
+    return this.#start(() =>
+      recent === undefined ? this.#backend.chooseProject() : this.#backend.openRecent(recent),
+    );
+  }
+
+  /** Muestra un proyecto que Rust acaba de crear y ya tiene abierto. */
+  adopt(project: ProjectView): Promise<void> {
+    return this.#start(async () => project);
+  }
+
+  /** El proyecto abierto tiene páginas nuevas. La que se ve sigue igual. */
+  async update(project: ProjectView): Promise<void> {
+    if (!this.#project) return;
+    this.#project = project;
+    this.#publish();
+    if (!this.#page) await this.#loadFirst();
+  }
+
+  async #loadFirst(): Promise<void> {
+    const first = this.#project?.pages.find((page) => page.unavailable === null);
+    if (first) await this.#load(first.id);
+  }
+
+  async #start(read: () => Promise<ProjectView | null>): Promise<void> {
     if (this.#opening) return;
     this.#opening = true;
     this.#notice = null;
     this.#publish();
     try {
-      const project = await this.#backend.chooseProject();
+      const project = await read();
       if (project) {
         this.#reset(project);
-        const first = project.pages.find((page) => page.unavailable === null);
-        if (first) await this.#load(first.id);
+        await this.#loadFirst();
       }
     } catch (error) {
       this.#notice = { error: toCommandError(error), page: null };
@@ -228,13 +287,15 @@ export class Session {
       const id = elementOf(edit)!;
       // Si aún no se ha enviado, basta con no crearlo.
       if (this.#cancelCreation(id)) return void this.#drain();
-      this.#withdraw((other) => elementOf(other.edit) === id);
-      if (id === this.#selected) this.#selected = null;
+      // Lo decidido vale también para lo demás del conflicto, y evita que el
+      // detector vuelva a proponer lo que se rechazó.
+      this.#withdraw((other) => elementOf(other.edit) === id && !decides(other.edit));
     } else {
       const key = keyOf(edit);
       this.#withdraw((other) => keyOf(other.edit) === key);
     }
     this.#queue.push({ type: "edit", page: this.#page.id, edit, provisional, sent: false });
+    this.#forgetMissing();
     void this.#drain();
   }
 
@@ -471,7 +532,11 @@ export class Session {
     this.#page = page;
     this.#unread = null;
     if (!this.#project) return;
-    const counts = { regions: page.regions.length, panels: page.panels.length };
+    const counts = {
+      regions: page.regions.length,
+      panels: page.panels.length,
+      conflicts: page.conflicts.length,
+    };
     this.#project = {
       ...this.#project,
       pages: this.#project.pages.map((item) =>
@@ -482,6 +547,7 @@ export class Session {
 
   #reset(project: ProjectView | null): void {
     this.#project = project;
+    if (project) this.#entry = firstScreen(project);
     this.#syncSeen = false;
     this.#page = null;
     this.#queue = [];
@@ -563,6 +629,7 @@ export class Session {
       this.#failure && head?.type === "edit" ? { ...this.#failure, edit: head.edit } : null;
     return {
       project: this.#project,
+      entry: this.#entry,
       page: this.#visible(),
       loading: this.#loading,
       opening: this.#opening,

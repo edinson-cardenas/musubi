@@ -3,27 +3,28 @@
 //! Todo aquí bloquea: lee SQLite y archivos. Los comandos lo llaman en
 //! `spawn_blocking`, de uno en uno.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use musubi_pipeline::{
     EditOutcome, EditorialCommand, EditorialText, ElementRef, FieldEdit, ImportState, Location,
     Locations, OptionalFieldEdit, Orchestrator, PageContent, PageEdit as DomainPageEdit,
-    PageFailure, PageId, PanelId, PipelineConfig, PipelineError, Point as DomainPoint, Polygon,
-    Project, Rect, RegionEdit, RegionGeometry, RegionId, StoreError, locate_page_image,
-    open_project, read_page_image,
+    PageFailure, PageId, PageNotices, PanelId, PipelineConfig, PipelineError, PixelSize,
+    Point as DomainPoint, Polygon, Project, Rect, RegionEdit, RegionGeometry, RegionId, StoreError,
+    locate_page_image, open_project, project_languages, read_page_image,
 };
 
 use crate::dto::{
-    Bounds, EditRequest, EditResult, Geometry, HistoryStep, HistoryView, PageEdit, PageItem,
-    PageView, PanelView, Point, ProjectView, Recovery, RegionView, SeenRevisions, Shape,
-    SourceText, Unavailable,
+    Bounds, ConflictView, EditRequest, EditResult, Geometry, HistoryStep, HistoryView, PageEdit,
+    PageItem, PageSize, PageView, PanelView, Point, ProjectView, Recovery, RegionView,
+    SeenRevisions, Shape, SourceText, Unavailable,
 };
 use crate::error::CommandError;
 use crate::images;
+use crate::importing::Target;
 
 type Result<T> = std::result::Result<T, CommandError>;
 
-const PROJECT_EXTENSION: &str = ".musubi";
+pub const PROJECT_EXTENSION: &str = ".musubi";
 /// Veces que se intenta leer una página mientras otro programa escribe.
 const READS: usize = 5;
 
@@ -40,6 +41,7 @@ pub struct Workspace {
 
 struct OpenProject {
     project: Project,
+    directory: PathBuf,
     name: String,
     /// Forma parte de la dirección de sus imágenes: la de otro proyecto no
     /// coincide, aunque sea una copia con los mismos ID.
@@ -82,6 +84,7 @@ impl Workspace {
         let candidate = OpenProject {
             project,
             name: project_name(&directory),
+            directory,
             session: self.sessions + 1,
             synced: location == Location::Synced,
         };
@@ -89,6 +92,26 @@ impl Workspace {
         self.sessions = candidate.session;
         self.open = Some(candidate);
         Ok(view)
+    }
+
+    /// Lo que hace falta para completar la importación del proyecto abierto.
+    pub fn target(&self) -> Result<Target> {
+        let open = self.open.as_ref().ok_or_else(CommandError::no_project)?;
+        let (source_language, target_language) = project_languages(&open.project)?;
+        Ok(Target {
+            directory: open.directory.clone(),
+            source_language,
+            target_language,
+        })
+    }
+
+    /// Vuelve a leer las páginas del proyecto de `directory`, si sigue abierto.
+    pub fn refresh(&self, directory: &Path) -> Result<ProjectView> {
+        let open = self
+            .open
+            .as_ref()
+            .filter(|open| open.directory == directory);
+        open.ok_or_else(CommandError::no_project)?.view()
     }
 
     pub fn close(&mut self) {
@@ -206,17 +229,27 @@ impl OpenProject {
     fn view(&self) -> Result<ProjectView> {
         let (content, _) = self.project.load()?;
         let slots = self.project.import_slots()?;
-        let mut pages: Vec<PageItem> = content
-            .pages
-            .iter()
-            .map(|page| PageItem {
+        let mut pages = Vec::with_capacity(slots.len());
+        for page in &content.pages {
+            let (conflicts, _) = self.project.conflicts(page.page.id())?;
+            pages.push(PageItem {
+                size: Some(page_size(page.page.dimensions().work())),
+                notice: slots
+                    .iter()
+                    .find(|slot| slot.page_id == page.page.id())
+                    .and_then(|slot| match slot.state {
+                        ImportState::Confirmed { notices, .. } => page_notice(notices),
+                        _ => None,
+                    }),
                 id: page.page.id().to_string(),
                 number: page.page.number().get(),
                 regions: count(page.regions.len()),
                 panels: count(page.panels.len()),
+                conflicts: count(conflicts.regions.len() + conflicts.panels.len()),
+                image: Some(images::url(self.session, page.page.id())),
                 unavailable: None,
-            })
-            .collect();
+            });
+        }
         for slot in slots {
             let id = slot.page_id.to_string();
             if pages.iter().any(|page| page.id == id) {
@@ -227,6 +260,10 @@ impl OpenProject {
                 number: slot.number.get(),
                 regions: 0,
                 panels: 0,
+                conflicts: 0,
+                image: None,
+                size: None,
+                notice: None,
                 unavailable: Some(match slot.state {
                     ImportState::Failed(failure) => Unavailable {
                         reason: format!("No se pudo importar: {failure}."),
@@ -255,14 +292,16 @@ impl OpenProject {
 
     /// Contenido, revisiones e historial de una página.
     fn page(&self, orchestrator: &Orchestrator, id: PageId) -> Result<PageView> {
-        // El contenido y el historial se leen por separado. Son coherentes si
-        // no hubo ninguna confirmación entre las dos lecturas.
-        let (content, notes, revisions, next, current) = coherent(|| {
+        // El contenido, los conflictos y el historial se leen por separado. Son
+        // coherentes si no hubo ninguna confirmación entre las lecturas.
+        let (content, notes, revisions, conflicts, next, current) = coherent(|| {
             let (content, notes, revisions) =
                 self.project.page_with_notes(id).map_err(page_error)?;
+            let (conflicts, _) = self.project.conflicts(id).map_err(page_error)?;
+            // La última: si coincide con la primera, nada cambió entre medias.
             let (next, current) = orchestrator.next_edits(&self.project)?;
             let same = revisions.commit() == current.commit();
-            Ok(same.then_some((content, notes, revisions, next, current)))
+            Ok(same.then_some((content, notes, revisions, conflicts, next, current)))
         })?;
         // Archivar una región archiva sus notas, que pueden estar ancladas en
         // otra página.
@@ -287,14 +326,38 @@ impl OpenProject {
             })
         });
         let size = content.page.dimensions().work();
+        let (regions, panels) = (regions(&content), panels(&content));
+        let region_ids = regions.iter().map(|region| &region.id);
+        let panel_ids = panels.iter().map(|panel| &panel.id);
+        let mut disputed = in_order(
+            region_ids,
+            conflicts.regions.iter().map(|conflict| {
+                let proposals = conflict.proposals.iter();
+                conflict_view(
+                    &conflict.existing,
+                    proposals.map(|proposal| &proposal.detection.geometry.value),
+                )
+            }),
+        );
+        disputed.extend(in_order(
+            panel_ids,
+            conflicts.panels.iter().map(|conflict| {
+                let proposals = conflict.proposals.iter();
+                conflict_view(
+                    &conflict.existing,
+                    proposals.map(|proposal| &proposal.detection.geometry.value),
+                )
+            }),
+        ));
         Ok(PageView {
             id: id.to_string(),
             number: content.page.number().get(),
             width: size.width(),
             height: size.height(),
             image: images::url(self.session, id),
-            regions: regions(&content),
-            panels: panels(&content),
+            regions,
+            panels,
+            conflicts: disputed,
             revisions: SeenRevisions {
                 chapter: current
                     .chapter()
@@ -305,6 +368,35 @@ impl OpenProject {
             history: HistoryView { undo, redo },
         })
     }
+}
+
+fn page_size(size: PixelSize) -> PageSize {
+    PageSize {
+        width: size.width(),
+        height: size.height(),
+    }
+}
+
+/// Lo que cambió al importar una página. Hay que avisarlo siempre que se abra el
+/// proyecto (§6.3).
+fn page_notice(notices: PageNotices) -> Option<String> {
+    let PageNotices {
+        damaged_profile,
+        reduced_dpi,
+        annotations,
+    } = notices;
+    let notices: Vec<String> = [
+        damaged_profile.then(|| {
+            "Su perfil de color está dañado y se trató como sRGB: comprueba sus colores.".to_owned()
+        }),
+        reduced_dpi.map(|dpi| format!("Es muy grande y se redujo su resolución a {dpi} DPI.")),
+        annotations
+            .then(|| "Tenía anotaciones o campos de formulario, que no se importaron.".to_owned()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!notices.is_empty()).then(|| notices.join(" "))
 }
 
 /// Repite `read` hasta que devuelva una lectura coherente.
@@ -370,6 +462,33 @@ fn panels(content: &PageContent) -> Vec<PanelView> {
             geometry: geometry_view(panel.geometry().value()),
         })
         .collect()
+}
+
+fn conflict_view<'a, Id: ToString>(
+    existing: &[Id],
+    proposals: impl Iterator<Item = &'a RegionGeometry>,
+) -> ConflictView {
+    ConflictView {
+        existing: existing.iter().map(Id::to_string).collect(),
+        proposals: proposals.map(geometry_view).collect(),
+    }
+}
+
+/// Ordena los conflictos y lo que ya estaba en cada uno como `ids`.
+fn in_order<'a>(
+    ids: impl Iterator<Item = &'a String>,
+    conflicts: impl Iterator<Item = ConflictView>,
+) -> Vec<ConflictView> {
+    let ids: Vec<&String> = ids.collect();
+    let position = |id: &String| ids.iter().position(|other| *other == id);
+    let mut conflicts: Vec<ConflictView> = conflicts
+        .map(|mut conflict| {
+            conflict.existing.sort_by_key(position);
+            conflict
+        })
+        .collect();
+    conflicts.sort_by_key(|conflict| conflict.existing.first().and_then(position));
+    conflicts
 }
 
 fn geometry_view(geometry: &RegionGeometry) -> Geometry {
@@ -462,6 +581,20 @@ fn command(content: &PageContent, edit: PageEdit) -> Result<EditorialCommand> {
             ),
         }),
         PageEdit::ArchivePanel { panel: id } => Ok(EditorialCommand::ArchivePanel(panel(&id)?)),
+        PageEdit::ResolveRegionConflict {
+            region: id,
+            resolution,
+        } => Ok(EditorialCommand::ResolveRegionConflict {
+            region: region(&id)?,
+            resolution: resolution.into(),
+        }),
+        PageEdit::ResolvePanelConflict {
+            panel: id,
+            resolution,
+        } => Ok(EditorialCommand::ResolvePanelConflict {
+            panel: panel(&id)?,
+            resolution: resolution.into(),
+        }),
     }
 }
 
@@ -566,14 +699,20 @@ fn count(elements: usize) -> u32 {
     u32::try_from(elements).unwrap_or(u32::MAX)
 }
 
-fn project_name(directory: &Path) -> String {
+pub fn project_name(directory: &Path) -> String {
     let name = directory.file_name().unwrap_or_default().to_string_lossy();
+    match without_extension(&name) {
+        "" => name.into_owned(),
+        name => name.to_owned(),
+    }
+}
+
+/// `name` sin la extensión de los proyectos. Queda vacío si no había nada más.
+pub fn without_extension(name: &str) -> &str {
     let split = name.len().saturating_sub(PROJECT_EXTENSION.len());
     match name.get(split..) {
-        Some(end) if split > 0 && end.eq_ignore_ascii_case(PROJECT_EXTENSION) => {
-            name[..split].to_owned()
-        }
-        _ => name.into_owned(),
+        Some(end) if end.eq_ignore_ascii_case(PROJECT_EXTENSION) => &name[..split],
+        _ => name,
     }
 }
 
@@ -587,6 +726,10 @@ fn command_label(command: &str) -> &'static str {
         "edit.region.source_text.set" => "cambiar el texto",
         "edit.region.source_text.clear" => "marcar sin texto",
         "edit.region.archive" => "quitar la región",
+        "edit.region.conflict.keep" => "dejar tus regiones",
+        "edit.region.conflict.accept" => "aplicar la detección a las regiones",
+        "edit.panel.conflict.keep" => "dejar tus viñetas",
+        "edit.panel.conflict.accept" => "aplicar la detección a las viñetas",
         "edit.page.region_sequence.set" => "cambiar el orden de las regiones",
         "edit.panel.create" => "crear la viñeta",
         "edit.panel.geometry.set" => "cambiar la viñeta",
@@ -597,4 +740,4 @@ fn command_label(command: &str) -> &'static str {
 }
 
 #[cfg(test)]
-mod tests;
+pub mod tests;

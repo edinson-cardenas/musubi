@@ -39,6 +39,7 @@ mod error;
 pub mod fingerprint;
 mod images;
 mod import;
+mod install;
 mod interval;
 mod issues;
 mod location;
@@ -84,14 +85,17 @@ pub use error::{
 pub use fingerprint::compute_plan;
 pub use images::WorkImageFailure;
 pub use import::{
-    FailedPage, ImportOutcome, ImportRequest, ImportedProject, InputPage, NoticedPage,
-    default_series_path, open_project, resume_project,
+    FailedPage, ImportOutcome, ImportProgress, ImportRequest, ImportedProject, InputPage,
+    NoticedPage, default_series_path, open_project, project_languages, resume_project,
+};
+pub use install::{
+    Download, InstallError, InstallEvent, InstallFailure, MissingModel, ModelState, https_source,
 };
 pub use interval::{MissingInputs, MissingStage};
 pub use location::{Location, Locations, is_device_path};
 pub use mask::{BalloonMask, MaskError, MaskStats, TextMask, validate_mask_png};
 pub use measure::{AnnotatedBoxes, MeasuredPage, PageBackground, measured_pages, read_region_mask};
-pub use models::{ModelFailure, ModelFailureKind, ModelFiles, OcrFiles};
+pub use models::{ModelFailure, ModelFailureKind, ModelFiles, ModelFolder, OcrFiles};
 pub use musubi_typeset::DraftLabel;
 pub use musubi_vision::detector::DetectionSettings;
 pub use musubi_vision::{MangaOcrFiles, PaddleOcrFiles};

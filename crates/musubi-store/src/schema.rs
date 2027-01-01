@@ -651,6 +651,16 @@ WHEN OLD.stage = 'ingest'
 BEGIN SELECT RAISE(ABORT, 'slot'); END;
 "#;
 
+/// `regions.dismissed` marca las regiones que archivó el editor, que absorben
+/// las detecciones que coinciden con ellas, como `panels.dismissed` (§4.4). Las
+/// archivadas antes de esta versión no quedan descartadas.
+///
+/// Repetida, falla porque la columna ya existe.
+const PROJECT_V8: &str = r"
+ALTER TABLE regions ADD COLUMN dismissed INTEGER NOT NULL DEFAULT 0
+    CHECK (dismissed = 0 OR (dismissed = 1 AND archived_revision IS NOT NULL));
+";
+
 /// Esquema inicial de `series.sqlite`. Cada versión confirmada de la serie
 /// guarda su instantánea completa, que los capítulos copian al adoptarla.
 const SERIES_V1: &str = r#"
@@ -703,6 +713,7 @@ const PROJECT_MIGRATIONS: &[M<'static>] = &[
     M::up(PROJECT_V5),
     M::up(PROJECT_V6),
     M::up(PROJECT_V7),
+    M::up(PROJECT_V8),
 ];
 const SERIES_MIGRATIONS: &[M<'static>] = &[M::up(SERIES_V1)];
 

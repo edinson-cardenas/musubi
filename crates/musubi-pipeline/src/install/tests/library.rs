@@ -1,12 +1,15 @@
 use super::super::archive::extract;
 use super::super::manifest::{self, Manifest};
-use super::super::{install, verify};
-use anyhow::{Result, bail};
+use super::super::{Download, InstallError, InstallFailure};
+use super::{entry, folder, ids, install, verify};
+use crate::cancel::CancellationToken;
+use crate::models::ModelFolder;
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use musubi_pipeline::PDFIUM_SHA256;
+use musubi_ingest::PDFIUM_SHA256;
 use sha2::{Digest, Sha256};
 use std::env::consts::{ARCH, OS};
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Cursor, Read, Write};
 use std::path::{Path, PathBuf};
@@ -47,6 +50,39 @@ fn good_archive() -> Vec<u8> {
     })
 }
 
+fn declaration(
+    id: &str,
+    platform: &str,
+    bytes: usize,
+    archive_sha256: &str,
+    sha256: &str,
+) -> String {
+    format!(
+        r#"
+[[library]]
+id = "{id}"
+platform = "{platform}"
+url = "https://example.invalid/{id}.tgz"
+sha256 = "{archive_sha256}"
+entry = "{ENTRY}"
+entry_sha256 = "{sha256}"
+file = "{id}.dll"
+bytes = {bytes}
+version = "1"
+license = "BSD-3-Clause"
+license_url = "https://example.invalid/license"
+"#
+    )
+}
+
+fn other_platform() -> &'static str {
+    if OS == "linux" {
+        "macos-aarch64"
+    } else {
+        "linux-x86_64"
+    }
+}
+
 pub(super) struct Fixture {
     workspace: tempfile::TempDir,
     archive: Vec<u8>,
@@ -67,24 +103,8 @@ impl Fixture {
     fn declaring(archive: Vec<u8>, archive_sha256: &str, sha256: &str, platform: &str) -> Self {
         let workspace = tempfile::tempdir().unwrap();
         let path = workspace.path().join("manifest.toml");
-        let data = format!(
-            r#"
-model = []
-
-[[library]]
-id = "pdfium"
-platform = "{platform}"
-url = "https://example.invalid/pdfium.tgz"
-sha256 = "{archive_sha256}"
-entry = "{ENTRY}"
-entry_sha256 = "{sha256}"
-file = "pdfium.dll"
-version = "1"
-license = "BSD-3-Clause"
-license_url = "https://example.invalid/license"
-"#
-        );
-        fs::write(&path, data).unwrap();
+        let library = declaration("pdfium", platform, archive.len(), archive_sha256, sha256);
+        fs::write(&path, format!("model = []\n{library}")).unwrap();
         let manifest = manifest::load(&path).unwrap();
         Self {
             workspace,
@@ -113,15 +133,23 @@ license_url = "https://example.invalid/license"
         self.downloads().join("pdfium.dll")
     }
 
-    pub(super) fn install(&self) -> Result<String> {
+    pub(super) fn install(&self) -> Result<String, InstallError> {
         self.install_from(|_| Ok(Cursor::new(self.archive.clone())))
     }
 
-    pub(super) fn install_offline(&self) -> Result<String> {
-        self.install_from(|_| -> Result<Cursor<Vec<u8>>> { bail!("unexpected download") })
+    pub(super) fn install_offline(&self) -> Result<String, InstallError> {
+        self.install_from(|_| -> Result<Cursor<Vec<u8>>, _> {
+            Err(InstallError::new(
+                InstallFailure::Connection,
+                "unexpected download",
+            ))
+        })
     }
 
-    fn install_from<R: Read>(&self, open: impl FnMut(&str) -> Result<R>) -> Result<String> {
+    fn install_from<R: Read>(
+        &self,
+        open: impl FnMut(Download<'_>) -> Result<R, InstallError>,
+    ) -> Result<String, InstallError> {
         let mut output = Vec::new();
         install(&self.manifest, &self.downloads(), &mut output, open)?;
         Ok(String::from_utf8(output).unwrap())
@@ -129,7 +157,7 @@ license_url = "https://example.invalid/license"
 
     pub(super) fn verify(&self) -> (bool, String) {
         let mut output = Vec::new();
-        let valid = verify(&self.manifest, &self.downloads(), &mut output).is_ok();
+        let valid = verify(&self.manifest, &self.downloads(), &mut output);
         (valid, String::from_utf8(output).unwrap())
     }
 
@@ -301,7 +329,8 @@ fn a_library_that_is_a_link_or_a_directory_is_rejected() {
 fn a_truncated_archive_is_rejected_at_any_point() {
     let complete = good_archive();
     // El último corte solo quita parte de la suma final de gzip.
-    for length in [0, 5, complete.len() / 2, complete.len() - 1] {
+    // Uno vacío no lo admite el manifiesto.
+    for length in [1, 5, complete.len() / 2, complete.len() - 1] {
         assert_rejected(complete[..length].to_vec(), "dañado o incompleto");
     }
 }
@@ -346,20 +375,81 @@ fn a_declared_size_without_contents_is_rejected() {
 
 #[test]
 fn a_library_for_another_platform_is_skipped() {
-    let other = if OS == "linux" {
-        "macos-aarch64"
-    } else {
-        "linux-x86_64"
-    };
+    let other = other_platform();
     let archive = good_archive();
     let archive_sha256 = sha256(&archive);
     let fixture = Fixture::declaring(archive, &archive_sha256, &sha256(LIBRARY), other);
 
-    let notice = format!("pdfium: omitido, es para otra plataforma ({other})");
-    assert!(fixture.install_offline().unwrap().contains(&notice));
-    let (valid, output) = fixture.verify();
-    assert!(valid && output.contains(&notice), "{output}");
+    let notice = format!(
+        "pdfium: omitido, es para otra plataforma ({other})\n\
+         Ninguna biblioteca del manifiesto es para esta plataforma ({OS}-{ARCH}): \
+         no se instala ni se comprueba ningún modelo\n"
+    );
+    assert_eq!(fixture.install_offline().unwrap(), notice);
+    assert_eq!(fixture.verify(), (true, notice));
     assert!(!fixture.downloads().exists());
+}
+
+/// Con una biblioteca para esta plataforma, la ajena solo se avisa. Los modelos van
+/// antes que las bibliotecas, estén donde estén en el manifiesto.
+#[test]
+fn only_the_library_for_another_platform_is_left_out() {
+    let workspace = tempfile::tempdir().unwrap();
+    let archive = good_archive();
+    let (archive_sha256, library_sha256) = (sha256(&archive), sha256(LIBRARY));
+    let declare = |id, platform| {
+        declaration(
+            id,
+            platform,
+            archive.len(),
+            &archive_sha256,
+            &library_sha256,
+        )
+    };
+    let other = other_platform();
+    let libraries = declare("foreign", other) + &declare("pdfium", &format!("{OS}-{ARCH}"));
+    let path = workspace.path().join("manifest.toml");
+    fs::write(&path, libraries + &entry("model", false)).unwrap();
+    let manifest = manifest::load(&path).unwrap();
+    let downloads = workspace.path().join("downloads");
+
+    let folder = folder(workspace.path());
+    let cancel = CancellationToken::new();
+    let needed = [("model", 3), ("pdfium", archive.len() as u64)];
+    assert_eq!(ids(&folder.missing_models().unwrap()), needed);
+    assert_eq!(ids(&folder.models_to_install(&cancel).unwrap()), needed);
+
+    let mut output = Vec::new();
+    install(&manifest, &downloads, &mut output, |source| {
+        Ok(Cursor::new(match source.id {
+            "model" => b"abc".to_vec(),
+            "pdfium" => archive.clone(),
+            id => panic!("no se debe descargar {id}"),
+        }))
+    })
+    .unwrap();
+    assert_eq!(
+        String::from_utf8(output).unwrap(),
+        format!(
+            "model: descargando (licencia: MIT)\n\
+             model: instalado y verificado\n\
+             foreign: omitido, es para otra plataforma ({other})\n\
+             pdfium: descargando (licencia: BSD-3-Clause)\n\
+             pdfium: instalado y verificado\n"
+        )
+    );
+
+    let mut output = Vec::new();
+    assert!(verify(&manifest, &downloads, &mut output));
+    assert_eq!(
+        String::from_utf8(output).unwrap(),
+        format!(
+            "model: verificado\n\
+             foreign: omitido, es para otra plataforma ({other})\n\
+             pdfium (archivo comprimido): verificado\n\
+             pdfium (pdfium.dll): verificado\n"
+        )
+    );
 }
 
 #[test]
@@ -418,7 +508,9 @@ fn a_library_in_use_keeps_the_previous_files() {
         .share_mode(FILE_SHARE_READ)
         .open(fixture.library_path())
         .unwrap();
-    let error = format!("{:#}", fixture.install().unwrap_err());
+    let error = fixture.install().unwrap_err();
+    assert_eq!(error.failure(), InstallFailure::InUse);
+    let error = format!("{error:#}");
     assert!(error.contains("Si Musubi está abierto"), "{error}");
     fixture.assert_previous_kept();
 
@@ -438,11 +530,16 @@ fn the_real_manifest_installs_the_pdfium_that_the_program_loads() {
         .libraries
         .iter()
         .filter(|library| {
-            library.is_for_this_platform() && library.file == crate::library_file("pdfium")
+            let pdfium = models().pdfium();
+            library.is_for_this_platform() && pdfium.file_name() == Some(OsStr::new(&library.file))
         })
         .map(|library| library.entry_sha256.to_lowercase())
         .collect();
     assert_eq!(installed, Vec::from_iter(PDFIUM_SHA256));
+}
+
+fn models() -> ModelFolder {
+    ModelFolder::new(Path::new("models")).unwrap()
 }
 
 /// Los modelos se buscan con los nombres con los que se instalan. `musubi-vision`
@@ -451,7 +548,7 @@ fn the_real_manifest_installs_the_pdfium_that_the_program_loads() {
 fn the_real_manifest_installs_the_files_that_the_models_open() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/manifest.toml");
     let manifest = manifest::load(&path).unwrap();
-    let files = crate::model_files().unwrap();
+    let files = models().files();
     let (japanese, english) = (files.ocr.japanese, files.ocr.english);
     for (file, id) in [
         (files.detector, "comic-detector"),

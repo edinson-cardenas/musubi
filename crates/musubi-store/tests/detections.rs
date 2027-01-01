@@ -165,12 +165,13 @@ fn detections_are_retained_like_any_other_derivative() {
 // Migración desde la versión 5
 
 /// Tipo, nombre, tabla y SQL de cada objeto del esquema. Sin el SQL de
-/// `work_unit_outputs` y `work_units`, lo único que cambian las versiones 6 y 7.
+/// `work_unit_outputs`, `work_units` y `regions`, lo único que cambian las
+/// versiones 6, 7 y 8.
 fn objects(root: &Path) -> Vec<(String, String, String, Option<String>)> {
     let raw = Connection::open(root.join(PROJECT_DATABASE)).unwrap();
     raw.prepare(
         "SELECT type, name, tbl_name,
-                CASE WHEN type = 'table' AND name IN ('work_unit_outputs', 'work_units')
+                CASE WHEN type = 'table' AND name IN ('work_unit_outputs', 'work_units', 'regions')
                      THEN NULL ELSE sql END
          FROM sqlite_schema ORDER BY type, name",
     )
@@ -263,7 +264,7 @@ fn a_version_5_project_keeps_every_row_and_guarantee() {
         DatabaseKind::Project.schema_version()
     );
     assert!(report.is_clean(), "{report:?}");
-    assert_eq!(common::rows(&root, &["result_cleaning_doubt"]), rows);
+    assert_eq!(common::rows(&root, common::ADDED_COLUMNS), rows);
     assert_eq!((objects(&root), foreign_keys(&root)), (before, keys));
     assert_eq!(project.load().unwrap(), content);
     assert_eq!(project.unit_states().unwrap(), units);

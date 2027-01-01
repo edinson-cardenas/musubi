@@ -2,7 +2,19 @@
 
 /// Al declararlos, una ventana solo puede llamar a los que le da su capacidad.
 const COMMANDS: &[&str] = &[
+    "read_home",
+    "open_recent",
+    "forget_recent",
     "choose_project",
+    "choose_pages",
+    "choose_destination",
+    "create_project",
+    "complete_import",
+    "read_models",
+    "plan_models",
+    "install_models",
+    "detect",
+    "cancel_work",
     "close_project",
     "read_page",
     "explain_image",

@@ -25,6 +25,11 @@ describe("atajos", () => {
     }
   });
 
+  it("ocultan los paneles", () => {
+    expect(actionFor(press("f"))).toEqual({ type: "panels" });
+    expect(actionFor(press("f", { ctrlKey: true }))).toBeNull();
+  });
+
   it("distinguen el tipo del zoom por Ctrl", () => {
     expect(actionFor(press("1", { code: "Digit1" }))).toEqual({
       type: "kind",

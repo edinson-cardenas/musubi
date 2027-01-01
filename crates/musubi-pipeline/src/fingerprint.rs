@@ -156,7 +156,7 @@ fn is_text_mask(key: &UnitKey) -> bool {
 
 /// El editor descartó la región. Si después libera el tipo, `classify` le propondrá
 /// otro, y para eso necesita sus máscaras.
-fn is_dismissed(region: &TextRegion) -> bool {
+fn is_ignored(region: &TextRegion) -> bool {
     *region.kind().value() == RegionKind::Ignore && region.kind().is_protected()
 }
 
@@ -164,12 +164,12 @@ fn is_dismissed(region: &TextRegion) -> bool {
 /// descartó, o descartó la región. Lo usan la huella y el ejecutor, para que
 /// decidan lo mismo.
 pub(crate) fn skips_text_mask(region: &TextRegion) -> bool {
-    is_dismissed(region) || region.text_mask().is_human_decision()
+    is_ignored(region) || region.text_mask().is_human_decision()
 }
 
 /// Como [`skips_text_mask`], para la máscara de globo.
 pub(crate) fn skips_bubble_mask(region: &TextRegion) -> bool {
-    is_dismissed(region) || region.bubble_mask().is_human_decision()
+    is_ignored(region) || region.bubble_mask().is_human_decision()
 }
 
 /// El tipo lo decidió el editor: no se propone ninguno.

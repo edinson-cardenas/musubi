@@ -1,16 +1,22 @@
 //! Editor de escritorio de Musubi (§6.9).
 //!
 //! Solo traduce entre la interfaz y `musubi-pipeline`: no tiene lógica
-//! editorial ni guarda nada por su cuenta.
+//! editorial. Lo único que guarda por su cuenta es la lista de proyectos
+//! recientes.
 #![forbid(unsafe_code)]
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod clipboard;
 mod closing;
 mod commands;
+mod detecting;
 mod dto;
 mod error;
 mod images;
+mod importing;
+mod installing;
+mod jobs;
+mod recents;
 mod workspace;
 
 // Con `dev`, la ventana carga la interfaz del servidor de desarrollo.
@@ -19,6 +25,8 @@ compile_error!("compila la versión de publicación con `npm run tauri -- build`
 
 use std::io::{self, Write};
 use std::panic::Location;
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Instant;
 
 use tauri::webview::NewWindowResponse;
@@ -28,6 +36,10 @@ use tracing_subscriber::EnvFilter;
 use clipboard::Clipboard;
 use closing::{CLOSE_REQUESTED, Closing};
 use commands::Shared;
+use importing::Importing;
+use jobs::Jobs;
+use musubi_pipeline::Locations;
+use recents::Recents;
 
 const MAIN_WINDOW: &str = "main";
 
@@ -43,9 +55,12 @@ const DEBUG_PROFILE: &str = "MUSUBI_DESKTOP_PROFILE";
 fn main() -> tauri::Result<()> {
     hide_panic_messages();
     init_tracing();
+    let jobs = Arc::new(Jobs::default());
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Shared::default())
+        .manage(Importing::new(Locations::system(), Arc::clone(&jobs)))
+        .manage(jobs)
         .manage(Closing::default())
         .manage(Clipboard::default())
         .register_asynchronous_uri_scheme_protocol(images::SCHEME, |context, request, responder| {
@@ -59,7 +74,19 @@ fn main() -> tauri::Result<()> {
             });
         })
         .invoke_handler(tauri::generate_handler![
+            commands::read_home,
+            commands::open_recent,
+            commands::forget_recent,
             commands::choose_project,
+            commands::choose_pages,
+            commands::choose_destination,
+            commands::create_project,
+            commands::complete_import,
+            commands::read_models,
+            commands::plan_models,
+            commands::install_models,
+            commands::detect,
+            commands::cancel_work,
             commands::close_project,
             commands::read_page,
             commands::explain_image,
@@ -71,7 +98,10 @@ fn main() -> tauri::Result<()> {
             commands::finish_closing,
             commands::keep_open,
         ])
-        .setup(|app| Ok(create_window(app)?))
+        .setup(|app| {
+            app.manage(Recents::new(settings_directory(app)));
+            Ok(create_window(app)?)
+        })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event
                 && !window.state::<Closing>().request(Instant::now())
@@ -113,6 +143,17 @@ fn init_tracing() {
         .finish();
     // Sin trazas, la aplicación funciona igual.
     let _ = tracing::subscriber::set_global_default(subscriber);
+}
+
+/// Carpeta de la aplicación en el perfil local del usuario. La de
+/// configuración no sirve: Windows puede copiarla a otros equipos. Las pruebas
+/// de extremo a extremo usan la suya para no tocarla.
+fn settings_directory(app: &App) -> Option<PathBuf> {
+    #[cfg(debug_assertions)]
+    if let Some(profile) = std::env::var_os(DEBUG_PROFILE) {
+        return Some(profile.into());
+    }
+    app.path().app_local_data_dir().ok()
 }
 
 /// Crea la ventana de `tauri.conf.json` sin permitir que salga de la
@@ -242,5 +283,20 @@ mod tests {
         let vite = url("http://localhost:1420/");
         assert!(is_own_page(&url("http://localhost:1420/src/"), Some(&vite)));
         assert!(!is_own_page(&url("http://localhost:1421/"), Some(&vite)));
+    }
+
+    /// `Cargo.toml` es el único sitio donde se cambia la versión. El historial
+    /// tiene que explicarla.
+    #[test]
+    fn the_changelog_explains_this_version() {
+        let changelog = include_str!("../../../../CHANGELOG.md");
+        let heading = format!("\n## [{}]", env!("CARGO_PKG_VERSION"));
+        assert!(changelog.contains(&heading), "falta {heading:?}");
+        for copy in [
+            include_str!("../../package.json"),
+            include_str!("../tauri.conf.json"),
+        ] {
+            assert!(!copy.contains("\"version\""), "la versión está repetida");
+        }
     }
 }

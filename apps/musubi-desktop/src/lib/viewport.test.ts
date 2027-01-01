@@ -9,8 +9,8 @@ describe("transformación del lienzo", () => {
     const view = fit(page, area);
     const corner = toScreen(view, { x: 0, y: 0 });
     const opposite = toScreen(view, { x: page.width, y: page.height });
-    expect(corner.y).toBeCloseTo(24);
-    expect(opposite.y).toBeCloseTo(area.height - 24);
+    expect(corner.y).toBeCloseTo(12);
+    expect(opposite.y).toBeCloseTo(area.height - 12);
     expect(corner.x).toBeCloseTo(area.width - opposite.x);
   });
 

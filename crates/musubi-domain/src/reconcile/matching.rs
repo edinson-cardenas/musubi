@@ -26,8 +26,8 @@ pub(super) fn coincides(ignored: Rect, detection: Rect) -> bool {
     ignored.iou(detection) >= IOU_THRESHOLD || coverage(detection, ignored) >= CONTAINMENT_THRESHOLD
 }
 
-/// Efecto de los elementos descartados que ya no están activos (viñetas
-/// archivadas por el editor) sobre una detección.
+/// Efecto de los elementos descartados que ya no están activos (los que
+/// archivó el editor) sobre una detección.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Dismissal<Id> {
     /// Ninguno coincide con la detección, o un elemento activo podría
@@ -202,15 +202,19 @@ impl<Id: Copy + Ord> Matcher<'_, Id> {
         });
     }
 
-    /// Fase previa: viñetas archivadas por el editor (§4.4), que compiten
-    /// por IoU con las activas. Una detección que absorbe una descartada, o
+    /// Fase previa: elementos archivados por el editor (§4.4), que compiten
+    /// por IoU con los activos. Una detección que absorbe un descartado, o
     /// que empata, ya no participa en las fases siguientes. El empate es un
-    /// conflicto de las viñetas activas que empatan y de las que la
-    /// detección abarca.
+    /// conflicto de los activos que empatan y de los que la detección abarca.
+    /// Una región `Ignore` no compite: también es un descarte del editor.
     fn dismissed_elements(&mut self, dismissed: &[(Id, Rect)]) {
         for detection in 0..self.detections.len() {
             let bbox = self.detections[detection];
-            let active = self.existing.iter().map(|candidate| candidate.bbox);
+            let active = self
+                .existing
+                .iter()
+                .filter(|candidate| !candidate.ignore)
+                .map(|candidate| candidate.bbox);
             match dismissal(dismissed, active.clone(), bbox) {
                 Dismissal::None => {}
                 Dismissal::Absorbs(id) => {

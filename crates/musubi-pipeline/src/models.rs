@@ -12,10 +12,11 @@
 //! [`PipelineConfig::detection`]: crate::PipelineConfig::detection
 //! [`PipelineConfig::ocr_reader`]: crate::PipelineConfig::ocr_reader
 
+use std::env::consts::{DLL_PREFIX, DLL_SUFFIX};
 use std::fmt;
 use std::fs;
-use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::io::{self, ErrorKind};
+use std::path::{self, Path, PathBuf};
 use std::sync::Arc;
 
 use musubi_domain::stages::vision::{
@@ -35,6 +36,66 @@ use musubi_vision::{
 use crate::detect::DetectStage;
 use crate::ocr::OcrStage;
 use crate::stages::{StageDriver, StageError, StageInput, StageOutcome};
+
+/// Carpeta `models` de Musubi, donde `init-models` deja los modelos y las
+/// bibliotecas. La CLI y Desktop los buscan aquí con los mismos nombres. No
+/// comprueba que estén: se sabrá al usarlos.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ModelFolder(PathBuf);
+
+impl ModelFolder {
+    /// Falla si `models` es relativa y no se puede hacer absoluta. Lo es siempre
+    /// después: si no, dependería de la carpeta actual al cargar un archivo.
+    pub fn new(models: &Path) -> io::Result<Self> {
+        path::absolute(models).map(Self)
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+
+    /// Archivos del detector y de los lectores de todos los idiomas.
+    pub fn files(&self) -> ModelFiles {
+        ModelFiles {
+            library: self.library("onnxruntime"),
+            detector: self.file("comic-detector"),
+            ocr: OcrFiles {
+                japanese: MangaOcrFiles {
+                    encoder: self.file("manga-ocr-encoder"),
+                    cross_kv: self.file("manga-ocr-cross-kv"),
+                    decoder_step: self.file("manga-ocr-decoder-step"),
+                    vocabulary: self.file("manga-ocr-vocabulary"),
+                },
+                english: PaddleOcrFiles {
+                    line_detector: self.file("paddle-ocr-line-detector"),
+                    recognizer: self.file("paddle-ocr-recognizer"),
+                    characters: self.file("paddle-ocr-recognizer-config"),
+                },
+            },
+        }
+    }
+
+    /// Biblioteca con la que se leen los PDF.
+    pub fn pdfium(&self) -> PathBuf {
+        self.library("pdfium")
+    }
+
+    /// Con el nombre que le da el manifiesto en esta plataforma.
+    fn library(&self, name: &str) -> PathBuf {
+        self.file(&format!("{DLL_PREFIX}{name}{DLL_SUFFIX}"))
+    }
+
+    fn file(&self, name: &str) -> PathBuf {
+        self.0.join("downloads").join(name)
+    }
+}
+
+/// No muestra la ruta.
+impl fmt::Debug for ModelFolder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ModelFolder").finish_non_exhaustive()
+    }
+}
 
 /// Archivos que instala `init-models`, con rutas absolutas.
 ///

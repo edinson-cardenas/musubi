@@ -4,10 +4,11 @@
 
 import type { ReactNode } from "react";
 import { Circle, Group, Layer, Line, Rect, Stage, Text } from "react-konva";
-import type { Bounds, Geometry, PageView, Point } from "../generated/types";
+import type { Bounds, Geometry, PageView, Point, RegionView } from "../generated/types";
 import { type ContourDraft, crossesItself } from "../lib/contour";
 import { contourProblem, HANDLES, handlePoint } from "../lib/geometry";
-import { kindInfo, PANEL_COLOR, PROBLEM_COLOR, SELECTION_COLOR } from "../lib/kinds";
+import { kindInfo, ORDER_COLOR, PANEL_COLOR, PROBLEM_COLOR, PROPOSAL_COLOR, SELECTION_COLOR } from "../lib/kinds";
+import type { Layers } from "../lib/layers";
 import { middles } from "../lib/target";
 import { type Size, toScreen, type Viewport } from "../lib/viewport";
 
@@ -17,6 +18,7 @@ export interface OverlayProps {
   page: PageView;
   view: Viewport;
   area: Size;
+  layers: Layers;
   selected: string | null;
   vertex: number | null;
   hovered: string | null;
@@ -30,7 +32,7 @@ export interface OverlayProps {
 }
 
 export function Overlay(props: OverlayProps) {
-  const { page, view, area, selected, hovered, drawing, draft } = props;
+  const { page, view, area, layers, selected, hovered, drawing, draft } = props;
   const elements = [
     ...page.panels.map((panel, index) => ({
       ...panel,
@@ -38,6 +40,8 @@ export function Overlay(props: OverlayProps) {
       color: PANEL_COLOR,
       panel: true,
       dash: false,
+      outlined: layers.panels || panel.id === selected,
+      numbered: layers.panels || panel.id === selected,
     })),
     ...page.regions.map((region, index) => ({
       ...region,
@@ -45,13 +49,21 @@ export function Overlay(props: OverlayProps) {
       color: kindInfo(region.kind).color,
       panel: false,
       dash: region.kind === "ignore",
+      outlined: layers.boxes || region.id === selected,
+      numbered: layers.boxes || layers.order || region.id === selected,
     })),
   ];
   const current = elements.find(({ id }) => id === selected);
+  const proposals = page.conflicts.flatMap(({ existing, proposals }) => {
+    const chosen = existing.some((id) => id === selected);
+    const panel = page.panels.some(({ id }) => existing.includes(id));
+    if (!chosen && !(panel ? layers.panels : layers.boxes)) return [];
+    return proposals.map((geometry) => ({ geometry, panel, chosen }));
+  });
   return (
     <Stage width={area.width} height={area.height} listening={false} className="overlay">
       <Layer x={view.x} y={view.y} scaleX={view.scale} scaleY={view.scale}>
-        {elements.map(({ id, geometry, color, panel, dash }) => (
+        {elements.filter(({ outlined }) => outlined).map(({ id, geometry, color, panel, dash }) => (
           <Outline
             key={id}
             geometry={geometry}
@@ -61,6 +73,17 @@ export function Overlay(props: OverlayProps) {
             dash={dash ? [5, 4] : panel ? [9, 5] : undefined}
           />
         ))}
+        {proposals.map(({ geometry, chosen }, index) => (
+          <Outline
+            key={index}
+            geometry={geometry}
+            color={PROPOSAL_COLOR}
+            width={chosen ? 3 : 2}
+            fill={chosen ? 0.2 : 0.08}
+            dash={[2, 5]}
+          />
+        ))}
+        {layers.order && <ReadingPath regions={page.regions} />}
         {drawing && (
           <Outline
             geometry={{ bbox: drawing.bounds, contour: null }}
@@ -72,14 +95,24 @@ export function Overlay(props: OverlayProps) {
         )}
       </Layer>
       <Layer>
-        {elements.map(({ id, geometry, number, color, panel }) => (
+        {elements.filter(({ numbered }) => numbered).map(({ id, geometry, number, color, panel }) => (
           <Badge
             key={id}
             at={toScreen(view, badgePoint(geometry))}
-            number={number}
+            text={String(number)}
             color={color}
             panel={panel}
             emphasis={id === selected}
+          />
+        ))}
+        {proposals.map(({ geometry, panel }, index) => (
+          <Badge
+            key={index}
+            at={toScreen(view, proposalPoint(geometry))}
+            text="?"
+            color={PROPOSAL_COLOR}
+            panel={panel}
+            emphasis={false}
           />
         ))}
         {current && props.grips && (
@@ -90,6 +123,24 @@ export function Overlay(props: OverlayProps) {
         )}
       </Layer>
     </Stage>
+  );
+}
+
+/** Une los textos en el orden en que se leen. Lo descartado no se lee. */
+function ReadingPath({ regions }: { regions: readonly RegionView[] }) {
+  const centers = regions
+    .filter(({ kind }) => kind !== "ignore")
+    .map(({ geometry: { bbox } }) => ({
+      x: bbox.x + bbox.width / 2,
+      y: bbox.y + bbox.height / 2,
+    }));
+  if (centers.length < 2) return null;
+  const line = { points: flat(centers), strokeScaleEnabled: false, lineCap: "round" } as const;
+  return (
+    <>
+      <Line {...line} stroke="#ffffffb3" strokeWidth={4} dash={[2, 7]} />
+      <Line {...line} stroke={ORDER_COLOR} strokeWidth={2.25} dash={[2, 7]} />
+    </>
   );
 }
 
@@ -140,20 +191,22 @@ function badgePoint({ bbox, contour }: Geometry): Point {
   return contour.reduce((best, point) => (point.y < best.y ? point : best));
 }
 
+/** El de una propuesta va al otro lado, porque puede empezar donde lo que ya estaba. */
+const proposalPoint = ({ bbox }: Geometry): Point => ({ x: bbox.x + bbox.width, y: bbox.y });
+
 function Badge({
   at,
-  number,
+  text,
   color,
   panel,
   emphasis,
 }: {
   at: Point;
-  number: number;
+  text: string;
   color: string;
   panel: boolean;
   emphasis: boolean;
 }) {
-  const text = String(number);
   const height = 20;
   const width = Math.max(height, 12 + 7 * text.length);
   // El de una región va encima, para no tapar sus asideros. El de una viñeta,

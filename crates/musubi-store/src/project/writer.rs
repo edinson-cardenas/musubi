@@ -23,8 +23,8 @@ use super::read::{
     load_archived_note, load_archived_panel, load_archived_patch, load_archived_region,
     load_chapter_content, load_note, load_page, load_page_content, load_panel, load_patch,
     load_region, page_assets, page_notes, patch_assets, position_of, presence, read_applied_series,
-    read_changes, read_conflicts, read_dismissed_panels, region_assets, region_page,
-    registered_len,
+    read_changes, read_conflicts, read_dismissed_panels, read_dismissed_regions, region_assets,
+    region_page, registered_len,
 };
 use super::units::{insert_unit_change, read_units, write_unit};
 use super::{
@@ -141,9 +141,9 @@ pub struct ChapterWriter<'a> {
 }
 
 /// Páginas con detecciones pendientes de un conflicto que se descartaron sin
-/// que nadie lo resolviera, porque se archivaron todos sus elementos. Solo
-/// las recupera una detección nueva: hay que dejar por repetir `detect` en
-/// `regions` y `panels_order` en `panels`.
+/// que nadie lo resolviera: se archivaron todos sus elementos o, si es de
+/// regiones, alguno de ellos. Solo las recupera una detección nueva: hay que
+/// dejar por repetir `detect` en `regions` y `panels_order` en `panels`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LostDetections {
     pub regions: BTreeSet<PageId>,
@@ -459,6 +459,11 @@ impl<'a> ChapterWriter<'a> {
     /// calcula igual al archivar, al deshacer una creación y al rehacer.
     pub const fn lost_detections(&self) -> &LostDetections {
         &self.lost
+    }
+
+    /// Regiones de la página que descartó el editor (§4.4).
+    pub fn dismissed_regions(&self, page_id: PageId) -> Result<Vec<TextRegion>, StoreError> {
+        read_dismissed_regions(self.connection, page_id)
     }
 
     /// Viñetas de la página que descartó el editor (§4.4).
@@ -1124,7 +1129,8 @@ impl<'a> ChapterWriter<'a> {
     /// intervenida y nunca se archiva al reconciliar) y vuelve a derivar los
     /// ordinales de las regiones de la página. Si su `panel_id` apunta a una
     /// viñeta archivada, la validación rechaza la confirmación: la viñeta se
-    /// restaura antes, en la misma confirmación o en otra.
+    /// restaura antes, en la misma confirmación o en otra. Si estaba
+    /// descartada, deja de absorber detecciones.
     pub fn restore_region(&mut self, region_id: RegionId) -> Result<(), StoreError> {
         let id = region_id.to_string();
         let region = load_archived_region(self.connection, &id)?
@@ -1334,11 +1340,12 @@ impl<'a> ChapterWriter<'a> {
             .transpose()?;
         let archived_revision =
             "CASE WHEN ?2 IS NULL THEN NULL ELSE coalesce(archived_revision, ?2) END";
-        if table == ArchivableTable::Panels {
+        if matches!(table, ArchivableTable::Regions | ArchivableTable::Panels) {
             self.connection.execute(
                 &format!(
-                    "UPDATE panels SET archived_revision = {archived_revision}, dismissed = ?3
-                     WHERE id = ?1"
+                    "UPDATE {} SET archived_revision = {archived_revision}, dismissed = ?3
+                     WHERE id = ?1",
+                    table.name()
                 ),
                 params![id, revision, after == Presence::Dismissed],
             )?;
@@ -1561,6 +1568,8 @@ impl<'a> ChapterWriter<'a> {
     /// * Los IDs nuevos se piden a `ids`; las detecciones que siguen
     ///   pendientes conservan el suyo. Repetir las mismas detecciones no
     ///   cambia nada.
+    /// * Las regiones que descartó el editor absorben las detecciones que
+    ///   coinciden con ellas.
     /// * Una detección no válida devuelve [`StoreError::Reconcile`] sin
     ///   escribir.
     pub fn reconcile_regions(
@@ -1572,7 +1581,15 @@ impl<'a> ChapterWriter<'a> {
         let content = self.content_to_reconcile(page_id)?;
         let notes = page_notes(self.connection, page_id)?;
         let conflicts = self.conflicts(page_id)?;
-        let plan = reconcile_regions(&content, &notes, detections, &conflicts.regions, ids)?;
+        let dismissed = self.dismissed_regions(page_id)?;
+        let plan = reconcile_regions(
+            &content,
+            &dismissed,
+            &notes,
+            detections,
+            &conflicts.regions,
+            ids,
+        )?;
         self.with_plan_scopes(plan.required_scopes(), |writer| {
             writer.write_region_plan(&plan, &content, &notes)
         })
@@ -1750,15 +1767,19 @@ impl<'a> ChapterWriter<'a> {
     }
 
     /// Retira una región archivada o borrada de los conflictos de su página.
-    /// Un conflicto sin elementos conservados desaparece con sus propuestas.
-    /// Repetir la detección es la única forma de recuperarlas y nadie la
-    /// repite por sí solo mientras su unidad siga vigente, así que la página
+    /// Un conflicto sin elementos conservados desaparece con sus propuestas, y
+    /// en uno que conserva otras puede haber propuestas que ya no choquen con
+    /// ellas. Repetir la detección es la única forma de recuperarlas y nadie
+    /// la repite por sí solo mientras su unidad siga vigente, así que la página
     /// queda anotada en [`Self::lost_detections`].
     fn purge_region_conflicts(&mut self, page: PageId, region: RegionId) -> Result<(), StoreError> {
         let mut conflicts = self.conflicts(page)?.regions;
-        let Some(lost) = purge(&mut conflicts, region) else {
+        let lost = conflicts
+            .iter()
+            .any(|conflict| conflict.existing.contains(&region) && !conflict.proposals.is_empty());
+        if purge(&mut conflicts, region).is_none() {
             return Ok(());
-        };
+        }
         let data =
             (!conflicts.is_empty()).then(|| codec::canonical(&codec::region_conflicts(&conflicts)));
         if lost {
@@ -1767,7 +1788,8 @@ impl<'a> ChapterWriter<'a> {
         self.write_conflicts(page, ConflictElement::Region, data, lost)
     }
 
-    /// Como [`Self::purge_region_conflicts`], con las viñetas.
+    /// Como [`Self::purge_region_conflicts`], con las viñetas. Solo se anota la
+    /// página si el conflicto desaparece.
     fn purge_panel_conflicts(&mut self, page: PageId, panel: PanelId) -> Result<(), StoreError> {
         let mut conflicts = self.conflicts(page)?.panels;
         let Some(lost) = purge(&mut conflicts, panel) else {

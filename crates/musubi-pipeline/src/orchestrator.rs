@@ -62,7 +62,7 @@ use crate::effective_classification::EffectiveClassificationStage;
 use crate::fingerprint::{STAGE_ORDER, compute_plan};
 use crate::import::check_no_missing_pages;
 use crate::interval::check_options;
-use crate::models::{InstalledDetect, InstalledOcr, ModelFailure, ModelFiles};
+use crate::models::{InstalledDetect, InstalledOcr, ModelFailure, ModelFiles, ModelFolder};
 use crate::panels_order::PanelsOrderStage;
 use crate::progress::ProgressSink;
 use crate::report::RunReport;
@@ -257,6 +257,15 @@ impl Orchestrator {
     pub fn register_classifier(&mut self) -> &mut Self {
         self.register(ClassifyStage::new(Arc::new(HeuristicClassifier)))
             .register(EffectiveClassificationStage)
+    }
+
+    /// Registra todas las etapas locales que existen, con los modelos de `models`.
+    /// Es lo que ejecutan la CLI y Desktop.
+    pub fn register_local_stages(&mut self, models: &ModelFolder) -> &mut Self {
+        self.register_models(models.files())
+            .register_bubble_segmenter()
+            .register_panel_detector()
+            .register_classifier()
     }
 
     /// Por qué no se puede usar el modelo de una etapa en un capítulo de ese idioma, si

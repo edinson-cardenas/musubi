@@ -38,12 +38,13 @@ Bocetos del editor completo. La aplicación actual es el [anotador](#anotador).
 **Importar**
 
 - **Carpetas y PDF:** PNG, JPG y WEBP con su color, orientación y resolución.
+- **Desde la aplicación o la consola:** «Nuevo proyecto» crea uno con una carpeta de imágenes. Los PDF, por ahora, desde la consola.
 - **Páginas dañadas:** no detienen las demás. Al sustituir el archivo, solo se reintenta esa página.
 - **Original intacto:** la imagen importada no se modifica nunca.
 
 **Anotar**
 
-- **Primera propuesta automática:** `musubi run` detecta textos y viñetas, propone el tipo y el orden, y en el anotador se corrige.
+- **Primera propuesta automática:** «Detectar globos» encuentra los textos y las viñetas, propone el tipo y el orden y lee el japonés y el inglés. Después se corrige. Necesita los [modelos](docs/desarrollo.md#modelos-y-bibliotecas-locales), que la aplicación instala si faltan.
 - **Viñetas, globos y onomatopeyas**, con su orden de lectura.
 - **Contornos punto a punto** para lo que no cabe bien en una caja.
 - **Texto original** y tipo de cada región.
@@ -61,6 +62,7 @@ Bocetos del editor completo. La aplicación actual es el [anotador](#anotador).
 
 **Interfaz y privacidad**
 
+- **Inicio:** proyectos recientes, buscador y versión del programa.
 - **Tema claro u oscuro**, según Windows.
 - **Trabajo local:** Musubi importa y anota en tu equipo, sin enviar el capítulo a ningún servicio.
 - **Borrador en PDF** marcado como tal, por ahora con el arte original.
@@ -232,6 +234,7 @@ La evidencia de cada tarea está en los registros del [Sprint 0](docs/validacion
 
 - [Especificación técnica](contexto.md), versión 2.3: alcance, reglas editoriales, arquitectura y modelo de datos.
 - [Plan de trabajo](plan-de-trabajo.md): tareas por sprint, dependencias y criterios de cierre.
+- [Historial de cambios](CHANGELOG.md): qué trae cada versión. Musubi es una pre-alfa y usa [SemVer](docs/desarrollo.md#versiones).
 - [Desarrollo](docs/desarrollo.md): entorno de Windows, comprobaciones locales y flujo de ramas y pull requests.
 - [Protocolo de anotación](docs/anotacion.md): reglas para anotar y formato del corpus de prueba.
 - [Notas de interfaz](docs/diseno-interfaz.md): criterios, decisiones y bocetos del editor.
@@ -242,7 +245,7 @@ La evidencia de cada tarea está en los registros del [Sprint 0](docs/validacion
 |------|-----------|
 | `crates/` | Workspace de Rust. Sus miembros incluyen `musubi-cli`, `musubi-domain`, `musubi-store`, `musubi-ingest`, `musubi-vision`, `musubi-typeset` y `musubi-pipeline`. `musubi-agents` está reservado para el Sprint 5 |
 | `apps/musubi-desktop/` | Editor de escritorio con Tauri, React y TypeScript |
-| `models/` | Manifiesto de modelos y bibliotecas nativas. Se descargan con `musubi init-models` y no se versionan |
+| `models/` | Manifiesto de modelos y bibliotecas nativas. Se descargan con `musubi init-models` o desde la aplicación y no se versionan |
 | `experiments/` | Ensayos y scripts de evidencia del Sprint 0 |
 | `docs/` | Guía de desarrollo, registros de validación e imágenes |
 

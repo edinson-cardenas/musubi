@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PageEdit, PageView, RegionView } from "../generated/types";
-import { complete, preview, rename, without } from "./edits";
+import { complete, decides, preview, rename, without } from "./edits";
 
 const geometry = (x: number) => ({ bbox: { x, y: 0, width: 10, height: 10 }, contour: null });
 const region = (id: string, x: number): RegionView => ({
@@ -20,12 +20,18 @@ const page: PageView = {
     { id: "v", geometry: geometry(0) },
     { id: "w", geometry: geometry(50) },
   ],
+  conflicts: [
+    { existing: ["a", "b"], proposals: [geometry(5)] },
+    { existing: ["w"], proposals: [] },
+  ],
   revisions: { chapter: "1", pages: { p: "1" } },
   history: { undo: null, redo: null },
 };
 const box = { type: "box" as const, bbox: { x: 7, y: 8, width: 9, height: 11 } };
 const shown = (edit: PageEdit, provisional: string | null = null) =>
   preview(page, { edit, provisional });
+
+const ids = (items: { id: string }[]) => items.map(({ id }) => id);
 
 describe("cómo se ve un cambio antes de guardarse", () => {
   it("crear añade al final, con su ID provisional y sin texto", () => {
@@ -82,7 +88,6 @@ describe("cómo se ve un cambio antes de guardarse", () => {
   });
 
   it("ordena y quita", () => {
-    const ids = (items: { id: string }[]) => items.map(({ id }) => id);
     expect(ids(shown({ type: "orderRegions", regions: ["c", "a", "b"] }).regions)).toEqual([
       "c",
       "a",
@@ -93,6 +98,28 @@ describe("cómo se ve un cambio antes de guardarse", () => {
     expect(ids(shown({ type: "orderPanels", panels: ["w", "v"] }).panels)).toEqual(["w", "v"]);
     expect(ids(shown({ type: "archiveRegion", region: "b" }).regions)).toEqual(["a", "c"]);
     expect(ids(shown({ type: "archivePanel", panel: "v" }).panels)).toEqual(["w"]);
+  });
+
+  it("quitar algo lo saca de su conflicto, que termina si no queda nada", () => {
+    const [first, second] = page.conflicts;
+    expect(shown({ type: "archiveRegion", region: "a" }).conflicts).toEqual([
+      { ...first, existing: ["b"] },
+      second,
+    ]);
+    expect(shown({ type: "archivePanel", panel: "w" }).conflicts).toEqual([first]);
+  });
+
+  it("decidir termina el conflicto entero, y usar lo detectado quita lo que había", () => {
+    const { conflicts } = page;
+    const region = "b";
+    const kept = shown({ type: "resolveRegionConflict", region, resolution: "keep" });
+    expect(kept).toEqual({ ...page, conflicts: [conflicts[1]] });
+    const accepted = shown({ type: "resolveRegionConflict", region, resolution: "accept" });
+    expect(ids(accepted.regions)).toEqual(["c"]);
+    expect(accepted.conflicts).toEqual([conflicts[1]]);
+    const removed = shown({ type: "resolvePanelConflict", panel: "w", resolution: "accept" });
+    expect(ids(removed.panels)).toEqual(["v"]);
+    expect(removed.conflicts).toEqual([conflicts[0]]);
   });
 });
 
@@ -144,6 +171,14 @@ it("el ID definitivo sustituye al provisional en todas las ediciones que lo nomb
       { type: "archivePanel", panel: "id" },
     ],
     [
+      { type: "resolvePanelConflict", panel: "x", resolution: "keep" },
+      { type: "resolvePanelConflict", panel: "id", resolution: "keep" },
+    ],
+    [
+      { type: "resolveRegionConflict", region: "x", resolution: "accept" },
+      { type: "resolveRegionConflict", region: "id", resolution: "accept" },
+    ],
+    [
       { type: "archiveRegion", region: "a" },
       { type: "archiveRegion", region: "a" },
     ],
@@ -164,4 +199,10 @@ it("lo que no llegó a existir desaparece de las demás ediciones", () => {
   expect(without({ type: "archivePanel", panel: "x" }, "x")).toBeNull();
   const other: PageEdit = { type: "archiveRegion", region: "a" };
   expect(without(other, "x")).toEqual(other);
+});
+
+it("solo las decisiones valen para todo el conflicto", () => {
+  expect(decides({ type: "resolveRegionConflict", region: "a", resolution: "keep" })).toBe(true);
+  expect(decides({ type: "resolvePanelConflict", panel: "v", resolution: "keep" })).toBe(true);
+  expect(decides({ type: "archivePanel", panel: "v" })).toBe(false);
 });

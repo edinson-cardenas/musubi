@@ -1,7 +1,8 @@
 // Ediciones pendientes de guardar. Se muestran encima de la página que
 // confirmó Rust para que la interfaz no espere al disco.
 
-import type { PageEdit, PageView } from "../generated/types";
+import type { PageEdit, PageView, Resolution } from "../generated/types";
+import { conflictOf, withoutElements } from "./conflicts";
 import { geometryOf } from "./geometry";
 
 export interface PendingEdit {
@@ -16,6 +17,10 @@ export function elementOf(edit: PageEdit): string | null {
   if ("panel" in edit) return edit.panel;
   return null;
 }
+
+/** Decide un conflicto entero, no solo sobre el elemento que nombra. */
+export const decides = ({ type }: PageEdit): boolean =>
+  type === "resolveRegionConflict" || type === "resolvePanelConflict";
 
 /** Dos ediciones con la misma clave fijan lo mismo: vale la última. */
 export function keyOf(edit: PageEdit): string | null {
@@ -73,9 +78,13 @@ export function preview(page: PageView, { edit, provisional }: PendingEdit): Pag
     case "orderPanels":
       return { ...page, panels: sort(page.panels, edit.panels) };
     case "archiveRegion":
-      return { ...page, regions: page.regions.filter(({ id }) => id !== edit.region) };
+      return remove(page, [edit.region]);
     case "archivePanel":
-      return { ...page, panels: page.panels.filter(({ id }) => id !== edit.panel) };
+      return remove(page, [edit.panel]);
+    case "resolveRegionConflict":
+      return resolve(page, edit.region, edit.resolution);
+    case "resolvePanelConflict":
+      return resolve(page, edit.panel, edit.resolution);
   }
 }
 
@@ -102,6 +111,7 @@ export function mapIds(edit: PageEdit, swap: (id: string) => string): PageEdit {
       return { ...edit, panels: edit.panels.map(swap) };
     case "setPanelShape":
     case "archivePanel":
+    case "resolvePanelConflict":
       return { ...edit, panel: swap(edit.panel) };
     default:
       return { ...edit, region: swap(edit.region) };
@@ -121,6 +131,24 @@ export function without(edit: PageEdit, id: string): PageEdit | null {
     return { ...edit, panels: edit.panels.filter((other) => other !== id) };
   }
   return elementOf(edit) === id ? null : edit;
+}
+
+function remove(page: PageView, ids: readonly string[]): PageView {
+  const stays = ({ id }: { id: string }) => !ids.includes(id);
+  return {
+    ...page,
+    regions: page.regions.filter(stays),
+    panels: page.panels.filter(stays),
+    conflicts: withoutElements(page.conflicts, ids),
+  };
+}
+
+/** Lo detectado aparece cuando Rust lo crea. */
+function resolve(page: PageView, id: string, resolution: Resolution): PageView {
+  const conflict = conflictOf(page, id);
+  if (!conflict) return page;
+  if (resolution === "accept") return remove(page, conflict.existing);
+  return { ...page, conflicts: page.conflicts.filter((other) => other !== conflict) };
 }
 
 function change<T extends { id: string }>(items: T[], id: string, values: Partial<T>): T[] {

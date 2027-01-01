@@ -186,6 +186,7 @@ fn reconcile(scene: &mut Scene) -> (musubi_store::ProjectRevision, RegionId, Pan
     assert_eq!(notes.len(), 1);
     let regions = reconcile_regions(
         &content,
+        &[],
         &notes,
         region_detections(),
         &conflicts.regions,
@@ -397,6 +398,7 @@ fn reconciling_again_with_the_same_detections_changes_nothing() {
     let (conflicts, _) = scene.fixture.project.conflicts(scene.page).unwrap();
     let regions = reconcile_regions(
         &content,
+        &[],
         &notes,
         region_detections(),
         &conflicts.regions,
@@ -437,6 +439,7 @@ fn a_plan_over_an_outdated_reading_is_rejected() {
     let (conflicts, _) = scene.fixture.project.conflicts(scene.page).unwrap();
     let plan = reconcile_regions(
         &content,
+        &[],
         &notes,
         region_detections(),
         &conflicts.regions,
@@ -717,6 +720,7 @@ fn a_note_across_pages_makes_the_plan_require_both_pages() {
     let (conflicts, _) = scene.fixture.project.conflicts(scene.page).unwrap();
     let plan = reconcile_regions(
         &content,
+        &[],
         &notes,
         region_detections(),
         &conflicts.regions,
@@ -979,8 +983,15 @@ fn reprocessing_a_region_conflict_with_proposals_keeps_reserved_ids_and_changes_
             kind: model(RegionKind::DialogueBubble, 0.9, 73),
         },
     ];
-    let plan =
-        reconcile_regions(&content, &notes, detections.clone(), &[], &mut fixture.ids).unwrap();
+    let plan = reconcile_regions(
+        &content,
+        &[],
+        &notes,
+        detections.clone(),
+        &[],
+        &mut fixture.ids,
+    )
+    .unwrap();
     assert_eq!(
         plan.outcome(region_a),
         Some(musubi_domain::ExistingOutcome::Conflict)
@@ -1019,6 +1030,7 @@ fn reprocessing_a_region_conflict_with_proposals_keeps_reserved_ids_and_changes_
     let (stored, _) = fixture.project.conflicts(page).unwrap();
     let again = reconcile_regions(
         &content,
+        &[],
         &notes,
         detections,
         &stored.regions,
@@ -1199,6 +1211,7 @@ fn an_automatic_note_anchored_in_an_archived_region_requires_origin_and_anchor_p
     let (conflicts, _) = scene.fixture.project.conflicts(scene.page).unwrap();
     let plan = reconcile_regions(
         &content,
+        &[],
         &notes,
         region_detections(),
         &conflicts.regions,
@@ -1566,6 +1579,7 @@ fn a_reconciliation_does_not_open_other_writes_to_the_pipeline() {
     let (content, notes, revisions) = scene.fixture.project.page_with_notes(page).unwrap();
     let plan = reconcile_regions(
         &content,
+        &[],
         &notes,
         region_detections(),
         &[],

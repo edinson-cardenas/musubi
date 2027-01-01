@@ -586,7 +586,7 @@ fn decode_state(entity: EntityKind, text: &str) -> Result<EntitySnapshot, StoreE
 pub(crate) enum Presence {
     Active,
     Archived,
-    /// Viñeta archivada por el editor, que absorbe detecciones (§4.4).
+    /// Región o viñeta archivada por el editor, que absorbe detecciones (§4.4).
     Dismissed,
 }
 
@@ -608,8 +608,8 @@ impl Presence {
 
 /// Texto de un evento. Las entidades con orden persistido guardan también
 /// su posición (`position` o `apply_order`) para poder restaurarlo. Las
-/// archivadas lo indican con `"archived":true` y las viñetas que descartó el
-/// editor, además, con `"dismissed":true`.
+/// archivadas lo indican con `"archived":true` y las regiones y viñetas que
+/// descartó el editor, además, con `"dismissed":true`.
 pub(crate) fn event_text(
     entity: EntityKind,
     state: &str,
@@ -641,7 +641,7 @@ fn decode_event(entity: EntityKind, text: &str) -> Result<EventState, StoreError
     let possible = match presence {
         Presence::Active => true,
         Presence::Archived => entity.archivable(),
-        Presence::Dismissed => entity == EntityKind::Panel,
+        Presence::Dismissed => matches!(entity, EntityKind::Region | EntityKind::Panel),
     };
     if !possible {
         return Err(corrupt("event"));
@@ -942,8 +942,8 @@ pub(crate) fn presence(
     id: &str,
 ) -> Result<Option<Presence>, StoreError> {
     let dismissed = match table {
-        ArchivableTable::Panels => "dismissed",
-        ArchivableTable::Regions | ArchivableTable::Notes | ArchivableTable::Patches => "0",
+        ArchivableTable::Regions | ArchivableTable::Panels => "dismissed",
+        ArchivableTable::Notes | ArchivableTable::Patches => "0",
     };
     let row: Option<(bool, bool)> = connection
         .query_row(
@@ -985,6 +985,21 @@ pub(crate) fn read_dismissed_panels(
     rows.iter()
         .map(|(id, data, page)| check_panel(id, data, page))
         .collect()
+}
+
+/// Regiones de una página que descartó el editor, en su orden persistido.
+pub(crate) fn read_dismissed_regions(
+    connection: &Connection,
+    page_id: PageId,
+) -> Result<Vec<TextRegion>, StoreError> {
+    let mut statement = connection.prepare_cached(&format!(
+        "SELECT {REGION_COLUMNS} FROM regions WHERE page_id = ?1 AND dismissed = 1
+         ORDER BY position"
+    ))?;
+    let rows = statement
+        .query_map([page_id.to_string()], region_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+    rows.into_iter().map(check_region).collect()
 }
 
 pub(crate) fn load_archived_panel(

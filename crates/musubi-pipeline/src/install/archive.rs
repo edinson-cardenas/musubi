@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use super::error::{InstallError, InstallFailure, ensure};
 use flate2::read::GzDecoder;
 use std::io::{self, Read, Seek};
 use tar::Archive;
@@ -14,7 +14,10 @@ const MAX_UNPACKED_MIB: u64 = 64;
 /// distinguen por su firma.
 ///
 /// Las rutas del archivo comprimido solo se comparan: ninguna llega al disco.
-pub(super) fn extract(mut compressed: impl Read + Seek, entry: &str) -> Result<Vec<u8>> {
+pub(super) fn extract(
+    mut compressed: impl Read + Seek,
+    entry: &str,
+) -> Result<Vec<u8>, InstallError> {
     let mut signature = [0; 4];
     compressed.read_exact(&mut signature).map_err(damaged)?;
     compressed.rewind().map_err(damaged)?;
@@ -22,11 +25,11 @@ pub(super) fn extract(mut compressed: impl Read + Seek, entry: &str) -> Result<V
         [0x1f, 0x8b, ..] => extract_tar_gz(compressed, entry),
         // La segunda es la de un ZIP vacío.
         b"PK\x03\x04" | b"PK\x05\x06" => extract_zip(compressed, entry),
-        _ => bail!("El archivo comprimido no es un .tar.gz ni un ZIP"),
+        _ => Err(mismatch("El archivo comprimido no es un .tar.gz ni un ZIP")),
     }
 }
 
-fn extract_tar_gz(compressed: impl Read, entry: &str) -> Result<Vec<u8>> {
+fn extract_tar_gz(compressed: impl Read, entry: &str) -> Result<Vec<u8>, InstallError> {
     let mut archive = Archive::new(limited(GzDecoder::new(compressed)));
     let found = find(&mut archive, entry);
 
@@ -39,7 +42,7 @@ fn extract_tar_gz(compressed: impl Read, entry: &str) -> Result<Vec<u8>> {
     Ok(contents)
 }
 
-fn find(archive: &mut Archive<impl Read>, name: &str) -> Result<Vec<u8>> {
+fn find(archive: &mut Archive<impl Read>, name: &str) -> Result<Vec<u8>, InstallError> {
     let mut found = None;
     for entry in archive.entries().map_err(damaged)? {
         let mut entry = entry.map_err(damaged)?;
@@ -49,32 +52,35 @@ fn find(archive: &mut Archive<impl Read>, name: &str) -> Result<Vec<u8>> {
         check_regular(entry.header().entry_type().is_file())?;
         ensure!(
             found.is_none(),
+            Mismatch,
             "La biblioteca está repetida en el archivo comprimido"
         );
         let mut contents = Vec::new();
         entry.read_to_end(&mut contents).map_err(damaged)?;
         found = Some(contents);
     }
-    found.context(ABSENT)
+    found.ok_or_else(|| mismatch(ABSENT))
 }
 
-fn extract_zip(compressed: impl Read + Seek, name: &str) -> Result<Vec<u8>> {
+fn extract_zip(compressed: impl Read + Seek, name: &str) -> Result<Vec<u8>, InstallError> {
     let mut archive = ZipArchive::new(compressed).map_err(damaged)?;
     // Se rechaza cualquiera: `zip` avisa de que los hay, pero no dice cuáles son.
     ensure!(
         !archive.has_duplicate_names(),
+        Mismatch,
         "El archivo comprimido tiene nombres repetidos"
     );
     let directory = format!("{name}/");
     let index = archive
         .index_for_name_raw(name.as_bytes())
         .or_else(|| archive.index_for_name_raw(directory.as_bytes()))
-        .context(ABSENT)?;
+        .ok_or_else(|| mismatch(ABSENT))?;
 
     let entry = archive.by_index_data(index).map_err(damaged)?;
     check_regular(is_regular(&entry))?;
     ensure!(
         !entry.encrypted(),
+        Mismatch,
         "La biblioteca está cifrada dentro del archivo comprimido"
     );
     ensure!(
@@ -82,6 +88,7 @@ fn extract_zip(compressed: impl Read + Seek, name: &str) -> Result<Vec<u8>> {
             entry.compression(),
             CompressionMethod::Stored | CompressionMethod::Deflated
         ),
+        Mismatch,
         "La biblioteca usa un método de compresión no admitido"
     );
 
@@ -103,9 +110,10 @@ fn is_regular(entry: &ZipFileEntry<'_>) -> bool {
     !entry.is_dir() && matches!(kind, 0 | REGULAR)
 }
 
-fn check_regular(regular: bool) -> Result<()> {
+fn check_regular(regular: bool) -> Result<(), InstallError> {
     ensure!(
         regular,
+        Mismatch,
         "La biblioteca no es un archivo regular dentro del archivo comprimido"
     );
     Ok(())
@@ -119,16 +127,26 @@ fn limited<R: Read>(unpacked: R) -> io::Take<R> {
 }
 
 /// Cuenta los bytes leídos, no el tamaño que declara el archivo.
-fn check_limit<R>(unpacked: &io::Take<R>) -> Result<()> {
+fn check_limit<R>(unpacked: &io::Take<R>) -> Result<(), InstallError> {
     ensure!(
         unpacked.limit() > 0,
+        Mismatch,
         "El contenido del archivo comprimido supera {MAX_UNPACKED_MIB} MiB"
     );
     Ok(())
 }
 
-/// El error original puede llevar rutas del archivo comprimido.
-fn damaged(error: impl Into<ZipError>) -> anyhow::Error {
+/// El error original puede llevar rutas del archivo comprimido: solo se conserva
+/// su tipo.
+fn damaged(error: impl Into<ZipError>) -> InstallError {
     let kind = io::Error::from(error.into()).kind();
-    anyhow!(io::Error::from(kind)).context("El archivo comprimido está dañado o incompleto")
+    let cause = io::Error::from(kind);
+    InstallError::new(
+        InstallFailure::Mismatch,
+        format!("El archivo comprimido está dañado o incompleto: {cause}"),
+    )
+}
+
+fn mismatch(message: &str) -> InstallError {
+    InstallError::new(InstallFailure::Mismatch, message)
 }

@@ -3,20 +3,24 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use musubi_pipeline::{
-    CancellationToken, CulturalNote, ImportRequest, NoteAnchor, NoteDisposition, PageImageFailure,
-    PipelineError, SourceLanguage, TargetLanguage, Tracked,
+    AutomaticProvenance, CancellationToken, CulturalNote, ImportRequest, NoteAnchor,
+    NoteDisposition, PageImageFailure, PanelDetection, PipelineError, Proposal, RegionDetection,
+    SourceLanguage, SystemIdGenerator, TargetLanguage, Tracked,
 };
 use tauri::http::{Request, StatusCode};
 
 use super::*;
-use crate::dto::RegionKind;
+use crate::dto::{RegionKind, Resolution};
 use crate::error::ErrorCode;
 
+/// Archivo que no se puede importar.
+pub const DAMAGED: &[u8] = b"esto no es un PNG";
+
 /// Carpeta temporal que se borra al terminar la prueba.
-struct Folder(PathBuf);
+pub struct Folder(pub PathBuf);
 
 impl Folder {
-    fn new() -> Self {
+    pub fn new() -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let unique = NEXT.fetch_add(1, Ordering::Relaxed);
         let name = format!("musubi-desktop-{}-{unique}", std::process::id());
@@ -27,16 +31,29 @@ impl Folder {
 
     /// Proyecto con una página por elemento de `pages`. `None` es un archivo
     /// que no se puede importar.
-    fn project(&self, name: &str, pages: &[Option<(u32, u32)>]) -> PathBuf {
-        let input = self.0.join(format!("{name}-paginas"));
-        fs::create_dir_all(&input).unwrap();
-        for (index, size) in pages.iter().enumerate() {
-            let bytes = match size {
+    pub fn project(&self, name: &str, pages: &[Option<(u32, u32)>]) -> PathBuf {
+        let pages: Vec<Vec<u8>> = pages
+            .iter()
+            .map(|size| match size {
                 Some((width, height)) => png(*width, *height),
-                None => b"esto no es un PNG".to_vec(),
-            };
+                None => DAMAGED.to_vec(),
+            })
+            .collect();
+        self.project_with(name, &pages)
+    }
+
+    /// Carpeta con esas imágenes, en orden.
+    pub fn images(&self, name: &str, pages: &[Vec<u8>]) -> PathBuf {
+        let input = self.0.join(name);
+        fs::create_dir_all(&input).unwrap();
+        for (index, bytes) in pages.iter().enumerate() {
             fs::write(input.join(format!("{:03}.png", index + 1)), bytes).unwrap();
         }
+        input
+    }
+
+    pub fn project_with(&self, name: &str, pages: &[Vec<u8>]) -> PathBuf {
+        let input = self.images(&format!("{name}-paginas"), pages);
         let project = self.0.join(format!("{name}.musubi"));
         let request = ImportRequest {
             project: project.clone(),
@@ -60,7 +77,7 @@ impl Drop for Folder {
 }
 
 /// PNG gris de 8 bits sin comprimir.
-fn png(width: u32, height: u32) -> Vec<u8> {
+pub fn png(width: u32, height: u32) -> Vec<u8> {
     let mut rows = Vec::new();
     for row in 0..height {
         rows.push(0);
@@ -389,10 +406,20 @@ fn undoing_a_change_of_another_page_returns_that_page() {
 #[test]
 fn a_project_with_missing_pages_opens_and_explains_them() {
     let folder = Folder::new();
-    let project = folder.project("cap01", &[Some((20, 20)), None, Some((20, 20))]);
+    let project = folder.project("cap01", &[Some((20, 30)), None, Some((20, 30))]);
     let (workspace, view) = open(&project);
     let available: Vec<bool> = view.pages.iter().map(|p| p.unavailable.is_none()).collect();
     assert_eq!(available, [true, false, true]);
+    // Cada miniatura es la de su página, y la que falta no tiene.
+    let expected = |index: usize| images::url(1, view.pages[index].id.parse().unwrap());
+    let shown: Vec<_> = view.pages.iter().map(|p| p.image.clone()).collect();
+    assert_eq!(shown, [Some(expected(0)), None, Some(expected(2))]);
+    let size = Some(PageSize {
+        width: 20,
+        height: 30,
+    });
+    let sizes: Vec<_> = view.pages.iter().map(|page| page.size).collect();
+    assert_eq!(sizes, [size, None, size]);
     let missing = view.pages[1].unavailable.as_ref().unwrap();
     assert!(
         missing.reason.starts_with("No se pudo importar: "),
@@ -417,6 +444,27 @@ fn a_folder_that_is_not_a_project_keeps_the_open_one() {
         assert!(!format!("{error:?}").contains(&path));
     }
     assert!(workspace.read_page(&view.pages[0].id).is_ok());
+}
+
+#[test]
+fn a_recent_project_that_was_moved_is_explained() {
+    let folder = Folder::new();
+    let mut workspace = Workspace::default();
+    let path = folder.0.join("no-existe.musubi");
+    let error = workspace.open(&path).unwrap_err().recent();
+    assert_eq!(error.message, "El proyecto ya no está donde estaba.");
+    assert!(!format!("{error:?}").contains("no-existe"));
+
+    // Los demás motivos ya se entienden.
+    fs::create_dir(&path).unwrap();
+    fs::write(path.join("project.sqlite"), "esto no es una base").unwrap();
+    for error in [
+        workspace.open(&path).unwrap_err(),
+        CommandError::network(),
+        CommandError::busy(),
+    ] {
+        assert_eq!(error.clone().recent(), error);
+    }
 }
 
 #[test]
@@ -635,6 +683,214 @@ fn add_note(workspace: &mut Workspace, origin: RegionId, anchor: RegionId) {
             writer.put_note(&note)
         })
         .unwrap();
+}
+
+/// Lo que haría el detector con esas cajas en una página.
+fn detect(workspace: &mut Workspace, page: &str, regions: &[[f32; 4]], panels: &[[f32; 4]]) {
+    let page: PageId = page.parse().unwrap();
+    let geometry = |[x, y, width, height]: [f32; 4]| {
+        let bbox = Rect::new(x, y, width, height).unwrap();
+        Proposal::new(RegionGeometry::from_bbox(bbox), AutomaticProvenance::Model)
+    };
+    let kind = musubi_pipeline::RegionKind::DialogueBubble;
+    let regions = regions.iter().map(|bbox| RegionDetection {
+        geometry: geometry(*bbox),
+        kind: Proposal::new(kind, AutomaticProvenance::Model),
+    });
+    let regions: Vec<_> = regions.collect();
+    let panels = panels.iter().map(|bbox| PanelDetection {
+        geometry: geometry(*bbox),
+    });
+    let panels: Vec<_> = panels.collect();
+    let (next, revisions) = {
+        let open = workspace.open.as_ref().unwrap();
+        workspace.orchestrator.next_edits(&open.project).unwrap()
+    };
+    // El nombre de la orden no importa aquí.
+    let command = next.undo.unwrap().command;
+    let project = &mut workspace.open.as_mut().unwrap().project;
+    project
+        .commit(revisions.expect_all(), &command, |writer| {
+            let mut ids = SystemIdGenerator::new()?;
+            writer.reconcile_regions(page, regions, &mut ids)?;
+            writer.reconcile_panels(page, panels, &mut ids)?;
+            Ok(())
+        })
+        .unwrap();
+}
+
+fn boxes<'a>(geometries: impl IntoIterator<Item = &'a Geometry>) -> Vec<[f32; 4]> {
+    let mut boxes: Vec<_> = geometries
+        .into_iter()
+        .map(|Geometry { bbox, .. }| [bbox.x, bbox.y, bbox.width, bbox.height])
+        .collect();
+    boxes.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    boxes
+}
+
+/// El editor marcó los textos 1 y 2 y el detector divide el segundo.
+fn disputed(folder: &Folder) -> (Workspace, PageView) {
+    let project = folder.project("cap01", &[Some((400, 600)), Some((400, 600))]);
+    let (mut workspace, view) = open(&project);
+    let mut page = workspace.read_page(&view.pages[0].id).unwrap();
+    for y in [20.0, 200.0] {
+        page = edit(&mut workspace, &page, region(bounds(20.0, y, 200.0, 100.0)))
+            .unwrap()
+            .page;
+    }
+    assert!(page.conflicts.is_empty());
+    detect(&mut workspace, &page.id, &[FIRST, LEFT, RIGHT], &[]);
+    let page = workspace.read_page(&page.id).unwrap();
+    (workspace, page)
+}
+
+const FIRST: [f32; 4] = [20.0, 20.0, 200.0, 100.0];
+const SECOND: [f32; 4] = [20.0, 200.0, 200.0, 100.0];
+const LEFT: [f32; 4] = [20.0, 200.0, 90.0, 100.0];
+const RIGHT: [f32; 4] = [130.0, 200.0, 90.0, 100.0];
+
+fn counts(workspace: &Workspace) -> Vec<u32> {
+    let view = workspace.open.as_ref().unwrap().view().unwrap();
+    view.pages.iter().map(|page| page.conflicts).collect()
+}
+
+#[test]
+fn a_conflict_is_shown_and_accepting_it_can_be_undone() {
+    let folder = Folder::new();
+    let (mut workspace, page) = disputed(&folder);
+    assert_eq!(counts(&workspace), [1, 0]);
+    let [conflict] = &page.conflicts[..] else {
+        panic!("{:?}", page.conflicts);
+    };
+    assert_eq!(conflict.existing, [page.regions[1].id.clone()]);
+    assert_eq!(boxes(&conflict.proposals), [LEFT, RIGHT]);
+
+    let accept = PageEdit::ResolveRegionConflict {
+        region: page.regions[1].id.clone(),
+        resolution: Resolution::Accept,
+    };
+    let accepted = edit(&mut workspace, &page, accept.clone()).unwrap().page;
+    assert_eq!(accepted.conflicts, []);
+    let shown = accepted.regions.iter().map(|region| &region.geometry);
+    assert_eq!(boxes(shown), [FIRST, LEFT, RIGHT]);
+    assert_eq!(accepted.regions[0].id, page.regions[0].id);
+    assert_eq!(counts(&workspace), [0, 0]);
+    let undo = accepted.history.undo.clone().unwrap();
+    assert_eq!(undo.label, "aplicar la detección a las regiones");
+    // Ya no hay nada que resolver.
+    let error = edit(&mut workspace, &accepted, accept).unwrap_err();
+    assert_eq!(error.code, ErrorCode::Missing);
+
+    let undone = travel(&mut workspace, Travel::Undo, &undo, &page.id)
+        .unwrap()
+        .page;
+    assert_eq!(undone.regions, page.regions);
+    assert_eq!(undone.conflicts, page.conflicts);
+}
+
+#[test]
+fn keeping_what_was_marked_ends_the_conflict() {
+    let folder = Folder::new();
+    let (mut workspace, page) = disputed(&folder);
+    let keep = PageEdit::ResolveRegionConflict {
+        region: page.regions[1].id.clone(),
+        resolution: Resolution::Keep,
+    };
+    let kept = edit(&mut workspace, &page, keep).unwrap().page;
+    assert_eq!(kept.conflicts, []);
+    assert_eq!(kept.regions, page.regions);
+    assert_eq!(
+        boxes(kept.regions.iter().map(|region| &region.geometry)),
+        [FIRST, SECOND]
+    );
+    assert_eq!(kept.history.undo.unwrap().label, "dejar tus regiones");
+    assert_eq!(counts(&workspace), [0, 0]);
+}
+
+/// Los conflictos van en el orden de lectura, primero los de regiones, y uno
+/// puede no tener propuestas o reunir varios elementos.
+#[test]
+fn conflicts_follow_the_reading_order() {
+    let folder = Folder::new();
+    let project = folder.project("cap01", &[Some((400, 600))]);
+    let (mut workspace, view) = open(&project);
+    let mut page = workspace.read_page(&view.pages[0].id).unwrap();
+    for y in [400.0, 200.0, 20.0] {
+        page = edit(&mut workspace, &page, region(bounds(20.0, y, 200.0, 100.0)))
+            .unwrap()
+            .page;
+    }
+    for y in [300.0, 0.0] {
+        let new = PageEdit::CreatePanel {
+            shape: bounds(0.0, y, 400.0, 290.0),
+        };
+        page = edit(&mut workspace, &page, new).unwrap().page;
+    }
+    let ids = |page: &PageView| -> (Vec<String>, Vec<String>) {
+        (
+            page.regions
+                .iter()
+                .map(|region| region.id.clone())
+                .collect(),
+            page.panels.iter().map(|panel| panel.id.clone()).collect(),
+        )
+    };
+    let (regions, panels) = ids(&page);
+    // El último texto no se detecta, y una sola viñeta ocupa las dos.
+    let whole = [0.0, 0.0, 400.0, 600.0];
+    detect(&mut workspace, &page.id, &[LEFT, RIGHT, FIRST], &[whole]);
+    let page = workspace.read_page(&page.id).unwrap();
+    assert_eq!(ids(&page), (regions.clone(), panels.clone()));
+    let shown: Vec<_> = page
+        .conflicts
+        .iter()
+        .map(|conflict| (conflict.existing.clone(), boxes(&conflict.proposals)))
+        .collect();
+    let position = |y: f32| {
+        let found = page
+            .regions
+            .iter()
+            .find(|region| region.geometry.bbox.y == y);
+        found.unwrap().id.clone()
+    };
+    let expected = [
+        (vec![position(200.0)], vec![LEFT, RIGHT]),
+        (vec![position(400.0)], vec![]),
+        (panels.clone(), vec![whole]),
+    ];
+    assert_eq!(shown, expected);
+    assert_eq!(counts(&workspace), [3]);
+
+    let resolve = |resolution| PageEdit::ResolvePanelConflict {
+        panel: panels[1].clone(),
+        resolution,
+    };
+    let kept = edit(&mut workspace, &page, resolve(Resolution::Keep))
+        .unwrap()
+        .page;
+    assert_eq!((kept.panels.len(), kept.conflicts.len()), (2, 2));
+    let undo = kept.history.undo.unwrap();
+    assert_eq!(undo.label, "dejar tus viñetas");
+    let page = travel(&mut workspace, Travel::Undo, &undo, &page.id)
+        .unwrap()
+        .page;
+    let page = edit(&mut workspace, &page, resolve(Resolution::Accept))
+        .unwrap()
+        .page;
+    assert_eq!(
+        page.history.undo.as_ref().unwrap().label,
+        "aplicar la detección a las viñetas"
+    );
+    assert_eq!(
+        boxes(page.panels.iter().map(|panel| &panel.geometry)),
+        [whole]
+    );
+    let remove = PageEdit::ResolveRegionConflict {
+        region: position(400.0),
+        resolution: Resolution::Accept,
+    };
+    let page = edit(&mut workspace, &page, remove).unwrap().page;
+    assert_eq!((page.regions.len(), page.conflicts.len()), (2, 1));
 }
 
 #[test]
@@ -924,4 +1180,31 @@ fn page_image_path_returns_the_exact_asset_file() {
         assert_eq!(error.code, ErrorCode::Missing);
         assert!(error.message.contains("página"), "{}", error.message);
     }
+}
+
+/// Lo que cambió al importar se avisa también al abrir el proyecto (§6.3).
+#[test]
+fn what_changed_when_importing_a_page_is_always_announced() {
+    assert_eq!(page_notice(PageNotices::default()), None);
+    let notice = page_notice(PageNotices {
+        damaged_profile: true,
+        reduced_dpi: 200.try_into().ok(),
+        annotations: true,
+    })
+    .unwrap();
+    for expected in ["perfil de color", "200 DPI", "anotaciones"] {
+        assert!(notice.contains(expected), "{notice}");
+    }
+    let folder = Folder::new();
+    // Un trozo `iCCP` que no es un perfil.
+    let mut page = png(20, 20);
+    let chunk = [b"iCCP".as_slice(), b"perfil\0\0basura"].concat();
+    let mut profile = (chunk.len() as u32 - 4).to_be_bytes().to_vec();
+    profile.extend(&chunk);
+    profile.extend(crc(&chunk).to_be_bytes());
+    page.splice(33..33, profile);
+    let project = folder.project_with("cap01", &[page, png(20, 20)]);
+    let (_, view) = open(&project);
+    let notices: Vec<bool> = view.pages.iter().map(|p| p.notice.is_some()).collect();
+    assert_eq!(notices, [true, false]);
 }

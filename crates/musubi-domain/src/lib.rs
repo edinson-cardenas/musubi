@@ -80,7 +80,7 @@ pub use reconcile::{
     PanelPlan, PendingProposal, PlannedDetection, ReconcileError, ReconciliationConflict,
     ReconciliationPlan, RegionChanges, RegionConflictRecord, RegionDetection, RegionPlan,
     note_has_intervention, panel_absorbs, panel_intervention, reconcile_panels, reconcile_regions,
-    region_intervention, restore_conflicts,
+    region_absorbs, region_intervention, restore_conflicts,
 };
 pub use region::{BackgroundTreatment, RegionKind, Register, TextRegion, TextRegionParts};
 pub use review::{Review, ReviewError, ReviewStatus};

@@ -14,6 +14,8 @@ const EDIT_NAMES = {
   setPanelShape: "la forma de la viñeta",
   orderPanels: "el orden de las viñetas",
   archivePanel: "que se quitó la viñeta",
+  resolveRegionConflict: "lo que decidiste sobre la región",
+  resolvePanelConflict: "lo que decidiste sobre la viñeta",
 } as const;
 
 /** Avisos sobre la página: lo que falló y qué se puede hacer. */

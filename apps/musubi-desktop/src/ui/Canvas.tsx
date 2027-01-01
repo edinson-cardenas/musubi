@@ -26,6 +26,7 @@ import {
   snap,
   translate,
 } from "../lib/geometry";
+import { type Layers, visible } from "../lib/layers";
 import type { Tool } from "../lib/shortcuts";
 import { gripAt, type Item, itemAt, REACH, type Target } from "../lib/target";
 import { pan, type Size, toPage, type Viewport, zoomTo } from "../lib/viewport";
@@ -69,6 +70,7 @@ export interface CanvasProps {
   selected: string | null;
   vertex: number | null;
   draft: ContourDraft | null;
+  layers: Layers;
   /** ID actual de un elemento que se empezó a arrastrar con el provisional. */
   currentId: (id: string) => string;
   explainImage: () => Promise<CommandError | null>;
@@ -85,7 +87,7 @@ export interface CanvasProps {
 }
 
 export function Canvas(props: CanvasProps) {
-  const { page, view, area, ratio, tool, selected, draft, ref } = props;
+  const { page, view, area, ratio, tool, selected, draft, layers, ref } = props;
   const container = useRef<HTMLDivElement>(null);
   const [gesture, setGesture] = useState<Gesture | null>(null);
   const [hover, setHover] = useState<Target | null>(null);
@@ -155,7 +157,13 @@ export function Canvas(props: CanvasProps) {
     if (tool === "pan" || tool === "contour") return null;
     const grip = current && gripAt(view, at, current);
     if (grip || tool !== "select") return grip;
-    return itemAt(view, at, page.regions, page.panels);
+    // Lo que no se ve no se puede elegir.
+    return itemAt(
+      view,
+      at,
+      visible(page.regions, layers.boxes, selected),
+      visible(page.panels, layers.panels, selected),
+    );
   };
 
   const beginEdit = (target: Target, at: Point): Gesture | null => {
@@ -312,6 +320,7 @@ export function Canvas(props: CanvasProps) {
         page={shown}
         view={view}
         area={area}
+        layers={layers}
         selected={selected}
         vertex={editing ? editing.vertex : props.vertex}
         hovered={!gesture && hover?.type === "item" ? hover.id : null}

@@ -13,8 +13,9 @@ use musubi_domain::stages::ingest::{
     SourcePage, UnsupportedVariant,
 };
 use musubi_pipeline::{
-    ImportSlot, ImportState, ImportedProject, InputPage, LocalIngestor, NoticedPage,
-    ProjectMismatch, ProjectSummary, export_draft, open_project, resume_project,
+    ImportProgress, ImportSlot, ImportState, ImportedProject, InputPage, LocalIngestor,
+    NoticedPage, ProjectMismatch, ProjectSummary, export_draft, open_project, project_languages,
+    resume_project,
 };
 use musubi_store::{CheckDepth, PROJECT_DATABASE, SystemIdGenerator, sha256};
 use support::*;
@@ -887,6 +888,71 @@ fn cancelling_between_pages_keeps_what_was_confirmed() {
     assert_eq!(ids, reserved);
 }
 
+/// El avance solo cuenta lo que ya está guardado, también una página que falla.
+#[test]
+fn the_progress_counts_the_pages_that_are_already_stored() {
+    let desk = Desk::numbered(&[2]);
+    let import = |check: &dyn Fn(usize)| {
+        let mut seen = Vec::new();
+        Orchestrator::new(PipelineConfig::default())
+            .import_project_with_progress(
+                &desk.request,
+                &CancellationToken::new(),
+                || {},
+                |ImportProgress { settled, total }| {
+                    assert_eq!(total, 4);
+                    check(settled);
+                    seen.push(settled);
+                },
+            )
+            .unwrap();
+        seen
+    };
+    let stored = |settled: usize| {
+        let slots = desk.slots().into_iter();
+        let stored = slots.filter(|slot| slot.state != ImportState::Pending);
+        assert_eq!(stored.count(), settled);
+    };
+    assert_eq!(import(&stored), [0, 1, 2, 3, 4]);
+    // La que falló se intenta otra vez: vuelve a faltar hasta que se guarda.
+    desk.write(2, &page(2));
+    let confirmed = |settled: usize| assert_eq!(desk.confirmed().len(), settled);
+    assert_eq!(import(&confirmed), [3, 4]);
+    // Sin nada que importar no hay avance.
+    assert!(import(&confirmed).is_empty());
+}
+
+/// Sirve para saber si una carpeta vale antes de crear nada con ella.
+#[test]
+fn the_pages_of_an_input_are_counted_without_reading_them() {
+    let desk = Desk::numbered(&[2]);
+    let count = |input: &Path| {
+        Orchestrator::new(PipelineConfig::default())
+            .count_input_pages(input, &CancellationToken::new())
+    };
+    assert_eq!(count(&desk.request.input).unwrap(), 4);
+    assert!(!desk.request.project.exists());
+    let empty = tempfile::tempdir().unwrap();
+    let error = rejected(count(empty.path()));
+    assert!(matches!(
+        error,
+        PipelineError::Ingest(IngestFailure::NoPages)
+    ));
+}
+
+#[test]
+fn a_project_remembers_the_languages_needed_to_complete_it() {
+    let mut desk = Desk::numbered(&[]);
+    desk.request.source_language = SourceLanguage::English;
+    desk.request.target_language = TargetLanguage::EuropeanSpanish;
+    let project = desk.import().unwrap().project;
+    let languages = project_languages(&project).unwrap();
+    assert_eq!(
+        languages,
+        (SourceLanguage::English, TargetLanguage::EuropeanSpanish)
+    );
+}
+
 #[test]
 fn cancelling_during_the_last_page_does_not_confirm_it() {
     let desk = Desk::numbered(&[]);
@@ -926,6 +992,48 @@ fn cancelling_while_comparing_changes_nothing() {
     let stopped = rejected(desk.import_with(&observed, 1, &cancel));
     assert!(matches!(stopped, PipelineError::Cancelled));
     assert_eq!(desk.state(), before);
+}
+
+/// Quien crea un proyecto no puede llenar con sus páginas el de otro programa
+/// que se adelantó, aunque tenga las mismas páginas y los mismos idiomas.
+#[test]
+fn creating_never_touches_a_project_that_someone_else_made() {
+    let desk = Desk::numbered(&[]);
+    let theirs = desk.request.clone();
+    // El otro reserva sus páginas y se detiene antes de confirmar ninguna.
+    let interrupted =
+        move || {
+            let cancel = CancellationToken::new();
+            let stopped = Orchestrator::new(PipelineConfig::default())
+                .import_project_with_progress(&theirs, &cancel, || {}, |_| cancel.cancel());
+            assert!(matches!(stopped, Err(PipelineError::Cancelled)));
+        };
+    let interrupted = Mutex::new(Some(interrupted));
+    // Aparece después de comprobar que no había ninguno.
+    let observed = Arc::new(Observed {
+        enumerated: Box::new(move || {
+            if let Some(interrupted) = interrupted.lock().unwrap().take() {
+                interrupted();
+            }
+        }),
+        ..Observed::new()
+    });
+    let create = |observed: &Arc<Observed>| {
+        rejected(importer(observed, 1).create_project(
+            &desk.request,
+            &CancellationToken::new(),
+            |_| panic!("no se creó"),
+            |_| panic!("no se importa nada"),
+        ))
+    };
+    assert!(matches!(create(&observed), PipelineError::ProjectExists));
+    let before = desk.state();
+    assert!(desk.confirmed().is_empty());
+    // Tampoco si ya estaba.
+    let error = create(&Arc::new(Observed::new()));
+    assert!(matches!(error, PipelineError::ProjectExists));
+    assert_eq!(desk.state(), before);
+    assert!(observed.pages().is_empty());
 }
 
 /// Un pánico al decodificar no cuelga la importación, no la da por buena ni
@@ -1192,6 +1300,9 @@ fn downgrade(root: &Path) {
         )
         .unwrap();
     remove_detections_role(&connection);
+    connection
+        .execute_batch("ALTER TABLE regions DROP COLUMN dismissed;")
+        .unwrap();
     connection.pragma_update(None, "user_version", 3).unwrap();
 }
 

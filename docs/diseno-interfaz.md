@@ -21,7 +21,7 @@ Los bocetos del 2026-12-23 quedaron aparcados porque les faltaba pulido (2026-12
 
 ## Estilo del editor completo (decisión del usuario del 2026-12-28)
 
-El editor completo del Sprint 7 usa un estilo inmersivo: el arte de cada obra da color a la interfaz. El anotador de S2.3 no cambia.
+El editor completo del Sprint 7 usa un estilo inmersivo: el arte de cada obra da color a la interfaz. Se integra [por partes](#integración-por-partes-decisión-del-usuario-del-2026-12-30).
 
 - **Color de la obra:** la ilustración del capítulo llena el fondo y tiñe la interfaz. Cada obra tiene su paleta.
 - **Paneles translúcidos**, pocos bordes, títulos grandes y formas redondeadas.
@@ -56,13 +56,51 @@ Es la ventana que aparece al entrar en la aplicación. Sigue una imagen de refer
 |---|---|
 | ![Boceto del inicio sin proyecto, con el logo de Musubi en el banner](imagenes/concepto-inicio.webp) | ![Boceto del inicio con un proyecto, su ilustración, sus capítulos y sus datos](imagenes/concepto-inicio-proyecto.webp) |
 
-El usuario aprobó esta base el 2026-12-29, con el paso intermedio de elegir capítulo. Son bocetos con obras de muestra; la pantalla real corresponde a S7.1.
+El usuario aprobó esta base el 2026-12-29, con el paso intermedio de elegir capítulo. Son bocetos con obras de muestra. Una parte ya está [integrada](#integración-por-partes-decisión-del-usuario-del-2026-12-30); el resto corresponde a S7.1.
 
 Al diseñarla hay que resolver:
 
 - Un proyecto de Musubi es hoy un capítulo, y la serie reúne varios. En esta pantalla, «proyecto» es la obra y contiene los capítulos.
 - De dónde sale la ilustración del banner: una portada elegida por el usuario o una página del capítulo.
 - Qué módulo ocupa el hueco. La versión pulida muestra el glosario y permite cambiarlo.
+
+## Integración por partes (decisión del usuario del 2026-12-30)
+
+La interfaz nueva se va integrando en la aplicación, sin esperar al Sprint 7. Criterio de implementación: cada pantalla entra cuando existe lo que necesita, y no se muestran botones ni datos de funciones que aún no están.
+
+| Parte | Estado | Qué le falta |
+|---|---|---|
+| Inicio: lista de proyectos, buscador, orden, logo, versión y «Nuevo proyecto» | Integrada | |
+| Inicio: banner y capítulos de la obra, glosario, ajustes | Pendiente | Agrupar capítulos por obra, portada y preferencias (S7.1) |
+| Globos: pasos, miniaturas, orden de lectura, capas y ocultar paneles | Integrada | |
+| Globos: decidir lo que el detector no hace coincidir con lo marcado | Integrada | |
+| Globos: color de la obra, mover y plegar paneles, agentes y «Pasar a Guion» | Pendiente | Portada, Personalizar y los pasos siguientes (S7) |
+| Páginas: cuadrícula, tamaño de las miniaturas, crear desde una carpeta, completar la importación, instalar los modelos y detectar | Integrada | |
+| Páginas: importar un PDF, elegir la serie o entre agentes y a mano y evitar la suspensión del equipo al importar o detectar | Pendiente | PDFium en un proceso aparte, agrupar capítulos por obra y la suspensión (S7.1), y los agentes (S5) |
+| Los demás pasos y Personalizar | Pendiente | Su etapa en el pipeline (S3 a S7) |
+
+Globos sustituye al aspecto que tenía el anotador de S2.3 y conserva sus funciones. Para abrir otro proyecto se vuelve al Inicio. Se aparta del boceto en esto:
+
+- **Pasos:** solo se pueden pulsar Páginas y Globos, que son las pantallas que existen. El texto original se corrige y se escribe en Globos hasta que llegue Guion.
+- **Color:** usa el azul del Inicio. El de la obra necesita una portada.
+- **Viñetas:** se ven de partida, porque también se marcan en este paso.
+- **Miniaturas:** debajo dicen cuántas regiones tiene la página o si está sin marcar.
+- **Panel derecho:** añade las viñetas, los seis tipos de región y la ruta de la imagen, que hacen falta para anotar.
+- **Por decidir:** los conflictos van en ámbar, el color de lo que espera a una persona. Cada uno explica en una frase qué encontró el detector, qué se quitaría y sus dos opciones, sin destacar ninguna. La propuesta se dibuja sobre la página con línea de puntos y un «?», para no distinguirla solo por el color.
+
+Páginas sigue el boceto, con estas diferencias, que son precisiones de implementación:
+
+- **Crear:** «Nuevo proyecto» pide primero la carpeta de las imágenes y después muestra lo que falta: nombre, idioma original, variante de español y dónde se guarda. Propone el nombre de esa carpeta y guardarlo junto a ella.
+- **Durante la importación** se ve cuántas páginas van y se puede cancelar. Lo importado se conserva.
+- **Panel derecho:** en lugar de elegir entre agentes o a mano, que aún no se puede, muestra la página elegida, lo que quede por importar, con el nombre de los archivos que hay que revisar, y las páginas que cambiaron al importarse, por ejemplo por un perfil de color dañado.
+- **Detectar:** el botón está en el panel derecho cuando el capítulo tiene todas sus páginas, y destaca mientras parezca que falta por hacer. Durante la detección se ve el paso, de cinco, y cuánto lleva. Al terminar dice cuánto hay marcado y qué hacer con lo que falló o con los modelos que falten.
+- **Modelos:** mientras falten, «Instalar los modelos» es el botón destacado y «Detectar globos» queda en segundo plano. Antes de descargar, una ventana dice cuánto ocupa, que no se envía nada de los proyectos y la licencia de cada recurso, a la vista. El foco está en «Instalar» porque no se pierde nada.
+- **Entrada:** un proyecto se abre en Páginas si le falta alguna o no tiene nada marcado. Si no, en Globos.
+- **Sentido de lectura:** no se indica, porque el proyecto todavía no lo guarda.
+
+**Medida de Globos** (2026-12-30, 60 páginas sintéticas de 2150 × 3035, compilación de depuración, memoria privada de la aplicación y WebView2). La página se ve a los 222 ms de abrir el proyecto. Recorrer la lista y hacer las 60 miniaturas tarda 5 s, sin tareas de más de 50 ms en la interfaz, y la memoria pasa de 268 a 302 MB. Es una sola ejecución.
+
+En el Inicio, la lista muestra hoy capítulos sueltos, con el nombre de su carpeta, y el idioma en lugar de la portada. La versión va junto al nombre de Musubi.
 
 ## Ventana del proyecto (petición del usuario del 2026-12-29)
 

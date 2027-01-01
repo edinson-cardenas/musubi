@@ -122,7 +122,7 @@ musubi/
 ├── plan-de-trabajo.md
 ├── models/
 │   ├── manifest.toml          # versionado: URL, SHA-256 y versión de cada artefacto
-│   └── downloads/             # ignorado por Git; lo administra `musubi init-models`
+│   └── downloads/             # ignorado por Git; lo administran `musubi init-models` y Desktop
 ├── prompts/                   # versionados con semver; la versión queda guardada en cada traducción
 │   ├── bible_v1.md            # pasada A (biblia del capítulo)
 │   ├── translate_es_419_v1.md
@@ -136,7 +136,7 @@ musubi/
 │   ├── musubi-vision/         # ONNX (ort): detección, globos, clasificación, viñetas, OCR, limpieza, sfx_anchor
 │   ├── musubi-agents/         # proveedores LLM, biblia del capítulo, traducción, glosario
 │   ├── musubi-typeset/        # shaping (cosmic-text), cortador de líneas, etiquetas SFX, cintillo de notas, exportación
-│   ├── musubi-pipeline/       # orquestación de etapas, caché, reanudación, progreso, cancelación
+│   ├── musubi-pipeline/       # orquestación de etapas, caché, reanudación, progreso, cancelación e instalación de modelos
 │   └── musubi-cli/            # clap: pruebas end-to-end y benchmarking
 └── apps/
     └── musubi-desktop/        # Tauri v2 + React + TypeScript + react-konva
@@ -316,6 +316,10 @@ Aprobar una región confirma también su traducción automática frente a cambio
 5. Una fusión o división con intervención editorial conserva las regiones e IDs afectados. Las detecciones nuevas quedan como propuestas de reconciliación hasta que el editor resuelva el conflicto.
 
 El mismo criterio se aplica a las viñetas. Una viñeta archivada por el editor se conserva como descartada y absorbe las detecciones que coinciden con ella (mismos umbrales que una región `Ignore`); restaurarla retira el descarte. Si la detección también solapa viñetas activas, se compara el IoU: una activa solo se impone si alcanza el umbral de emparejamiento (0.5) y supera a la descartada; entonces el descarte no interviene y se aplica la reconciliación ordinaria. Si alcanza el umbral y empata, es conflicto. En los demás casos la detección se absorbe sin conflicto. Así, repetir las mismas detecciones no recupera una viñeta descartada, salvo que dos de ellas se superpongan entre sí con un IoU de al menos 0.5; el detector debe eliminar esos duplicados (Sprint 3). Las viñetas que archiva una etapa, la aceptación de detecciones o deshacer una creación no quedan descartadas. Decisiones del usuario del 2026-12-22 y el 2026-12-23; el conflicto en caso de empate es una precisión de implementación.
+
+Una región archivada por el editor queda descartada con las mismas reglas que una viñeta: un texto borrado no vuelve al repetir la detección de su página, aunque cambie el modelo. Restaurarla o deshacer el borrado retira el descarte. Una región `Ignore` activa no compite por IoU con una descartada, porque las dos son descartes del editor. Tampoco quedan descartadas las regiones que archiva una etapa, la aceptación de detecciones o deshacer una creación. Si la región está en conflicto con dos o más detecciones pendientes que coinciden con ella, es decir, si el detector la había dividido, borrarla no la descarta: al repetir la detección aparecen los textos que encontró dentro. Los que choquen todavía con otra región siguen en conflicto con ella. Con una sola, es el mismo texto y queda descartada. Decisiones del usuario del 2026-12-31; en las viñetas no cambia nada. Como precisión de implementación, borrar una región dibujada por el editor en una página que aún no se ha detectado no la descarta, a diferencia de una viñeta: no hay ninguna detección que repetir, y la primera puede encontrar ese texto. Rehacer un borrado repone lo que hizo el original.
+
+Como precisión de implementación, lo absorbido se decide con la última caja de la región borrada, no con la que propuso el detector. Si el editor la cambió mucho antes de borrarla, la detección puede no coincidir y el texto vuelve. Si una detección coincide a la vez con una descartada y con una `Ignore`, la absorbe la descartada sin conflicto.
 
 Resolver un conflicto es un comando editorial: se guarda en el historial y se puede deshacer. La detección automática del conflicto no se deshace. Decisión del usuario del 2026-12-22. Restaurar un elemento archivado se registra en el historial, pero no entra en la pila de deshacer: se revierte archivándolo de nuevo. Decisión del usuario del 2026-12-22.
 
@@ -668,6 +672,7 @@ Cada rasgo lleva su confianza. Si falta la máscara o la confianza es baja, el r
 ### 6.7 `musubi-pipeline`
 * Orquesta las etapas del §5 y gestiona la caché, la reanudación, los eventos de progreso y la cancelación.
 * Expone la misma API de procesamiento, revisión y exportación a la CLI y al Desktop. Aprobar requiere una acción editorial sobre la revisión vista. El pipeline valida el comando y el estado de exportación.
+* Contiene el instalador de modelos y bibliotecas del Apéndice B, que usan `init-models` y Desktop.
 * No contiene lógica de visión, traducción ni layout.
 
 ### 6.8 `musubi-cli` (`clap`)
@@ -685,7 +690,7 @@ musubi glossary import|export <serie> <archivo.csv>
 musubi bench --dataset <dir_privado> --project <proyecto> [--project ...] [--report report.json]   # métricas del §9
 ```
 
-* `init-models` instala los modelos y las bibliotecas nativas del manifiesto y verifica su SHA-256 antes de activarlos. Con `--verify` solo comprueba los recursos locales.
+* `init-models` instala los modelos y las bibliotecas nativas del manifiesto y verifica su SHA-256 antes de activarlos. Con `--verify` solo comprueba los recursos locales. Si ninguna biblioteca del manifiesto es de esta plataforma, no instala ni comprueba los modelos, que no se podrían ejecutar, y lo dice (precisión de implementación). Hoy solo hay bibliotecas para Windows x64.
 * `--input` admite una carpeta de imágenes o un archivo PDF y, desde S6.9, CBZ o ZIP (§6.3).
 * `run` crea un proyecto con `--input` o reanuda el proyecto existente. Al crear, `--series` indica el archivo de la serie, que se crea si no existe y pueden compartir varios capítulos. Sin esa opción se crea una serie nueva junto al proyecto, con su mismo nombre. Si ya existe ese archivo, se reutiliza y la CLI avisa de ello. Decisiones del usuario del 2026-12-23.
 * `--from` fija la primera etapa que se puede ejecutar y comprueba que estén vigentes las salidas previas que necesitan todas las unidades de esa primera etapa. No repite lo que está vigente: solo se rehace lo pendiente u obsoleto. Decisión del usuario del 2026-12-23.
@@ -715,9 +720,15 @@ musubi bench --dataset <dir_privado> --project <proyecto> [--project ...] [--rep
   * Deshacer y rehacer por comandos de edición persistidos en `project_events`.
   * Autoguardado continuo en SQLite.
   * Atajos de teclado para la revisión: siguiente pendiente, aprobar, cambiar `kind`.
+* **Versión y proyectos recientes.** El Inicio muestra la versión de Musubi, según SemVer 2.0.0 (decisión del usuario del 2026-12-30). También guarda los últimos 30 proyectos abiertos, con su ruta, su idioma y su número de páginas, en un archivo local del perfil del usuario. Muestra el nombre del proyecto y el de la carpeta que lo contiene. La lista no sale del equipo y no contiene texto ni imágenes de la obra. Quitar un proyecto de ella no lo borra.
+* **Integración por partes.** La interfaz del editor completo se va integrando, sin esperar al Sprint 7 (decisión del usuario del 2026-12-30). Como precisión de implementación, cada pantalla entra cuando existe lo que necesita y no muestra funciones que aún no están. Ya está una primera parte del Inicio, de Páginas y de Globos, que es el anotador.
+* **Crear proyectos.** Desktop crea un proyecto con una carpeta de imágenes y completa el que tenga páginas sin importar, con las reglas de §6.3 y §6.8. Muestra el avance y se puede cancelar sin perder lo importado. No ejecuta las demás etapas: eso es otra acción. Nunca completa un proyecto que otro programa acaba de crear con ese nombre. No admite PDF hasta que PDFium esté en un proceso aparte (§6.3). Tampoco permite todavía elegir la serie, que es la del nombre del proyecto, ni evita la suspensión del equipo mientras importa. La interfaz recibe el nombre de las carpetas y de los archivos que hay que revisar, nunca su ruta. De la raíz de un recurso compartido recibe el nombre del recurso, sin el servidor. Adelanto de S7.1 pedido por el usuario; los detalles son precisiones de implementación.
+* **Detectar.** Con todas las páginas importadas, Desktop ejecuta las mismas etapas locales que `musubi run --local-only`: `detect`, `bubble_seg`, `panels_order`, `classify` y `ocr`. Muestra el avance, se puede cancelar sin perder lo confirmado y no repite lo vigente. Detectar no descarga nada: si faltan los modelos o están dañados, lo dice y ofrece instalarlos. Los busca en la carpeta `models` con `manifest.toml` que esté junto al ejecutable o, si se compiló en el repositorio, en su raíz, y solo abre los que tienen la huella fijada en el programa, como PDFium (§6.3). Mientras detecta no se puede editar, y una importación y una detección no coinciden. Todavía no evita la suspensión del equipo ni muestra las lecturas dudosas que sí indica `inspect`. Adelanto de S7.1 pedido por el usuario; los detalles son precisiones de implementación.
+* **Instalar los modelos.** Desktop usa el mismo instalador que `musubi init-models`, que está en `musubi-pipeline`. Es lo único que descarga, y solo después de que el usuario lo acepte. Antes comprueba las huellas y muestra cuánto se va a descargar y la licencia de cada recurso, con su dirección; también si lo que hay está dañado. Se ve el avance en megabytes y se puede cancelar: los recursos completos se conservan y el que estaba a medias se descarta. Que falta un recurso se avisa al abrir un proyecto, sin leer los archivos; uno dañado se nota al detectar. En una plataforma sin bibliotecas en el manifiesto no se ofrece. No coincide con una importación ni con una detección. Adelanto de S7.1 pedido por el usuario el 2026-12-31; los detalles son precisiones de implementación.
+* **Decidir los conflictos.** Desktop señala las páginas con conflictos de reconciliación de regiones o viñetas (§4.4). En Globos los lista, dibuja sobre la página lo que propone el detector y permite dejar lo que ya estaba o usar lo detectado, con los comandos editoriales de §4.4. Se puede deshacer. Adelanto de S7.2 pedido por el usuario el 2026-12-31; los detalles son precisiones de implementación.
 * **Anotador (Sprint 2).** Primera versión del editor, para preparar las páginas de referencia. Decisiones del usuario del 2026-12-28.
   * Abre proyectos que ya existen. Edita cajas, contornos, `kind`, orden y texto fuente de las regiones, y las cajas y el orden de las viñetas.
-  * Aspecto cuidado con una distribución fija: herramientas a la izquierda, página en el centro y propiedades a la derecha, en tema claro u oscuro según Windows. Mover paneles, elegir herramientas y guardar espacios de trabajo llegan con el editor completo.
+  * Aspecto cuidado con una distribución fija: herramientas y páginas a la izquierda, página en el centro y propiedades a la derecha, en tema claro u oscuro según Windows. Los paneles se pueden ocultar, como en los bocetos aprobados el 2026-12-29. Mover paneles, elegir herramientas y guardar espacios de trabajo llegan con el editor completo.
   * El contorno se dibuja punto a punto. Después se pueden mover, añadir y quitar vértices.
   * Al preparar páginas de referencia, la caja rodea el texto. Las máscaras de texto y la forma de los globos se pintan con otro programa (decisión del usuario del 2026-12-29). [docs/anotacion.md](docs/anotacion.md) define su formato. El anotador permite copiar la ruta de la imagen de la página actual y muestra su ID (decisión del usuario del 2026-12-29). El pincel llega con el editor completo.
 
@@ -736,7 +747,7 @@ musubi bench --dataset <dir_privado> --project <proyecto> [--project ...] [--rep
 * Los pesos de los modelos **nunca** van en el repositorio. `models/manifest.toml` fija URL, SHA-256 y revisión inmutable para cada artefacto requerido por el modelo, incluidos el tokenizador y la configuración cuando proceda. Los recursos se descargan bajo `models/downloads/` y se verifican antes de activarse.
 * **Licencia del proyecto:** `MIT OR Apache-2.0` (D6). El repositorio incluye `LICENSE-MIT` y `LICENSE-APACHE`, y cada crate declara `license = "MIT OR Apache-2.0"`.
 * **Código ajeno:** **NUNCA** se incorpora ni se enlaza código con licencia *copyleft* fuerte (GPL, AGPL). La CI lo comprueba en las dependencias de Rust con `cargo-deny`. MPL-2.0 se admite solo para los paquetes concretos de Tauri que la usan, sin modificarlos (decisión del usuario del 2026-12-28). El código copiado conserva su aviso de licencia y atribución.
-* **Licencias de recursos.** Los manifiestos de modelos y fuentes registran la licencia y su fuente para cada revisión. `init-models` muestra la licencia aplicable al descargar. Un artefacto con licencia sin aclarar queda fuera. El OCR japonés se admite aunque su descodificador y su vocabulario salgan de un modelo CC BY-SA: el manifiesto recoge las dos licencias y la atribución, y Musubi no distribuye esos pesos. Incluirlos en un instalador exige revisarlo de nuevo (decisión del usuario del 2026-12-29). Las fuentes distribuidas deben permitir redistribución e incrustación en PDF. Revisar también las bibliotecas nativas, las dependencias del frontend y el material copiado, que no cubre el control de dependencias de Cargo.
+* **Licencias de recursos.** Los manifiestos de modelos y fuentes registran la licencia y su fuente para cada revisión. `init-models` muestra la licencia aplicable al descargar, y Desktop, antes de hacerlo. Un artefacto con licencia sin aclarar queda fuera. El OCR japonés se admite aunque su descodificador y su vocabulario salgan de un modelo CC BY-SA: el manifiesto recoge las dos licencias y la atribución, y Musubi no distribuye esos pesos. Incluirlos en un instalador exige revisarlo de nuevo (decisión del usuario del 2026-12-29). Las fuentes distribuidas deben permitir redistribución e incrustación en PDF. Revisar también las bibliotecas nativas, las dependencias del frontend y el material copiado, que no cubre el control de dependencias de Cargo.
 * La CI usa páginas sintéticas con anotaciones conocidas y respuestas LLM grabadas o simuladas. Los capítulos reales, credenciales y resultados con guion privado se conservan fuera del repositorio.
 * El conjunto real de referencia vive fuera del repositorio y se pasa por ruta (`MUSUBI_GOLDEN_DIR`). Se versionan el protocolo de anotación ([docs/anotacion.md](docs/anotacion.md)) y el identificador de la muestra. Cada página se anota con cajas, contornos, `kind`, orden y texto usando el canvas mínimo del Sprint 2; si la página está terminada se declara en el manifiesto del corpus, sin añadir estado a la base de datos del proyecto (decisión del usuario del 2026-12-29). Una muestra de referencia incluye máscaras de texto y de globos verificadas para los casos de limpieza. Se separan páginas de calibración y de evaluación por capítulo.
 
@@ -915,7 +926,7 @@ Cada pasada tiene un esquema versionado de entrada y salida. El esquema valida l
 
 ## Apéndice B — Manifiesto de modelos (ejemplo)
 
-El ejemplo muestra la estructura. Cada entrada instalable requiere una URL inmutable, un SHA-256 real y el enlace a la licencia de la revisión exacta.
+El ejemplo muestra la estructura. Cada entrada instalable requiere una URL inmutable, un SHA-256 real y el enlace a la licencia de la revisión exacta. `bytes` es el tamaño de la descarga: sirve para decir cuánto falta y por dónde va, y una descarga de otro tamaño se rechaza (precisión de implementación).
 
 ```toml
 [[model]]
@@ -923,6 +934,7 @@ id       = "bubble-detector"
 role     = "detection"
 url      = "https://huggingface.co/<org>/<repo>/resolve/<commit>/detector.onnx"
 sha256   = "<hash>"
+bytes    = 171000000
 version  = "rtdetr-v2-r50vd"
 license  = "Apache-2.0"
 license_url = "https://huggingface.co/<org>/<repo>/blob/<commit>/LICENSE"
@@ -937,6 +949,7 @@ id       = "pdfium-win-x64"
 platform = "windows-x86_64"
 url      = "https://github.com/<org>/<repo>/releases/download/<versión>/pdfium-win-x64.tgz"
 sha256   = "<hash del archivo comprimido>"
+bytes    = 3500000
 entry    = "bin/pdfium.dll"
 entry_sha256 = "<hash de la biblioteca>"
 file     = "pdfium.dll"

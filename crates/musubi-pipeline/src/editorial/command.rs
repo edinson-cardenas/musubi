@@ -113,8 +113,10 @@ pub enum EditorialCommand {
         geometry: RegionGeometry,
     },
     /// Archiva una región con las notas que origina o ancla y la quita de la
-    /// secuencia manual. Para que no se vuelva a detectar se descarta con
-    /// [`RegionKind::Ignore`].
+    /// secuencia manual. Si su página ya se ha detectado, queda descartada:
+    /// absorbe las detecciones que coinciden con ella hasta que se restaure.
+    /// No queda descartada si el detector la había dividido: aparecen los
+    /// textos que encontró dentro al repetir la detección.
     ArchiveRegion(RegionId),
     /// Descarta una viñeta. Sus regiones quedan sin viñeta y se vuelven a
     /// asociar al repetir `panels_order`. Absorbe las detecciones que

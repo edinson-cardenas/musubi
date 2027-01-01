@@ -123,6 +123,9 @@ jobs:
         run: npm test
       - name: Ejecutar Clippy
         run: cargo clippy --locked -p musubi-desktop --all-targets -- -D warnings
+      - name: Instalar los recursos del manifiesto
+        working-directory: .
+        run: cargo run --locked --quiet -p musubi-cli -- init-models
       - name: Probar el backend
         run: cargo test --locked -p musubi-desktop
       - name: Compilar la aplicación

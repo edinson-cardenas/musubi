@@ -8,7 +8,7 @@ Trabaja en una carpeta normal del equipo: ni sincronizada, como las de OneDrive,
 
 ## Pasos
 
-1. Importa el capítulo con `musubi run … --until ingest`. Sin esa opción las páginas llegarían con las cajas del detector, y la referencia no puede partir de lo que se va a medir.
+1. Importa el capítulo con `musubi run … --until ingest`. Sin esa opción las páginas llegarían con las cajas del detector, y la referencia no puede partir de lo que se va a medir. «Nuevo proyecto», en la aplicación, también vale, porque solo importa. Por lo mismo, no pulses «Detectar globos» en ese capítulo.
 2. Anota sus páginas en Desktop con las [reglas de anotación](#reglas-de-anotación).
 3. Exporta las anotaciones al corpus.
 4. En una parte de las páginas, pinta la [máscara de texto y la de globos](#máscaras) con otro programa.
@@ -88,7 +88,7 @@ Las imágenes no se copian al corpus. La medición las busca por su huella (`ima
 
 Se pintan en Krita, Photoshop o un programa similar, sobre la imagen exacta que guarda Musubi. Puede no coincidir en tamaño ni orientación con el archivo que importaste.
 
-1. En Desktop, abre la página y pulsa **«Copiar ruta de la imagen»**. En la CLI, `musubi inspect <proyecto> --page N` muestra su ruta dentro del proyecto: `pages/<ID de página>/assets/<huella>`.
+1. En Desktop, abre la página y pulsa **«Copiar ruta de la imagen»**, el icono que está abajo a la derecha junto al ID. En la CLI, `musubi inspect <proyecto> --page N` muestra su ruta dentro del proyecto: `pages/<ID de página>/assets/<huella>`.
 2. Copia ese archivo fuera del proyecto y del repositorio, y añade `.png` a su nombre. No cambies nada dentro del proyecto: Musubi rechaza una imagen cuya huella no coincide.
 3. Pinta en una capa nueva, sin recortar, girar ni cambiar el tamaño, y **sin suavizado de bordes**.
 4. Guarda la máscara con el número de la página y declárala en el manifiesto.

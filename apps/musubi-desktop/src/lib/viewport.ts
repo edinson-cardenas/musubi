@@ -17,7 +17,7 @@ export interface Viewport {
   y: number;
 }
 
-const MARGIN = 24;
+const MARGIN = 12;
 /** Píxeles de pantalla por píxel de la página en el mayor aumento. */
 const MAX_ZOOM = 32;
 /** Parte de la página que siempre queda a la vista, en píxeles de CSS. */
