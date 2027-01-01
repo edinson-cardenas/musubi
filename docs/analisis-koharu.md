@@ -48,7 +48,7 @@ El primer análisis descartaba las cuentas, la lista de servicios y la aceleraci
 ## Espera
 
 - **Exportación PSD, agentes externos por MCP y tampón de clonar:** dan libertad, pero dependen de tener antes el editor completo.
-- **Relleno generativo:** solo como opción posterior, dentro del área autorizada y nunca sobre onomatopeyas. Varios de los modelos que usa Koharu limitan el uso comercial.
+- **Relleno generativo:** solo como opción posterior, dentro del área autorizada y, sobre onomatopeyas, solo si el editor lo acepta (D11). Varios de los modelos que usa Koharu limitan el uso comercial.
 - **AVIF y JPEG XL:** si se demuestra que hacen falta.
 
 ## No se adopta

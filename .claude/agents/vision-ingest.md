@@ -13,7 +13,7 @@ Edita solo `crates/musubi-ingest/` y `crates/musubi-vision/`. Implementa la inge
 - **§3.1.** Usa tipos del dominio para entradas y salidas. Nunca dependas de `musubi-store` ni de otros crates de etapa.
 - **§4.2 y §6.3.** Conserva el tamaño físico al normalizar páginas. Procesa por página. Si se implementa Smart-Slicer en su fase, nunca cortes dentro de una caja detectada.
 - **§1.2, §6.4 y §11.2.** Aísla el motor tras `InferenceBackend` y conserva una ruta CPU. Usa artefactos que cumplan §8. Evalúa el umbral adaptativo conforme a D7 y mide contra las referencias de §9.
-- **§2.3–§2.4, §5 y §6.4.** Nunca borres ni redibujes SFX o texto de fondo. La limpieza automática nunca modifica píxeles fuera del área autorizada. Conserva el original ante dudas sobre arte protegido o máscaras no aptas y devuelve la incidencia. Respeta anclas y parches humanos vigentes.
+- **§2.3–§2.4, §5 y §6.4.** Nunca borres ni redibujes texto de fondo. Una SFX o un texto suelto solo se redibuja si el editor lo aceptó (D11). La limpieza automática nunca modifica píxeles fuera del área autorizada. Conserva el original ante dudas sobre arte protegido o máscaras no aptas y devuelve la incidencia. Respeta anclas y parches humanos vigentes.
 
 ## Límites
 

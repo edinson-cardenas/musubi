@@ -114,7 +114,7 @@ En el Inicio, la lista muestra hoy capítulos sueltos, con el nombre de su carpe
 | 1. Páginas | Importar la carpeta o el PDF y elegir cómo trabajar | Cuadrícula de páginas y los dos modos |
 | 2. Globos | Marcar textos, tipos, contornos y orden de lectura | Página con cajas y lista de orden |
 | 3. Guion | Leer el original y decir quién habla | Recorte de cada globo junto a su texto, personajes y glosario |
-| 4. Limpieza | Borrar el texto sin tocar el dibujo | Pincel, restaurar y rellenar, con el arte protegido |
+| 4. Limpieza | Borrar el texto y, si se acepta, redibujar lo que tapaba | Pincel, restaurar y rellenar, con el arte protegido. Aceptar o conservar cada texto sobre el dibujo |
 | 5. Traducción | Traducir y decidir las notas | Original y español en dos columnas, con el espacio de cada globo, y la página grande al lado |
 | 6. Rotulación | Colocar el texto español | Página con el texto y panel de fuente, tamaño y color |
 | 7. Revisión | Aprobar cada texto y exportar | Cola de revisión, página y ficha |
@@ -217,8 +217,8 @@ Revisión del 2026-12-23 de la captura del README, la documentación y el compon
 
 - La cola de revisión y la aprobación son lo principal y deben verse siempre. En lo revisado de Koharu no aparece una aprobación por elemento.
 - El historial se conserva al cerrar. El de Koharu guarda 20 pasos y se borra al cerrar el proyecto.
-- Las herramientas de pintura actúan sobre parches de limpieza y respetan las zonas protegidas (§6.4). El original y las onomatopeyas no se tocan.
-- El relleno generativo queda fuera: no está en la especificación y choca con la protección del arte (§1.1 y §2.3).
+- Las herramientas de pintura actúan sobre parches de limpieza y respetan las zonas protegidas (§6.4). El original no se toca. Una onomatopeya o un texto sobre el dibujo solo se borra si el editor lo acepta (D11).
+- El relleno generativo queda fuera: es la opción P7 del plan, posterior al MVP. Redibujar un texto aceptado usa el relleno de §6.4.
 
 ## Herramientas por apartado (propuesta)
 
@@ -251,11 +251,22 @@ Reglas:
 - Los diálogos de una misma página mantienen un aspecto uniforme. Una diferencia pequeña entre globos no cambia la fuente.
 - Solo se proponen fuentes con licencia válida y con todos los caracteres del español (§2.6). No se busca identificar la fuente japonesa exacta, que normalmente no tiene letras latinas equivalentes.
 - El color debe leerse bien sobre el fondo. Si no, se añade contorno.
-- En las onomatopeyas, el estilo se aplica a la etiqueta. El dibujo original no se borra (§2.3).
+- En las onomatopeyas, el estilo se aplica a la etiqueta o, si se acepta redibujarlas, al texto que ocupa su lugar (D11).
 
 **Koharu** hace algo parecido: toma el color y el contorno del original, y su opción `Style detection` elige un estilo de letra cuando la detección está segura.
 
 **Dependencias.** Necesita la máscara de texto (S3.2), las fuentes (S6.1) y el ajuste al globo (S6.2). También un conjunto de textos anotados para medir los aciertos (S2.4).
+
+## Texto sobre el dibujo (decisión del usuario del 2026-12-31)
+
+Algunas viñetas llevan onomatopeyas, pensamientos o comentarios sin globo. Para poner la traducción en su sitio hay que borrar el original y redibujar lo que tapaba (D11, §6.4 de la especificación). Detalles de interfaz, como precisiones de implementación:
+
+- En el paso Limpieza, cada texto señalado lleva una marca discreta en la página y una línea en el panel. No hay ventanas que interrumpan.
+- Cada uno ofrece **Redibujar** y **Dejar el dibujo**. Se pueden elegir varios y decidirlos juntos.
+- **Señalar un texto** sirve para los que Musubi no encontró: se marca la caja, se elige el tipo y se decide.
+- Después de redibujar se compara con el original, se retoca con el pincel o se deshace.
+- Si Musubi cree que es un cartel, pide comprobar el tipo.
+- Sin decidir, el dibujo queda como está y la traducción va en una etiqueta.
 
 ## Por decidir al diseñar
 

@@ -1,6 +1,6 @@
 # MUSUBI — Especificación Técnica y Contexto de Desarrollo
 
-> **Versión:** 2.3 · **Fecha:** 2026-12-01, actualizada el 2026-12-03 con la decisión de S0.5, el 2026-12-23 con D8, el 2026-12-30 con D9 y el 2026-12-31 con D10 · **Estado:** borrador de especificación
+> **Versión:** 2.3 · **Fecha:** 2026-12-01, actualizada el 2026-12-03 con la decisión de S0.5, el 2026-12-23 con D8, el 2026-12-30 con D9 y el 2026-12-31 con D10 y D11 · **Estado:** borrador de especificación
 >
 > Esta es la especificación de Musubi para el equipo editorial y de desarrollo. Las reglas **DEBE / NUNCA** y las decisiones confirmadas (§11.1) rigen la implementación. Las decisiones y validaciones pendientes tienen la evidencia esperada en §11.2. El [plan de trabajo](plan-de-trabajo.md) mantiene la secuencia de implementación, sus dependencias y sus criterios de cierre.
 
@@ -42,7 +42,7 @@
 
 ### 1.1 No-objetivos del MVP
 
-* No redibuja ni borra SFX ni texto integrado en el arte.
+* No borra ni redibuja por su cuenta SFX ni texto escrito sobre el dibujo: el editor lo acepta en cada caso (D11, §6.4). El texto de fondo no se borra (§2.4).
 * No ofrece funciones para quitar firmas, créditos o marcas de agua de otras personas, ni para reconstruir zonas censuradas. Los defectos del escaneo, como polvo o pliegues, se corrigen a mano con los parches de §6.4 (decisión del usuario del 2026-12-31).
 * La traducción automática requiere un servicio con clave propia o un servidor de modelos en el propio equipo, como Ollama (D10, §6.5). Musubi no incluye ni ejecuta un modelo de lenguaje en el MVP. El uso con la cuenta de un servicio llega después (D9). La edición manual se puede hacer sin conexión (§6.5).
 * No genera PDF/X certificado para imprenta en el MVP (ver §6.6).
@@ -78,8 +78,9 @@ Para las decisiones lingüísticas se aplica, en este orden, la guía efectiva d
 * Cuando un honorífico se usa solo como sustantivo o vocativo, va en minúscula (`¡Llegas tarde, senpai!`), salvo a comienzo de frase (`¡Senpai!`). Configurable por serie en la `StyleGuide` (D3).
 
 ### 2.3 Onomatopeyas (SFX)
-* **NUNCA** se borran ni se redibujan. El arte original queda intacto.
-* Se coloca una etiqueta con la traducción breve, en **MAYÚSCULAS**, en la zona libre adyacente (`sfx_anchor`), con fuente estilizada y contorno contrastante. Si hay un estilo sugerido (D8), se aplica a la etiqueta. El dibujo original no cambia.
+* **NUNCA** se borran ni se redibujan sin que el editor lo acepte en esa onomatopeya (D11, §6.4). Por defecto, el dibujo queda intacto.
+* Mientras no se acepte, se coloca una etiqueta con la traducción breve, en **MAYÚSCULAS**, en la zona libre adyacente (`sfx_anchor`), con fuente estilizada y contorno contrastante. Si hay un estilo sugerido (D8), se aplica a la etiqueta.
+* Si se acepta, la traducción ocupa el lugar de la onomatopeya original, también breve y en mayúsculas. La imagen de origen se conserva y la decisión se puede deshacer.
 * Una SFX que se repite (`ドドドド`) se traduce una sola vez, con la repetición expresada en la etiqueta (`¡BUM BUM BUM!`).
 
 ### 2.4 Texto de fondo (`BackgroundText`)
@@ -183,8 +184,9 @@ La serie conserva la memoria entre capítulos. Cada ejecución lee una versión 
 
 ```rust
 pub enum RegionKind {
-    DialogueBubble, ThoughtBubble, NarrationBox,   // se limpian y se rotulan
-    SfxFloating, BackgroundText,                   // no se limpian; etiqueta en ancla
+    DialogueBubble, ThoughtBubble, NarrationBox,   // se limpian y se rotulan; sin globo, según `redraw`
+    SfxFloating,                                   // etiqueta en ancla, o se redibuja según `redraw`
+    BackgroundText,                                // no se limpia; etiqueta en ancla
     Ignore,                                        // descartada por el editor
 }
 
@@ -215,12 +217,15 @@ pub enum Review {
 pub enum Issue {
     LowKindConfidence, LowOcrConfidence,
     MissingBubbleMask, MissingTextMask, ProtectedArtOverlap,
+    RedrawSuggested,                               // aviso de D11: no impide publicar
     NoSfxAnchor, Overflow, MissingGlyph, LayoutCollision,
     TranslationFailed, StaleTranslation, StaleHumanField, RegionConflict, NoteConflict,
     Flag(LlmFlag),
 }
 
 pub enum BackgroundTreatment { Label, Note, Ignore }   // §2.4
+
+pub enum Redraw { Redraw, Keep }                       // D11, §6.4
 
 pub struct RegionGeometry {
     pub bbox: Rect,
@@ -236,6 +241,7 @@ pub struct TextRegion {
     pub background: OptionalField<BackgroundTreatment>,
     pub text_mask: OptionalField<MaskRef>,        // recurso, cobertura (página o recorte) y aptitud
     pub bubble_mask: OptionalField<MaskRef>,
+    pub redraw: OptionalField<Redraw>,            // solo la decide el editor (D11); despejada = sin decidir
     pub reading_order: u32,                       // ordinal derivado en la página
     pub source_text: OptionalField<String>,
     pub translation: OptionalField<String>,
@@ -369,7 +375,7 @@ El glosario y los personajes de la serie viven en `series.sqlite`, compartido po
 | `text_style` | vision | Región | Origen, caja efectiva y máscara de texto → rasgos visuales del texto original y confianza (D8) |
 | `bible` | agents | Capítulo | Guion ordenado, tipos heurísticos o humanos, contexto de serie y configuración → biblia y sugerencias de tipo |
 | Clasificación efectiva | pipeline | Región | Tipo humano o combinación de heurística y sugerencia vigente → `kind` utilizable y decisión de limpieza |
-| `clean` | vision | Página | Origen, clasificación efectiva, máscaras y parches → arte limpio |
+| `clean` | vision | Página | Origen, clasificación efectiva, máscaras, decisiones de redibujar y parches → arte limpio |
 | Estilo sugerido | typeset | Página | Rasgos de `text_style`, tipo efectivo y guía → fuente, énfasis, color, contorno, alineación y rotación propuestos para cada región (D8) |
 | `budget` | typeset | Región | Contorno útil, guía tipográfica, y fuente y énfasis de la región → `max_chars` para los tipos que lo requieren |
 | `translate` | agents | Lote | Contexto fijo del capítulo y datos de las regiones elegibles → traducciones, propuestas de notas y glosario |
@@ -379,7 +385,7 @@ El glosario y los personajes de la serie viven en `series.sqlite`, compartido po
 | Revisión | Desktop | Región, nota o página sin rotulación | Escena vigente → decisión editorial persistida |
 | `export` | pipeline y typeset | Capítulo | Instantánea del proyecto → PDF o PNG final o borrador |
 
-La clasificación humana tiene prioridad. El pipeline solo aplica sugerencias de una biblia vigente y deja constancia de su procedencia. Si sigue habiendo duda entre un tipo que permite limpiar y uno que protege el arte, incluso ante una sugerencia obsoleta que señalaba arte protegido, registra `LowKindConfidence` y conserva los píxeles hasta resolver la duda. Una duda entre dos tipos que permiten limpiar puede continuar si las máscaras son aptas y solo baja la confianza. La clasificación efectiva nunca retroalimenta la pasada A.
+La clasificación humana tiene prioridad. El pipeline solo aplica sugerencias de una biblia vigente y deja constancia de su procedencia. Si sigue habiendo duda entre un tipo que permite limpiar y uno que protege el arte, incluso ante una sugerencia obsoleta que señalaba arte protegido, registra `LowKindConfidence` y conserva los píxeles hasta resolver la duda. Una duda entre dos tipos que permiten limpiar puede continuar si las máscaras son aptas y solo baja la confianza. Si el editor acepta redibujar un texto, confirma también su tipo y la duda desaparece (D11). La clasificación efectiva nunca retroalimenta la pasada A.
 
 Precisiones de S3.4: `LowKindConfidence` no se guarda. Se calcula al leer, a partir de la duda que devuelve `classify`. El texto fuera de un globo y dentro de un recuadro siempre la tiene, porque puede ser un cartel. `classify` lee la caja de la región y no su contorno, así que cambiar solo el contorno no la repite. Hasta que S3.6 fije el umbral de confianza, una confianza baja sin duda sobre el arte no genera incidencia propia.
 
@@ -410,6 +416,7 @@ Se invalidan las unidades que leen el valor cambiado. Si una salida derivada cam
 | Fuente, tamaño o guía tipográfica | Presupuestos, tamaño común de las páginas (§6.6), etiquetas y escenas que usen esa configuración. B queda obsoleta solo en las unidades cuyas entradas efectivas cambien |
 | Estilo de rotulación de una región, sugerido o humano | Presupuesto de la región si cambian la fuente o el énfasis. Etiqueta y escena de la página y, si aún no está fijado, el tamaño común de sus diálogos (§6.6). B queda obsoleta solo si cambia `max_chars`, y el tamaño nunca lo cambia |
 | Proveedor o modelo de traducción, principal o de respaldo | Ninguna. Lo ya traducido sigue vigente y conserva su aprobación. Se aplica a lo pendiente y a lo que el editor pida relanzar (D10) |
+| Decisión de redibujar un texto (D11) | Arte limpio, obstáculos, etiquetas y escena de la página. Por sí sola no cambia `max_chars` ni deja obsoleta una traducción. Si además confirma un tipo dudoso, se aplica también la fila del tipo efectivo |
 | Parche de limpieza | Arte limpio y revisión de la página, según la base de arte que se incluya en la escena |
 
 `bible` y `translate` se relanzan solo a petición del usuario. Autorizar el envío remoto no equivale a esa petición: la autorización permite enviar las unidades pendientes, y las obsoletas requieren además pedir su relanzamiento (decisión del 2026-12-22). El usuario puede pedir el relanzamiento de un texto, de una página o del capítulo (decisión del 2026-12-30). Precisiones de implementación:
@@ -496,8 +503,8 @@ Sin dependencias de E/S. El dominio contiene las reglas puras de edición, recon
 **Segmentación de globos (`bubble_seg`):**
 1. **Con caja `bubble`:** se toma la región conexa de fondo que contiene el texto, limitada a la caja; se rellenan los huecos del texto y se suaviza el contorno.
 2. **Globos unidos o abiertos:** si la región se desborda de la caja o une varios textos, se intenta separar por el estrechamiento. Una elipse de baja confianza puede orientar la vista previa. La limpieza requiere una máscara apta o confirmada por el editor.
-3. **Texto fuera de globo (`text_free`):** se busca un contenedor cerrado (rectángulo de narración). Si existe, su interior es la máscara; si no, `bubble_mask` queda vacía.
-4. En una región que deba limpiarse, una máscara de globo ausente, vacía o provisional genera `MissingBubbleMask`. Una máscara de texto ausente o no utilizable genera `MissingTextMask`. En ambos casos se conservan los píxeles hasta disponer de una máscara apta. También se conservan si el tipo o una máscara que fijó el editor están obsoletos (`StaleHumanField`), hasta que los revise (decisión del usuario del 2026-12-30).
+3. **Texto fuera de globo (`text_free`):** se busca un contenedor cerrado (rectángulo de narración). Si existe, su interior es la máscara; si no, `bubble_mask` queda vacía. Un diálogo, un pensamiento o una narración en ese caso es un **texto suelto** y sigue las reglas del redibujado (D11), sin `MissingBubbleMask`. Una región sin detección asociada, como una caja hecha a mano, lo es si ninguna caja `bubble` la contiene y no tiene recuadro.
+4. En una región que deba limpiarse, una máscara de globo ausente, vacía o provisional, salvo en un texto suelto, genera `MissingBubbleMask`. Una máscara de texto ausente o no utilizable genera `MissingTextMask`. En ambos casos se conservan los píxeles hasta disponer de una máscara apta. También se conservan si el tipo o una máscara que fijó el editor están obsoletos (`StaleHumanField`), hasta que los revise (decisión del usuario del 2026-12-30).
 
 **Clasificación de `RegionKind`.** Los detectores **no** distinguen SFX, narración, pensamiento ni texto de fondo. Se resuelve por capas:
 1. **Dentro de un globo (`text_bubble`):**
@@ -535,16 +542,26 @@ Precisiones de S4.1: el texto inglés se separa en líneas, se endereza si está
 
 Cada rasgo lleva su confianza. Si falta la máscara o la confianza es baja, el rasgo queda sin propuesta.
 
-**Limpieza híbrida** (solo `DialogueBubble`, `ThoughtBubble` y `NarrationBox`):
-1. **Área autorizada** = máscara de texto dilatada (2–4 px en la resolución de referencia de 300 DPI), intersectada con la máscara apta del globo y recortada para excluir zonas protegidas. Son zonas protegidas las SFX, el texto de fondo, las regiones que podrían pertenecer a esos tipos y las regiones descartadas por el editor. Si su máscara de texto no es fiable, se protege su caja.
+**Limpieza híbrida** (`DialogueBubble`, `ThoughtBubble` y `NarrationBox` con globo o recuadro, y los textos que el editor acepte redibujar):
+1. **Área autorizada** = máscara de texto dilatada (2–4 px en la resolución de referencia de 300 DPI), intersectada con la máscara apta del globo y recortada para excluir zonas protegidas. Son zonas protegidas las SFX y los textos sueltos que el editor no haya aceptado redibujar, el texto de fondo, las regiones que podrían pertenecer a esos tipos y las regiones descartadas por el editor. Si su máscara de texto no es fiable, se protege su caja.
 2. **Relleno plano:** si más del 92 % (configurable) de los píxeles del anillo alrededor del texto son uniformes, se rellena con el color dominante en CPU.
 3. **Relleno de degradado:** un degradado suave se rellena en CPU, sin modelo (decisión del usuario del 2026-12-30). Se reconoce porque el anillo pasa a ser uniforme, con la misma proporción, al restarle el degradado ajustado a sus píxeles. Una trama no cuenta como degradado. Esta regla no cambia el desglose de fondos de §9.
 4. **Si no (tramas o dibujo):** LaMa sobre un recorte con margen (≥ 32 px o 25 %). S4.3 compara escalar el recorte a la entrada del modelo con trabajar a la escala de la página, y fija el margen y la escala con el resultado. Al volver, se recomponen **solo** los píxeles enmascarados.
 5. La limpieza automática NUNCA modifica píxeles fuera del área autorizada. Si la protección impide cubrir el texto de un globo, se registra `ProtectedArtOverlap` para revisar cajas o máscaras.
 6. Los `CleanPatch` humanos se reaplican al final. Pueden superar el área automática dentro de la página, respetando las zonas protegidas y conservando el original. Sirven también para defectos del escaneo, como polvo o pliegues.
 
+**Redibujar texto sobre el dibujo (D11).** Hay textos sin globo: onomatopeyas, pensamientos y comentarios escritos sobre tramas o dibujo. Musubi los señala, y el editor decide en cada uno si se borra el original y se redibuja lo que tapaba. Si Musubi no detecta alguno, el editor lo señala a mano. Decisión del usuario del 2026-12-31. Lo que sigue son precisiones de implementación.
+1. **Aviso.** Una SFX o un texto suelto sin decisión lleva `RedrawSuggested`. También lo lleva un texto fuera de globo que Musubi haya tomado por texto de fondo, para que el editor compruebe si lo es: un comentario inclinado se parece a un cartel. Confirmar el tipo retira ese aviso. No se guarda: se calcula al leer la región. No impide publicar, y aprobar la región lo saca de la cola sin guardar una decisión.
+2. **Decisión.** `Redraw` borra y redibuja. `Keep` conserva el dibujo y retira el aviso. Solo las toma el editor: ninguna etapa, biblia ni ajuste general acepta por él. Aceptar varios textos a la vez exige que el editor los haya elegido. Cada decisión se guarda en el historial, se puede deshacer y cuenta como intervención (§4.4). Depende de la imagen de origen, la caja y la máscara de texto: si los cambia una etapa, se conserva con `StaleHumanField` y no se borra nada hasta que el editor la confirme. Si los cambia el propio editor, sigue vigente.
+3. **Sin decisión o con `Keep`**, el dibujo queda intacto y la traducción va en una etiqueta con ancla, también la de un texto suelto. Las mayúsculas de §2.3 solo se aplican a las SFX.
+4. **A mano.** El editor marca la caja del texto que falta, elige su tipo y acepta. También puede aceptar un texto de globo cuya máscara de globo no sea apta, que entonces sigue estas reglas en lugar de conservar `MissingBubbleMask`.
+5. **Área autorizada.** Es la máscara de texto dilatada como en el punto 1 de la limpieza, recortada a la caja o el contorno de la región y sin las demás zonas protegidas. No se intersecta con un globo. Se rellena con las mismas reglas: plano, degradado o LaMa, en local y con ruta en CPU.
+6. **Máscara.** El umbral adaptativo puede fallar con letras huecas, muy grandes o mezcladas con el dibujo. Si la máscara no es apta se registra `MissingTextMask` y no se cambia ningún píxel hasta que el editor la corrija o pase a `Keep`.
+7. **Resultado.** Aceptar redibujar no aprueba la región. El editor compara el resultado con el original, lo retoca con parches o vuelve atrás. Una región redibujada deja de ser zona protegida mientras la decisión esté vigente y su máscara sea apta.
+8. **Tipos.** No se ofrece en `BackgroundText` ni en `Ignore`: si el tipo está equivocado, el editor lo corrige y entonces decide. Si una región pasa a uno de ellos, la decisión se conserva sin efecto. Tampoco es una función para quitar firmas, créditos o marcas de agua, ni para reconstruir zonas censuradas (§1.1).
+
 **Ancla SFX:**
-* Recibe las medidas de las etiquetas traducidas de SFX y texto de fondo tratado como etiqueta, calculadas por `typeset`.
+* Recibe las medidas de las etiquetas traducidas de SFX, textos sueltos y texto de fondo tratado como etiqueta, calculadas por `typeset`. Un texto redibujado no necesita ancla: su lugar cuenta como ocupado.
 * Se buscan candidatos alrededor de la SFX (4–8 direcciones, distancia creciente).
 * Las anclas manuales se reservan primero. Las automáticas se colocan en orden de lectura. Se elige el candidato de menor varianza luminosa en la imagen de origen que no solape otras etiquetas, regiones o globos y que quede dentro de la viñeta, o de la página si no hay viñeta asignada.
 * Si no hay ninguno válido, se añade `NoSfxAnchor` para colocación manual. `typeset` comprueba las colisiones de la escena completa, incluida la banda de notas.
@@ -644,12 +661,13 @@ Cada rasgo lleva su confianza. Si falta la máscara o la confianza es baja, el r
 4. Para cada región se busca el mayor tamaño comprobado que cabe entre `max_pt` y `min_pt` de la `StyleGuide`, con búsqueda acotada. Si se usa búsqueda binaria, se verifica el resultado ante cambios de partición.
 5. Si a `min_pt` no cabe, se añade la incidencia `Overflow`. **NUNCA** se baja del mínimo en silencio.
 6. **Tamaño común por página.** Los diálogos, pensamientos y narraciones de una página comparten tamaño, como en una rotulación profesional. Decisión del usuario del 2026-12-30, con estas precisiones de implementación:
+   * Los textos sueltos no entran, ni en etiqueta ni redibujados (D11).
    * El tamaño de la página es la mediana de los tamaños del punto 4, entre los textos que caben. Cada texto usa el menor entre ese y el suyo, sin bajar de `min_pt`. Así ninguno se sale de su globo.
    * Un texto supera el tamaño común, hasta el suyo del punto 4, si su letra original es claramente mayor que la de la página, como en un grito (D8). Un tamaño fijado por el editor en un texto sigue la regla de D8.
    * Se recalcula hasta la primera aprobación de un texto en la página, y entonces queda fijado. Sigue fijado aunque esa aprobación se retire o se deshaga. Así, corregir un globo no cambia los demás ni les retira la aprobación.
    * El editor puede cambiarlo o volver a calcularlo. Si cambian la fuente, `min_pt` o `max_pt` de la guía, también se recalcula, salvo que lo haya puesto el editor: entonces se conserva, sin bajar de `min_pt`, y se marca para revisión. Cambiar el estilo de un solo texto no recalcula un tamaño ya fijado. Las aprobaciones siguen §4.4.
 
-**Presupuesto (`budget`):** el mismo perfil de anchos, con el ancho medio de carácter de la fuente en `min_pt`, da `max_chars`. Es orientativo: el layout real decide.
+**Presupuesto (`budget`):** el mismo perfil de anchos, con el ancho medio de carácter de la fuente en `min_pt`, da `max_chars`. Es orientativo: el layout real decide. En un texto suelto se estima con su caja, se redibuje o no, para que la decisión no deje obsoleta la traducción (D11).
 
 **Guionado:**
 * Se usa el crate `hyphenation` con patrones del español, solo como recurso cuando no cabe.
@@ -666,6 +684,8 @@ Cada rasgo lleva su confianza. Si falta la máscara o la confianza es baja, el r
 * Los diálogos de una página mantienen un aspecto uniforme: una diferencia pequeña o poco fiable entre globos no cambia la fuente ni el color.
 * Si el color no contrasta lo suficiente con el fondo, se propone también un contorno. Una etiqueta SFX siempre lleva contorno contrastante (§2.3), aunque el original no lo tenga.
 * Una propuesta NUNCA sustituye un rasgo fijado por el editor (§4.4). Un rasgo sin propuesta usa la guía. El editor ve qué es sugerido y puede volver a la guía, que es lo que significa despejar un rasgo (`ClearedByHuman`).
+
+**Textos redibujados (D11).** La traducción se coloca en la caja o el contorno del original, con el estilo y la rotación sugeridos por D8 y sin el margen interior de un globo. Una SFX puede superar `max_pt`. El mínimo, `Overflow` y las colisiones se aplican igual.
 
 **Etiquetas SFX:** contorno (*stroke*) de color contrastante calculado sobre el fondo, y rotación opcional.
 
@@ -685,7 +705,7 @@ Cada rasgo lleva su confianza. Si falta la máscara o la confianza es baja, el r
 | `print` | Sin pérdida, resolución de trabajo, gris si el original es gris | Vector, fuentes incrustadas | Entrega a imprenta o a un tercero |
 | `web` | JPEG (calidad configurable), 150–200 DPI | Vector | Lectura digital y previsualización |
 
-* **Final.** CLI y Desktop llaman a la misma comprobación en `pipeline` antes de renderizar PDF o PNG. La comprobación exige una escena completa y vigente, regiones y notas incluidas aprobadas para esa revisión, y confirmación de las páginas sin rotulación. Impiden publicar las dependencias obsoletas (salvo lo que §4.4 prevé para las traducciones y las notas aprobadas), los conflictos, los recursos requeridos que falten, las máscaras que impidan limpiar, los glifos ausentes, las colisiones y el desborde. Una duda de OCR o tipo que siga afectando la salida debe resolverse o confirmarse, y §4.4 fija cuándo basta con aprobar. Un globo sin texto impide publicar, salvo que el editor haya despejado su traducción y lo haya aprobado. Las banderas orientativas del LLM se evalúan al revisar la propuesta y no sustituyen los controles de la escena.
+* **Final.** CLI y Desktop llaman a la misma comprobación en `pipeline` antes de renderizar PDF o PNG. La comprobación exige una escena completa y vigente, regiones y notas incluidas aprobadas para esa revisión, y confirmación de las páginas sin rotulación. Impiden publicar las dependencias obsoletas (salvo lo que §4.4 prevé para las traducciones y las notas aprobadas), los conflictos, los recursos requeridos que falten, las máscaras que impidan limpiar, los glifos ausentes, las colisiones y el desborde. Una duda de OCR o tipo que siga afectando la salida debe resolverse o confirmarse, y §4.4 fija cuándo basta con aprobar. Un globo, un texto suelto o una SFX redibujada (D11) sin traducción impide publicar, salvo que el editor haya despejado su traducción y lo haya aprobado. Las banderas orientativas del LLM se evalúan al revisar la propuesta y no sustituyen los controles de la escena.
 * Se exporta la misma instantánea de datos, escenas y referencias inmutables que pasó la comprobación. El perfil puede cambiar resolución o compresión sin mover la composición. Si cambia la composición, se aplica la revisión correspondiente. Ante un bloqueo, la CLI y Desktop listan los elementos afectados.
 * **Borrador.** Puede usar el arte original, decodificado y vuelto a codificar, y las capas disponibles en las páginas ingeridas. Cada página lleva una marca de agua visible y `BORRADOR` en el nombre de salida y en los metadatos del formato.
 * Si se necesita linealización web (*Fast Web View*), se puede evaluar una etapa opcional con `qpdf`.
@@ -731,6 +751,7 @@ musubi bench --dataset <dir_privado> --project <proyecto> [--project ...] [--rep
 * **Panel central:**
   * Canvas por capas: `Original`, `Limpio`, `Diálogos`, `SFX`, `Notas al pie`, `Viñetas/Orden`.
   * Permite editar cajas, anclas y orden de lectura, y repintar o restaurar la limpieza.
+  * Señala los textos que se pueden redibujar (D11), con una acción para aceptar o conservar cada uno y otra para señalar los que falten. Permite comparar el resultado con el original.
 * **Panel derecho:** guion sincronizado en ambos sentidos con el canvas, glosario de la serie, revisión de notas y vista de la biblia. Al seleccionar un texto se muestra su estilo, si es sugerido, manual o de la guía, y se puede cambiar (D8). La cola enlaza cada incidencia con el elemento y la revisión que el editor puede aprobar.
 * **Repetir un trabajo:** en un texto se puede pedir de nuevo su máscara, su lectura o su traducción. En una página, también la detección y la limpieza. Se conserva el trabajo humano (§4.4), y repetir una traducción sigue §5.1.
 * **Buscar y reemplazar:** en los originales, las traducciones o ambos, en todo el capítulo. Muestra cada cambio antes de hacerlo y permite aplicarlos de uno en uno o todos a la vez, con un solo paso para deshacer. Un texto cambiado pasa a ser humano y vuelve a revisión.
@@ -785,11 +806,12 @@ Los valores son objetivos iniciales. Cada informe registra la versión de la mue
 |---------|----------|------------------|
 | Detección de regiones de texto | Emparejamiento uno a uno de cajas con IoU ≥ 0,5. Cobertura sobre cajas de referencia y precisión sobre detecciones | Cobertura ≥ 95 %, precisión informada |
 | Clasificación editorial | Exactitud en regiones emparejadas entre tipos que admiten limpieza y tipos protegidos. Informar resultados por clase y casos de arte clasificado como limpiable | ≥ 90 % |
-| Máscara de globo | IoU media sobre globos de referencia, con cero para las máscaras faltantes | ≥ 85 % |
+| Máscara de globo | IoU media sobre globos de referencia, con cero para las máscaras faltantes. Un texto suelto no tiene globo de referencia | ≥ 85 % |
 | Máscara de texto (D7) | Cobertura y precisión de píxeles antes de dilatar, sobre recortes de referencia anotados. Desglosar por tipo de fondo, liso o no, calculado con la regla del relleno plano de §6.4 (decisión del usuario del 2026-12-29), y mostrar falsos positivos sobre arte | Cobertura ≥ 95 % y precisión ≥ 90 %, objetivos provisionales del Sprint 3 |
 | Orden de lectura | Proporción de pares consecutivos de referencia que conservan su precedencia. Un par con una región sin detectar cuenta como fallo | ≥ 95 % |
 | OCR | Distancia de edición en caracteres dividida por la longitud del texto de referencia, agregada por idioma y tipo. Normalizar Unicode a NFC y fijar el tratamiento de espacios y puntuación antes de medir. En japonés y en inglés, la forma de un signo no cuenta: `！？` equivale a `!?`, `…` a `...`, las comillas y los apóstrofos curvos a los rectos y cada raya a un guion. Un signo que falta o que es otro sí es un error. Los símbolos como `♥`, `♪` o `★` se quitan de los dos textos, y se informa de en cuántos había (decisiones del usuario del 2026-12-31) | CER japonés en globos ≤ 10 %. Medir línea base en inglés en el Sprint 4 |
-| Protección del arte | Píxeles alterados fuera del área autorizada por la limpieza automática, incluyendo pruebas de solapamiento con SFX y texto de fondo | Cero en todas las pruebas |
+| Protección del arte | Píxeles alterados fuera del área autorizada por la limpieza automática, incluyendo pruebas de solapamiento con SFX y texto de fondo. Cualquier cambio en una SFX o un texto suelto sin aceptar cuenta como alterado (D11) | Cero en todas las pruebas |
+| Redibujado (D11) | Proporción de textos sobre el dibujo de referencia que Musubi señala. Entre los aceptados, proporción que el editor aprueba sin retocar el arte | Medir línea base en el Sprint 6 |
 | Traducción | Proporción de líneas automáticas aprobadas sin edición y distancia de edición normalizada respecto a la propuesta registrada | Medir y fijar objetivo tras el Sprint 6 |
 | Rechazos y suavizados de traducción (D10) | Textos que el modelo no traduce, por código de rechazo o `no_traducido`, y textos suavizados según el editor, entre los enviados. Por modelo, y por separado en obras para adultos. La muestra adulta no sale del equipo: se mide solo con modelos que se ejecutan en él. Solo se publican los totales | Medir en S5.8 |
 | Honoríficos y glosario | Proporción de términos aplicables conservados según la guía, con sus excepciones. Revisar los casos que el validador no pueda decidir | 100 % en casos verificables |
@@ -828,10 +850,11 @@ El [plan de trabajo](plan-de-trabajo.md) describe los sprints 0–7, las pruebas
 | D8 | Estilo de rotulación a partir del texto original | Incluido en el MVP (2026-12-23). Se sugieren fuente, color, contorno y demás rasgos antes de traducir, y el tamaño se ajusta al colocar la traducción. El editor decide | §4.3, §6.4, §6.6, Sprint 6 |
 | D9 | Libertad para elegir servicio o modelo | Cada persona elige: API con clave propia, cuenta de un servicio o modelo local, con GPU o sin ella (2026-12-30). El MVP prepara los contratos y ofrece API. Las cuentas y la lista de servicios llegan después; los modelos locales los adelanta D10. La CPU sigue siendo suficiente para las funciones obligatorias | §1, §6.4, §6.5, Sprint 5 y [después del MVP](plan-de-trabajo.md#después-del-mvp) |
 | D10 | Cualquier manga, sin bloqueos | Musubi no filtra el contenido. Cada persona puede autorizar un proveedor principal y otro de respaldo, también un modelo local, que recibe lo que el principal rechace (2026-12-31). Los modelos locales pasan al MVP a través de un servidor del equipo. No ampara material que sexualice a menores, ni quitar firmas o reconstruir zonas censuradas (§1.1). Un proyecto se puede marcar como obra para adultos, y se sugieren los modelos locales medidos que mejor la traducen | §1, §6.5, §9, Apéndice A, Sprints 5 y 7 |
+| D11 | Redibujar texto sobre el dibujo | Musubi señala las onomatopeyas y los textos sin globo. El editor acepta o no cada uno, y señala a mano los que falten (2026-12-31). Sin aceptación, el dibujo no se toca | §2.3, §4.3, §6.4, §6.6, §6.9, Sprints 4, 6 y 7 |
 
 ### 11.2 Decisiones abiertas y validaciones técnicas
 
-Las decisiones de producto D1–D10 están confirmadas. Una nueva decisión de producto se documenta con el siguiente ID, su motivo y la evidencia para confirmarla. Las siguientes elecciones técnicas se cierran con las pruebas del [plan de trabajo](plan-de-trabajo.md).
+Las decisiones de producto D1–D11 están confirmadas. Una nueva decisión de producto se documenta con el siguiente ID, su motivo y la evidencia para confirmarla. Las siguientes elecciones técnicas se cierran con las pruebas del [plan de trabajo](plan-de-trabajo.md).
 
 | Elección pendiente | Evidencia para decidir |
 |--------------------|------------------------|

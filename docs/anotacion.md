@@ -56,6 +56,7 @@ La exportación es una copia: lo que cambies después en Desktop no llega al cor
 | **Globos unidos** | Una región por cada bloque de texto que se lee por separado, con su orden. |
 | **Globo abierto o sin borde** | `DialogueBubble` o `ThoughtBubble`, con la caja ajustada al texto. |
 | **Narración** | `NarrationBox`, tenga o no recuadro. |
+| **Pensamiento o comentario escrito sobre el dibujo, sin globo** | `NarrationBox`. `DialogueBubble` y `ThoughtBubble` exigen un globo en su máscara. |
 | **Onomatopeya** | `SfxFloating`. Si forma una sola pieza (`ドドドド`), una región. Si son trazos separados que se leen por separado, una por cada uno. |
 | **Texto del escenario** | `BackgroundText`: carteles, pantallas, ropa. También el decorativo. |
 | **Algo que parece texto y no lo es** | `Ignore`. |
@@ -104,7 +105,7 @@ Las dos máscaras son PNG en escala de grises de 8 bits, sin transparencia ni pa
 
 - Pinta el texto de las regiones de diálogo, pensamiento y narración, con su furigana. No lo amplíes más allá de los trazos y su contorno.
 - Si las letras llevan contorno, píntalo como parte del texto. Donde se confunda con el fondo, como un contorno blanco en un globo blanco, no pintes nada.
-- No pintes onomatopeyas, texto del escenario ni dibujo: Musubi no los limpia. D7 se mide dentro de las cajas de diálogo, pensamiento y narración.
+- No pintes onomatopeyas, texto del escenario ni dibujo. Musubi solo borra una onomatopeya si el editor lo acepta (D11), y esta medida no la incluye. D7 se mide, también en los textos sin globo, dentro de las cajas de diálogo, pensamiento y narración.
 - Un valor intermedio se rechaza. Suele ser un borde suavizado.
 
 ### Máscara de globos

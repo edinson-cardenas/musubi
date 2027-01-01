@@ -10,7 +10,7 @@
 **Traduce y rotula manga al español sin perder el arte original**
 
 <img alt="Estado de la CI" src="https://img.shields.io/github/actions/workflow/status/edinson-cardenas/musubi/ci.yml?branch=main&label=CI&style=for-the-badge">
-<img alt="Avance: 20 de 50 tareas" src="https://img.shields.io/badge/avance-20%20de%2050-ff8a3c?style=for-the-badge">
+<img alt="Avance: 20 de 51 tareas" src="https://img.shields.io/badge/avance-20%20de%2051-ff8a3c?style=for-the-badge">
 <img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-10668c?style=for-the-badge">
 <img alt="Licencia MIT o Apache 2.0" src="https://img.shields.io/badge/licencia-MIT%20%7C%20Apache--2.0-5a1a5c?style=for-the-badge">
 
@@ -80,7 +80,7 @@ Una ventana reúne los proyectos. Al abrir un capítulo, el trabajo avanza por p
 | 1. Páginas | Importar una carpeta o un PDF y elegir cómo trabajar |
 | 2. Globos | Marcar cada texto, su tipo y su orden de lectura |
 | 3. Guion | Leer el original y decir quién habla |
-| 4. Limpieza | Borrar el texto sin tocar el dibujo |
+| 4. Limpieza | Borrar el texto y, si lo aceptas, redibujar lo que tapaba |
 | 5. Traducción | Traducir junto a la página, con el contexto del capítulo, el glosario y las notas |
 | 6. Rotulación | Colocar el español en cada globo, con un estilo sugerido a partir del original |
 | 7. Revisión | Aprobar cada texto y exportar el PDF |
