@@ -17,7 +17,6 @@
 //!   margen interior inicial del 12 % se mantiene (§6.6): S6.2.
 //! * Posición de la banda de notas más allá de arriba o abajo (§4.3, §6.6) y
 //!   forma de las llamadas por defecto: S6.3.
-//! * Si el umbral del 92 % del relleno plano (§6.4) pertenece a la guía: S4.3.
 
 use std::num::NonZeroU32;
 

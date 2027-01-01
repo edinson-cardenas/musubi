@@ -235,6 +235,13 @@ pub struct InpaintInput<'a> {
     pub image: ImageView<'a>,
     /// Área autorizada (§6.4 «Limpieza híbrida»).
     pub authorized: &'a MaskBitmap,
+    /// Globo de la región; `None` si no lo hay. Si lo hay, el fondo solo se
+    /// mide dentro de él.
+    pub bubble: Option<&'a MaskBitmap>,
+    /// Todo lo que es letra en la página, de cualquier región, también de las
+    /// protegidas. No es fondo: ni se mide ni debe llegar al modelo. Puede no
+    /// cubrir toda el área autorizada, que tampoco es fondo.
+    pub text: &'a MaskBitmap,
 }
 
 /// Píxeles propuestos para un recorte de la página. Quien compone el arte

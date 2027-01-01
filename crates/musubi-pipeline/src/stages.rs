@@ -2,12 +2,11 @@
 //!
 //! Están conectadas `detect` ([`crate::DetectStage`]), `bubble_seg`
 //! ([`crate::BubbleSegStage`]), `panels_order` ([`crate::PanelsOrderStage`]),
-//! `classify` ([`crate::ClassifyStage`]), `ocr` ([`crate::OcrStage`]) y la clasificación
-//! efectiva ([`crate::EffectiveClassificationStage`]). `clean` ([`crate::CleanStage`])
-//! existe, pero ningún programa la registra hasta que S4.3 traiga sus rellenos. Las demás
-//! se conectan entre S4 y S5. El pipeline les pasa datos del dominio, coordina la ejecución fuera de
-//! transacción y confirma su resultado en una transacción corta. Los ejecutores
-//! no acceden al [`musubi_store::Project`]: solo calculan y devuelven propuestas
+//! `classify` ([`crate::ClassifyStage`]), `ocr` ([`crate::OcrStage`]), la clasificación
+//! efectiva ([`crate::EffectiveClassificationStage`]) y `clean` ([`crate::CleanStage`]). Las
+//! demás se conectan entre S4 y S6. El pipeline les pasa datos del dominio, coordina la
+//! ejecución fuera de transacción y confirma su resultado en una transacción corta. Los
+//! ejecutores no acceden al [`musubi_store::Project`]: solo calculan y devuelven propuestas
 //! y recursos; el pipeline publica los recursos y aplica los cambios con
 //! [`musubi_store::ChapterWriter`].
 //!
@@ -99,7 +98,8 @@ pub enum StageError {
     /// Falta el modelo de la etapa, no se pudo cargar o no hay ninguno para el idioma
     /// del capítulo. No es un fallo de la unidad: no se guarda como `Failed` y queda
     /// como estaba. El pipeline no despacha en esta ejecución más unidades de la etapa
-    /// con la misma forma de alcance ([`crate::UnitOutcome::ModelUnavailable`]).
+    /// con la misma forma de alcance ([`crate::UnitOutcome::ModelUnavailable`]), salvo en
+    /// `clean`, donde solo lo necesitan algunas páginas.
     #[error("el modelo de la etapa no está disponible")]
     ModelUnavailable,
     /// No se puede usar la imagen de la página.

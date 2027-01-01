@@ -398,7 +398,7 @@ Verificación del 2026-12-31 en el mismo equipo que S3.1. Implementaron `vision-
 - Dos pasadas por capítulo: con el detector y con las cajas anotadas. La segunda sustituye solo el detector. Mide cada etapa sin los errores de la detección. Para la forma de los globos usa además los globos que encontró el detector.
 - Las cajas se emparejan una a una, empezando por las que más coinciden, con un IoU de 0,5 o más.
 - Los globos se identifican por su gris: el que comparten varios textos cuenta una vez, y su máscara es la unión de las de esos textos.
-- El fondo es liso si más del 92 % del anillo de 3 a 8 px alrededor de los trazos tiene el color dominante, con una tolerancia de 24 niveles. El anillo no incluye otros textos y, si la página tiene máscara de globos, no sale del suyo. Es la regla que §6.4 fija para el relleno plano. Está en `musubi-vision` (`background.rs`) para que S4.3 use la misma.
+- El fondo es liso si más del 92 % del anillo de 3 a 8 px alrededor de los trazos tiene el color dominante, con una tolerancia de 24 niveles, que S4.3 bajó a 12. El anillo no incluye otros textos y, si la página tiene máscara de globos, no sale del suyo. Es la regla que §6.4 fija para el relleno plano. Está en `musubi-vision` (`background.rs`) y comparte con S4.3 la proporción, la tolerancia y el ancho del anillo.
 - Una región sin clasificar o una página sin ordenar cuentan como error, aunque el valor provisional coincida.
 - «Se borraría» es la máscara de texto dentro de la del globo, con las dos aptas y sin duda, como en §6.4.
 - El informe no dice si las páginas son dibujadas o reales: se anota en este registro.

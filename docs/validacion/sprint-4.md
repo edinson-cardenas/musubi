@@ -87,7 +87,7 @@ Verificación del 2026-12-31 en el mismo equipo que S3.1. Implementaron `vision-
 
 Verificación del 2026-12-31 y el 2027-01-01 en el mismo equipo que S3.1. Implementaron `domain-store` (resultado de `bubble_seg` y versión 9 del esquema), `vision-ingest` (cálculo del área) y `pipeline-cli` (decisión por región, etapa e incidencias). No hay dependencias nuevas.
 
-**Ningún programa limpia todavía.** La etapa `clean` existe, pero ni la consola ni Desktop la registran: los rellenos de verdad son de S4.3. `run --until clean` sigue avisando de que no está disponible.
+**Ningún programa limpiaba todavía** al integrar esta tarea: los rellenos de verdad llegaron con [S4.3](#s43-limpieza-híbrida).
 
 **Qué se decide en cada región** (`Planner::cleaning`). Lo mismo entra en la huella de `clean` y llega a su ejecutor.
 
@@ -150,9 +150,92 @@ Guardarlas no cambia la huella de `clean` ni retira aprobaciones. Solo cuentan m
 
 - Resuelto en parte el 2027-01-01: casi todos los globos `Provisional` de `cap-01` estaban [pegados a otro](sprint-3.md#globos-pegados-2027-01-01). Con la regla nueva se podrían limpiar 158 textos en lugar de 69.
 - S3.6: medir con páginas reales cuánto se sale de su globo una máscara `Usable` y fijar la tolerancia, como pide S3.3.
-- S4.3: una máscara de globo apta puede dejar fuera hasta un 10 % de la tinta del texto. Esa parte no se limpia y nada lo avisa. Hay que decidir si merece una incidencia al revisar el texto residual.
-- S4.3: por debajo de 125 DPI el margen es de 1 px y quedan restos si el texto está desenfocado. Comprobarlo con páginas reales.
-- S4.3: el relleno recibe la página original, con el texto de los globos vecinos. Un modelo podría arrastrar letras.
 - S4.4: una página con parches se rechaza, para no perderlos en silencio.
-- S4.3: si una máscara de globo deja fuera parte del texto de su región, esa parte se conserva, pero no se protege de un vecino cuyo globo la cubra. Se decide junto con el 10 % anterior.
-- S4.3: las páginas se limpian de una en una, y cada una que cambia una incidencia hace releer el capítulo. En un capítulo sintético de 200 páginas pequeñas son 15 s en lugar de 5. Medirlo con páginas de tamaño normal antes de registrar la etapa.
+- Los puntos que quedaban para S4.3 se responden en [su registro](#s43-limpieza-híbrida).
+
+## S4.3 Limpieza híbrida
+
+**Estado.** Verificada. `run --until clean` borra ya el texto de los globos con los tres rellenos de §6.4.
+
+Verificación del 2027-01-01 en el mismo equipo que S3.1. Implementaron `domain-store` (contrato del relleno e incidencia), `vision-ingest` (los tres rellenos) y `pipeline-cli` (etapa, modelos y consola). No hay dependencias nuevas ni cambia el esquema de los proyectos.
+
+**Modelo.** `lama-manga`, 207 MB. El usuario autorizó el 2027-01-01 descargarlo junto con el LaMa general para compararlos.
+
+| | `lama-manga` | LaMa general |
+|---|---|---|
+| Origen de los pesos | dreMaz reentrenó `big-lama` con unas 300 000 imágenes de manga y anime que no detalla | advimman |
+| Licencia declarada | MIT (dreMaz) y Apache-2.0 (mayocream, que lo convirtió a ONNX), sobre una base Apache-2.0 | Apache-2.0 |
+| Error con trama fina, área mediana | **16,6** | 36,1 |
+| Error con trama gruesa | **14,9** | 21,0 |
+| Error con degradado de puntos | **15,5** | 27,0 |
+| Error con rayas | 10,1 | **8,6** |
+| Error con dibujo | **7,6** | 12,1 |
+
+Las cifras son la diferencia media, de 0 a 255, con lo que había debajo del texto en escenas dibujadas, a la escala de la página. Las dos fichas que parecían contradecirse hablan de cosas distintas: una, de los pesos, y la otra, de la conversión. Las dos licencias son permisivas. El manifiesto recoge las tres y fija el archivo por su huella. Que el Apache-2.0 de `big-lama` cubra también sus pesos lo dice su repositorio; no se ha comprobado más allá.
+
+**Escala del recorte.** Error medio con `lama-manga`:
+
+| Área del texto | Trama | A la escala de la página | Ajustada a la entrada |
+|---|---|---|---|
+| Pequeña | Fina | 18,2 | **11,0** |
+| Pequeña | Gruesa | 21,7 | **6,9** |
+| Grande | Fina | **18,1** | 28,2 |
+| Grande | Gruesa | **16,4** | 21,3 |
+
+Ampliar mejora y reducir empeora. Por eso el recorte nunca se reduce: si el texto cabe con su margen en los 512 px del modelo, se amplía hasta llenarlos; si no, se rellena por ventanas de 512 px a la escala de la página, con 64 px de margen.
+
+**Cómo se elige el relleno** (`crates/musubi-vision/src/inpaint/`).
+
+1. Se mira un anillo de 8 px alrededor del área, dentro del globo y sin las letras de ningún texto con máscara ni su suavizado. Con menos de 32 píxeles decide el modelo.
+2. Si más del 92 % se aparta 12 niveles o menos del color dominante, se usa ese color. El 92 % se puede configurar y entra en la huella de la etapa. La tolerancia de 12 es la menor que admite un JPEG de calidad 50 con grano; con más, un degradado suave pasaría por liso.
+3. Si eso se cumple al restar un degradado lineal ajustado al anillo, se usa el degradado.
+4. Si no, el modelo. No ve las letras de ningún texto con máscara, tampoco las de los globos vecinos, y el nivel de su salida se corrige con los píxeles conservados de alrededor.
+
+Solo se copian los píxeles del área autorizada, sea cual sea el relleno.
+
+**Muestras.** Arriba, la página dibujada; en medio, el área autorizada; abajo, el resultado. En las seis cambian 0 píxeles fuera del área. Las tres primeras no cargan el modelo.
+
+![Seis globos dibujados con fondo blanco, negro, degradado, trama fina, trama gruesa y líneas, antes y después de borrar el texto](../imagenes/limpieza-muestras.webp)
+
+**Fallos.**
+
+| Caso | Qué ocurre |
+|---|---|
+| Falla el relleno de un texto | Se conservan todos sus píxeles, se guarda `InpaintFailed` y se limpian los demás. El resultado no depende del orden |
+| El área ocupa más de 16 Mpx | Como si fallara el relleno. Solo ocurre con una máscara pintada a mano |
+| La región falló y está aprobada | Sigue impidiendo la exportación final (decisión del usuario del 2027-01-01) |
+| No queda nada limpio en la página | No se publica arte limpio: se usa el original |
+| El modelo no está instalado | Se limpian las páginas que no lo necesitan. Las otras quedan pendientes y la consola dice cuántas son y cómo instalarlo |
+| Se corrige la caja o la máscara | La incidencia desaparece y la página se vuelve a limpiar |
+
+**Evidencia.**
+
+- Igualdad exacta fuera del área, canal a canal, en gris y en RGB, con los tres rellenos; también de extremo a extremo, con un proyecto de verdad.
+- Casos: fondo claro, oscuro, gris y de color; ruido de JPEG; 92 % justo y por encima; degradados en tres direcciones; tramas fina, gruesa y degradada, que van al modelo; contorno cerca del texto; letras vecinas; áreas en el borde, mayores que una ventana y en páginas menores que ella; salida no finita y modelo ausente.
+- Con el modelo real, sobre tramas y dibujos, las pruebas fallan si se deja de ampliar, se reduce lo grande, se ven otras letras o no se corrige el nivel. La CI solo ejecuta con él su caso conocido y una trama de un proyecto completo; las demás se lanzan a mano por su tiempo.
+- Tiempo en `release`: 5 ms o menos sin modelo. Con él, unos 4 s por ventana con 4 hilos, y 22 s la primera vez, que incluye cargarlo.
+- Capítulo sintético de 200 páginas de 1764×2508 con una incidencia por página: limpiar releía el capítulo entero cada vez. Ahora solo relee la página, y el tiempo de CPU baja de 40,7 a 21,6 s.
+- Capítulo real `cap-01`, en una copia y solo con recuentos: las 21 páginas se limpian en 14 s sin fallos, y repetir la orden no vuelve a limpiar ninguna. Los 158 textos que se limpian tienen el fondo liso, así que **el modelo no se ha probado todavía con páginas reales**. La copia se ha borrado.
+- Errores introducidos a propósito en el relleno, la etapa y la consola: las pruebas detectan 84 de 85. Seis se escapaban al principio y obligaron a añadir pruebas, entre ellas una huella fija de los píxeles que obliga a subir la versión si cambia el resultado. El que queda sube de 0,10 a 0,12 el límite con el que se descarta un degradado por falta de fondo, y no cambió ningún píxel de las escenas de prueba.
+- Pasan 1775 pruebas de Rust y 169 de la interfaz, sin fallos. Hay 16 de Rust que se omiten; la de tramas y dibujos con el modelo real se ejecutó aparte y pasa. Formato, Clippy, Cargo Deny, la documentación y el grafo de §3.1 están bien.
+
+**La aplicación no limpia.** «Detectar globos» usa las mismas etapas que la consola y habría empezado a limpiar en silencio, con un mensaje falso si faltaba el modelo. Ahora se detiene antes de `clean` (§6.9), y una prueba lo comprueba.
+
+**Medición.** El fondo liso de `musubi bench` usa ya la tolerancia de 12 niveles del relleno (decisión del usuario del 2027-01-01). Antes era de 24, así que `flat` no se puede comparar con mediciones anteriores. La máscara de texto no cambia.
+
+**Lo que quedaba pendiente de S4.2.**
+
+- Texto fuera de su globo: en los 158 textos de `cap-01` no hay ni un píxel de la máscara de texto fuera de la del globo. No se añade una incidencia. Si aparece con otras páginas, se decide en S4.6.
+- Restos con el margen de 1 px: en ninguno de los 158 quedan, pegados al área, píxeles que se aparten más de 24 niveles del relleno. No mide la tinta más alejada que la máscara de texto no encontró.
+- Letras de los globos vecinos: el modelo ya no las ve.
+
+**Revisiones.** `spec-conformance`, `rust-quality`, `test-qa` y `security-privacy` aprueban en la segunda ronda (2027-01-01). La primera encontró que «Detectar globos» habría empezado a limpiar, que un área enorme podía agotar la memoria y que faltaban varias pruebas. Todo está corregido. El recorrido con la aplicación real pasa entero.
+
+**Pendiente.**
+
+- S4.6: probar el modelo con páginas reales que tengan tramas o dibujo bajo el texto.
+- S4.4: una página con parches del editor se sigue rechazando.
+- Repetir la orden no reintenta un relleno que falló, porque la página queda vigente. Hay que cambiar algo de la región. Repetir la limpieza de una página está previsto en §6.9.
+- Un relleno no se puede cancelar a mitad. El mayor que se admite, de 16 Mpx sobre trama, usa unas 121 ventanas si es cuadrado, unos 8 minutos, y hasta 218 si es muy alargado, unos 15. Uno de 1000 px de lado, 9 ventanas.
+- Planificar sigue creciendo con el cuadrado de las páginas que ganan una incidencia en la misma ejecución.
+- S7.1: limpiar desde la aplicación y mostrar el resultado.

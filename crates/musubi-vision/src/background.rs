@@ -3,20 +3,21 @@
 use musubi_domain::geometry::{PixelPoint, PixelRect, PixelSize, Rect};
 use musubi_domain::image::ImageView;
 
+use crate::inpaint::{HALO, RING, TOLERANCE};
 use crate::raster::window::window_sums;
 use crate::raster::{crop, luma, plane};
-use crate::text_mask::{BACKGROUND_TOLERANCE, UNIFORM_BACKGROUND};
+use crate::text_mask::UNIFORM_BACKGROUND;
 
-/// Los píxeles a esta distancia de un trazo, o menos, llevan su suavizado.
-const RING_START: usize = 2;
+const RING_START: usize = HALO as usize;
 /// Distancia a los trazos donde acaba el anillo, incluida.
-const RING_END: usize = 8;
+const RING_END: usize = RING as usize;
 
 /// Si es uniforme el fondo del texto de una caja: más del 92 % de los píxeles del
-/// anillo tienen el color dominante, con la tolerancia de la máscara de texto. El anillo
-/// va de 3 a 8 píxeles de los trazos. `is_text` da los trazos de toda la página, y el
-/// anillo no incluye los de otros textos ni lo que excluye `is_background`, como el
-/// exterior del globo. `None` si no queda ningún píxel.
+/// anillo tienen el color dominante, con la tolerancia del relleno plano. En una página en
+/// color se mira la luminancia, y el relleno exige lo mismo de cada canal. El anillo va de
+/// 3 a 8 píxeles de los trazos, y el del relleno rodea el área ya dilatada. `is_text` da
+/// los trazos de toda la página, y el anillo no incluye los de otros textos ni lo que
+/// excluye `is_background`, como el exterior del globo. `None` si no queda ningún píxel.
 pub fn is_background_flat(
     image: &ImageView<'_>,
     bbox: Rect,
@@ -57,7 +58,7 @@ pub fn is_background_flat(
     let total: usize = ring.iter().sum();
     let dominant = (0..=u8::MAX).max_by_key(|level| ring[usize::from(*level)])?;
     let uniform: usize = (0..=u8::MAX)
-        .filter(|level| level.abs_diff(dominant) <= BACKGROUND_TOLERANCE)
+        .filter(|level| level.abs_diff(dominant) <= TOLERANCE)
         .map(|level| ring[usize::from(level)])
         .sum();
     (total > 0).then_some(uniform * 100 > total * UNIFORM_BACKGROUND)
@@ -151,10 +152,10 @@ mod tests {
         let mixed = |difference: u8| {
             flat(move |point| 200 + u8::from((point.x + point.y).is_multiple_of(3)) * difference)
         };
-        assert_eq!(mixed(24), Some(true));
-        assert_eq!(mixed(25), Some(false));
-        // Los dos están a 24 de un gris que no aparece.
-        assert_eq!(mixed(48), Some(false));
+        assert_eq!(mixed(12), Some(true));
+        assert_eq!(mixed(13), Some(false));
+        // Los dos están a 12 de un gris que no aparece.
+        assert_eq!(mixed(24), Some(false));
     }
 
     #[test]

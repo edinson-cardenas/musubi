@@ -14,6 +14,7 @@ Desde la consola:
 
 - Importar un capítulo desde una carpeta de imágenes o un PDF, y reanudar la importación tras una interrupción.
 - Detectar globos, textos y viñetas, proponer el tipo y el orden de lectura y leer los textos en japonés o en inglés.
+- Borrar el texto de los globos sin tocar el resto del dibujo. El resultado se guarda en el proyecto y todavía no se puede ver en la aplicación ni en el borrador.
 - Exportar un borrador en PDF, marcado como tal y todavía con el arte original, sin traducir.
 - Exportar las anotaciones de un capítulo.
 - Medir con esas anotaciones el acierto de la detección y la lectura.

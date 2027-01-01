@@ -12,11 +12,11 @@
 //! repeticiones están acotadas: [`MAX_ADMISSIONS`] por unidad y un solo envío
 //! por unidad remota.
 //!
-//! **Páginas.** En las etapas que solo leen su página ([`reads_own_page`]),
-//! confirmar una unidad relee esa página y vuelve a planificar sus unidades en
-//! la misma ronda, por delante de las de otras páginas. Así se terminan las
-//! regiones de una página, también las que acaba de crear `detect`, antes de
-//! soltar su imagen decodificada. Se quedan para la ronda siguiente, que puede
+//! **Páginas.** En las etapas que solo leen su página ([`reads_own_page`]) y en
+//! `clean`, que solo escribe en la suya, confirmar una unidad relee esa página y
+//! vuelve a planificar sus unidades en la misma ronda, por delante de las de otras
+//! páginas. Así se terminan las regiones de una página, también las que acaba de
+//! crear `detect`, antes de soltar su imagen decodificada. Se quedan para la ronda siguiente, que puede
 //! volver a decodificarla, las que antes necesitan guardar un estado, como la
 //! máscara de una caja que mueve una detección repetida, y todo lo pendiente si
 //! hay que volver a leer el capítulo.
@@ -167,7 +167,7 @@ pub(crate) struct Run<'a> {
     /// Etapa y forma de alcance de las unidades a las que les falta el modelo.
     /// Las que comparten ambas hacen el mismo trabajo y fallarían igual, salvo las que
     /// se omiten ([`Planner::skips_model`]). Otra forma puede no necesitarlo, como la
-    /// máscara de texto en `detect`.
+    /// máscara de texto en `detect`. Las de `clean` no se anotan aquí.
     without_model: Vec<(StageKind, Discriminant<UnitScope>)>,
     images: Arc<PageImages>,
     stop: Option<Stop>,
@@ -943,6 +943,14 @@ impl<'a> Run<'a> {
                 self.settle(&unit, outcome, remote);
                 Ok(unchanged)
             }
+            // En `clean`, que lo necesite depende de los píxeles: solo se sabe de esta página,
+            // y las demás se intentan.
+            Err(StageError::ModelUnavailable) if unit.key.stage == StageKind::Clean => {
+                let attempts = self.attempts.entry(unit.key.clone()).or_default();
+                attempts.failed = Some(unit.input_key);
+                self.settle(&unit, UnitOutcome::ModelUnavailable, false);
+                Ok(unchanged)
+            }
             // Una remota ya consta como enviada: sigue el camino de los fallos.
             Err(StageError::ModelUnavailable) if !remote => {
                 let user = model_user(&unit.key);
@@ -1011,7 +1019,10 @@ impl<'a> Run<'a> {
             }
         };
 
-        let rereads = reads_own_page(unit.key.stage);
+        // `clean` depende de todo el capítulo, pero solo escribe en su página. Si la cambia,
+        // las demás unidades esperan a otra ronda: se planifica una vez por cada página
+        // con una incidencia nueva.
+        let rereads = reads_own_page(unit.key.stage) || unit.key.stage == StageKind::Clean;
         let mut next = Next::Continue(BTreeSet::new());
         for _ in 0..CONFIRM_ATTEMPTS {
             let mut inputs_changed = false;

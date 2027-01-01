@@ -158,6 +158,22 @@ license = "Apache-2.0"
 license_url = "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx/blob/b8f84f0b80c529de40b4fbb3544b84fa7233a513/README.md"
 optional = false
 
+# Relleno de tramas y dibujo (S4.3): LaMa para manga. dreMaz reentrenó big-lama,
+# que publica advimman/lama con Apache-2.0, con unas 300 000 imágenes de manga y
+# anime que no detalla, y declara MIT:
+# https://huggingface.co/dreMaz/AnimeMangaInpainting/blob/2953a4e935bf01ad1471f6cbfd26ab81abeeb92d/README.md
+# mayocream lo convirtió a ONNX y declara Apache-2.0.
+[[model]]
+id = "lama-manga"
+role = "inpainting"
+url = "https://huggingface.co/mayocream/lama-manga-onnx/resolve/b55497aadbfcb9740e1ed16f008268d71b4f3f79/lama-manga.onnx"
+sha256 = "4512adab295ee5a5e02ccd1bdf8d45dccbac88309d9cff1532ffd5de876f02a4"
+bytes = 207482644
+version = "AnimeMangaInpainting 2953a4e9, ONNX b55497aa"
+license = "Apache-2.0 según quien lo convirtió. Pesos de dreMaz, MIT (https://huggingface.co/dreMaz/AnimeMangaInpainting/blob/2953a4e935bf01ad1471f6cbfd26ab81abeeb92d/README.md), reentrenados a partir de big-lama, Apache-2.0"
+license_url = "https://huggingface.co/mayocream/lama-manga-onnx/blob/b55497aadbfcb9740e1ed16f008268d71b4f3f79/README.md"
+optional = false
+
 # Lectura de PDF (S2.2). El archivo comprimido incluye las licencias de PDFium
 # y de sus componentes; se conserva junto a la biblioteca.
 [[library]]

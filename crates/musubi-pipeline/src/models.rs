@@ -4,12 +4,15 @@
 //! reales. Registrarlos no abre ningún archivo: cada uno se carga con la primera unidad
 //! que lo necesita, así que un capítulo no carga ni exige los del otro idioma.
 //!
-//! El detector usa los ajustes de [`PipelineConfig::detection`], que son los que entran
-//! en la huella. Reanudar un proyecto ya detectado o calcular la máscara de una caja
-//! movida no lo necesita. Hay un lector por idioma de origen, y tiene que ser el de
-//! [`PipelineConfig::ocr_reader`].
+//! El detector usa los ajustes de [`PipelineConfig::detection`] y el relleno, los de
+//! [`PipelineConfig::inpaint`], que son los que entran en la huella. Reanudar un proyecto ya
+//! detectado o calcular la máscara de una caja movida no necesita el detector. Hay un lector
+//! por idioma de origen, y tiene que ser el de [`PipelineConfig::ocr_reader`]. El modelo de
+//! relleno solo hace falta en las páginas con texto sobre tramas o dibujo: las demás se
+//! limpian sin él.
 //!
 //! [`PipelineConfig::detection`]: crate::PipelineConfig::detection
+//! [`PipelineConfig::inpaint`]: crate::PipelineConfig::inpaint
 //! [`PipelineConfig::ocr_reader`]: crate::PipelineConfig::ocr_reader
 
 use std::env::consts::{DLL_PREFIX, DLL_SUFFIX};
@@ -20,19 +23,21 @@ use std::path::{self, Path, PathBuf};
 use std::sync::Arc;
 
 use musubi_domain::stages::vision::{
-    DetectInput, DetectOutput, Detector, MaskProposal, OcrEngine, OcrInput, OcrOutput,
-    TextMaskInput, VisionError,
+    DetectInput, DetectOutput, Detector, InpaintInput, InpaintOutput, Inpainter, MaskProposal,
+    OcrEngine, OcrInput, OcrOutput, TextMaskInput, VisionError,
 };
 use musubi_domain::{SourceLanguage, StageKind};
 use musubi_vision::comic_detector::COMIC_DETECTOR;
 use musubi_vision::detector::DetectionSettings;
+use musubi_vision::lama_manga::{self, LAMA_MANGA};
 use musubi_vision::manga_ocr::{self, CROSS_KV, DECODER_STEP, ENCODER, VOCABULARY_ID};
 use musubi_vision::paddle_ocr::{self, CHARACTERS_ID, LINE_DETECTOR, RECOGNIZER};
 use musubi_vision::{
-    ComicTextDetector, InferenceConfig, LoadError, MangaOcr, MangaOcrFiles, ModelError,
-    ONNXRUNTIME_SHA256, PaddleOcr, PaddleOcrFiles, RuntimeError,
+    ComicTextDetector, HybridInpainter, InferenceConfig, InpaintSettings, LoadError, MangaOcr,
+    MangaOcrFiles, ModelError, ONNXRUNTIME_SHA256, PaddleOcr, PaddleOcrFiles, RuntimeError,
 };
 
+use crate::clean::CleanStage;
 use crate::detect::DetectStage;
 use crate::ocr::OcrStage;
 use crate::stages::{StageDriver, StageError, StageInput, StageOutcome};
@@ -54,11 +59,12 @@ impl ModelFolder {
         &self.0
     }
 
-    /// Archivos del detector y de los lectores de todos los idiomas.
+    /// Archivos del detector, del relleno y de los lectores de todos los idiomas.
     pub fn files(&self) -> ModelFiles {
         ModelFiles {
             library: self.library("onnxruntime"),
             detector: self.file("comic-detector"),
+            inpainter: self.file("lama-manga"),
             ocr: OcrFiles {
                 japanese: MangaOcrFiles {
                     encoder: self.file("manga-ocr-encoder"),
@@ -107,6 +113,8 @@ pub struct ModelFiles {
     pub library: PathBuf,
     /// Modelo `comic-detector`.
     pub detector: PathBuf,
+    /// Modelo `lama-manga`, que rellena tramas y dibujo.
+    pub inpainter: PathBuf,
     pub ocr: OcrFiles,
 }
 
@@ -299,6 +307,51 @@ impl StageDriver for InstalledOcr {
     }
 }
 
+/// Ejecutor de `clean` con el relleno instalado.
+pub(crate) struct InstalledClean {
+    stage: CleanStage,
+    inpainter: Arc<Installed<HybridInpainter>>,
+}
+
+impl InstalledClean {
+    pub(crate) fn new(
+        inference: InferenceConfig,
+        model: PathBuf,
+        settings: InpaintSettings,
+    ) -> Self {
+        let inpainter = Arc::new(Installed {
+            library: inference.library.clone(),
+            files: vec![(LAMA_MANGA.id, model.clone())],
+            adapter: HybridInpainter::new(inference, model, settings),
+        });
+        Self {
+            stage: CleanStage::new(inpainter.clone()),
+            inpainter,
+        }
+    }
+}
+
+impl StageDriver for InstalledClean {
+    fn stage(&self) -> StageKind {
+        self.stage.stage()
+    }
+
+    fn execute(&self, input: &StageInput<'_>) -> Result<Box<dyn StageOutcome>, StageError> {
+        let config = input.config;
+        if self.inpainter.adapter.settings() != config.inpaint()
+            || config.inpainter() != lama_manga::identity()
+        {
+            tracing::error!("el relleno instalado no es el de la huella");
+            return Err(StageError::Rejected);
+        }
+        self.stage.execute(input)
+    }
+
+    fn model_failure(&self, _: SourceLanguage) -> Option<ModelFailure> {
+        self.inpainter.failure()
+    }
+}
+
 /// Adaptador que distingue un modelo sin instalar, que es una situación normal, de uno
 /// que no se puede cargar.
 struct Installed<A> {
@@ -335,6 +388,16 @@ impl LazyAdapter for MangaOcr {
 }
 
 impl LazyAdapter for PaddleOcr {
+    fn is_loaded(&self) -> bool {
+        self.is_loaded()
+    }
+
+    fn load_error(&self) -> Option<&LoadError> {
+        self.load_error()
+    }
+}
+
+impl LazyAdapter for HybridInpainter {
     fn is_loaded(&self) -> bool {
         self.is_loaded()
     }
@@ -381,6 +444,15 @@ impl Detector for Installed<ComicTextDetector> {
 impl<A: LazyAdapter + OcrEngine> OcrEngine for Installed<A> {
     fn recognize(&self, input: &OcrInput<'_>) -> Result<OcrOutput, VisionError> {
         self.available()?.recognize(input)
+    }
+}
+
+impl Inpainter for Installed<HybridInpainter> {
+    /// Casi ninguna región necesita el modelo, y solo lo sabe el relleno: no se comprueba
+    /// antes que esté. Por eso, a diferencia de los demás, si falta no se vuelve a buscar
+    /// hasta crear otro adaptador.
+    fn inpaint(&self, input: &InpaintInput<'_>) -> Result<InpaintOutput, VisionError> {
+        self.adapter.inpaint(input)
     }
 }
 

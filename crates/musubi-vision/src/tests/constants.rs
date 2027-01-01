@@ -6,7 +6,10 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use super::installed;
-use crate::{ModelSpec, ONNXRUNTIME_SHA256, comic_detector, identity, manga_ocr, paddle_ocr};
+use crate::inpaint::INPAINT_VERSION;
+use crate::{
+    ModelSpec, ONNXRUNTIME_SHA256, comic_detector, identity, lama_manga, manga_ocr, paddle_ocr,
+};
 
 fn manifest() -> toml::Table {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/manifest.toml");
@@ -21,7 +24,7 @@ fn json(name: &str) -> Value {
 fn fingerprints_match_the_manifest() {
     let manifest = manifest();
     let models = manifest["model"].as_array().unwrap();
-    let specs: [&ModelSpec; 7] = [
+    let specs: [&ModelSpec; 8] = [
         &identity::IDENTITY,
         &comic_detector::COMIC_DETECTOR,
         &manga_ocr::ENCODER,
@@ -29,6 +32,7 @@ fn fingerprints_match_the_manifest() {
         &manga_ocr::DECODER_STEP,
         &paddle_ocr::LINE_DETECTOR,
         &paddle_ocr::RECOGNIZER,
+        &lama_manga::LAMA_MANGA,
     ];
     let expected = specs.map(|spec| (spec.id, spec.sha256)).into_iter().chain([
         (manga_ocr::VOCABULARY_ID, manga_ocr::VOCABULARY_SHA256),
@@ -43,7 +47,7 @@ fn fingerprints_match_the_manifest() {
 
 /// Cambiar cualquier archivo cambia la huella de la etapa.
 #[test]
-fn an_ocr_identity_has_its_version_and_every_file() {
+fn an_identity_has_its_version_and_every_file() {
     let manifest = manifest();
     let models = manifest["model"].as_array().unwrap();
     let expected = |version: &str, ids: &[&str]| {
@@ -69,6 +73,8 @@ fn an_ocr_identity_has_its_version_and_every_file() {
     ];
     let version = paddle_ocr::PADDLE_OCR_VERSION;
     assert_eq!(paddle_ocr::identity(), expected(version, &english));
+    let version = INPAINT_VERSION;
+    assert_eq!(lama_manga::identity(), expected(version, &["lama-manga"]));
 }
 
 #[test]

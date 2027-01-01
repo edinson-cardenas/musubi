@@ -385,6 +385,7 @@ pub fn fixture() -> Fixture {
             .translation_mut()
             .propose(model(EditorialText::new("Festival escolar"), 0.8, 46));
     region_c.issues_mut().insert(Issue::LowKindConfidence);
+    region_c.issues_mut().insert(Issue::InpaintFailed);
 
     // Notas: una anclada al texto y otra de fondo, excluida por el editor.
     let translation = "¡Llegas tarde, senpai!";

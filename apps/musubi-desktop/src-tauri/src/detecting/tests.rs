@@ -59,7 +59,9 @@ fn detecting(
     answer: impl Fn(u32) -> Result<(), StageError> + Send + Sync + 'static,
 ) -> Orchestrator {
     let mut orchestrator = Orchestrator::new(PipelineConfig::default());
-    orchestrator.register(fake(StageKind::Detect, answer));
+    orchestrator
+        .register(fake(StageKind::Detect, answer))
+        .register(fake(StageKind::EffectiveClassification, |_| Ok(())));
     orchestrator
 }
 
@@ -202,6 +204,31 @@ fn a_text_that_fails_names_its_page() {
         ..Report::default()
     };
     assert_eq!(run(&reading(ocr), &project), expected);
+}
+
+/// Detectar no borra ningún texto ni pide el modelo para hacerlo, aunque el programa sepa.
+#[test]
+fn detecting_does_not_clean() {
+    let folder = Folder::new();
+    let project = folder.project("cap", &[Some((20, 30))]);
+    mark(&project, 0, 1);
+    let mut orchestrator = reading(fake(StageKind::Ocr, |_| Ok(())));
+    orchestrator.register(Fake {
+        failure: Some(ModelFailure::new(ModelFailureKind::NotInstalled, "causa")),
+        ..fake(StageKind::Clean, |_| Err(StageError::ModelUnavailable))
+    });
+    let expected = Report {
+        changed: true,
+        ..Report::default()
+    };
+    assert_eq!(run(&orchestrator, &project), expected);
+    assert_eq!(run(&orchestrator, &project), Report::default());
+    // Con todas las etapas sí habría algo que limpiar.
+    let mut project = open_project(&project).unwrap();
+    let report = orchestrator
+        .run_blocking(&mut project, &RunOptions::local_only(), None)
+        .unwrap();
+    assert_eq!(report.model_unavailable, 1);
 }
 
 /// Lo demás se detecta igual, y repetir no encuentra nada pendiente.

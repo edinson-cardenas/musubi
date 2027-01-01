@@ -100,7 +100,7 @@ pub use measure::{AnnotatedBoxes, MeasuredPage, PageBackground, measured_pages, 
 pub use models::{ModelFailure, ModelFailureKind, ModelFiles, ModelFolder, OcrFiles};
 pub use musubi_typeset::DraftLabel;
 pub use musubi_vision::detector::DetectionSettings;
-pub use musubi_vision::{MangaOcrFiles, PaddleOcrFiles};
+pub use musubi_vision::{InpaintSettings, MangaOcrFiles, PaddleOcrFiles};
 pub use ocr::OcrStage;
 pub use orchestrator::{Orchestrator, RunOptions, plan_project};
 pub use page_image::{locate_page_image, read_page_image};

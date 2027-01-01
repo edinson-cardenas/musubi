@@ -7,10 +7,10 @@
 //! una viñeta también se calculan al resumir el proyecto.
 //!
 //! `clean` guarda lo que solo se sabe al mirar los píxeles (`clean.rs`):
-//! `ProtectedArtOverlap`, que pone y retira ella, y las dos `Missing…` de una máscara
-//! que no sirve aunque parezca apta, como una vacía. Solo cuentan mientras ese `clean`
-//! está vigente, así que desaparecen en cuanto el editor corrige, sin esperar a que se
-//! repita.
+//! `ProtectedArtOverlap` e `InpaintFailed`, que pone y retira ella, y las dos `Missing…` de
+//! una máscara que no sirve aunque parezca apta, como una vacía. Solo cuentan mientras ese
+//! `clean` está vigente, así que desaparecen en cuanto el editor corrige, sin esperar a que
+//! se repita.
 //!
 //! `LowOcrConfidence` se calcula para una onomatopeya de lectura dudosa. Además puede
 //! estar guardada: `translate` la escribe con el aviso `ocr_dudoso` (A.2), también para
@@ -32,8 +32,8 @@ pub(crate) fn region_issues(planner: &Planner<'_>, region: &TextRegion) -> BTree
         let status = planner.stored(&unit).map(|unit| unit.state.status);
         is_missing(region, mask, status)
     };
-    // Todo lo que las resuelve entra en la huella de `clean`: el tipo, las cajas y las
-    // máscaras de la página.
+    // Lo que el editor puede cambiar para resolverlas entra en la huella de `clean`: el
+    // tipo, las cajas y las máscaras de la página.
     let found_by_clean = |issue| {
         let clean = UnitKey::new(StageKind::Clean, UnitScope::Page(region.page_id()));
         region.issues().contains(&issue) && planner.current(&clean).is_some()
@@ -54,6 +54,7 @@ pub(crate) fn region_issues(planner: &Planner<'_>, region: &TextRegion) -> BTree
             Issue::ProtectedArtOverlap,
             found_by_clean(Issue::ProtectedArtOverlap),
         ),
+        (Issue::InpaintFailed, found_by_clean(Issue::InpaintFailed)),
         // La decisión del editor resuelve la duda; aprobar la región, no (§4.4).
         (
             Issue::LowKindConfidence,

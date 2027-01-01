@@ -1,7 +1,7 @@
 //! `musubi run`: crea o reanuda un proyecto, lo procesa y, si se pide, exporta
 //! un borrador y un informe (§6.8).
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -253,12 +253,12 @@ impl Request {
             .collect();
         // Fallos que repetir la orden puede resolver.
         let retryable = report.failed > too_large.len();
-        let without_model: BTreeSet<StageKind> = report
-            .units
-            .iter()
-            .filter(|unit| unit.outcome == UnitOutcome::ModelUnavailable)
-            .map(|unit| unit.key.stage)
-            .collect();
+        let mut without_model: BTreeMap<StageKind, usize> = BTreeMap::new();
+        for unit in &report.units {
+            if unit.outcome == UnitOutcome::ModelUnavailable {
+                *without_model.entry(unit.key.stage).or_default() += 1;
+            }
+        }
         if cancelled {
             return Err(PipelineError::Cancelled.into());
         }
@@ -279,8 +279,8 @@ impl Request {
                 .chapter()
                 .map_err(PipelineError::from)?
                 .source_language;
-            for stage in without_model {
-                lacks_requested |= self.explain_model(session, stage, language);
+            for (stage, units) in without_model {
+                lacks_requested |= self.explain_model(session, stage, units, language);
             }
         }
         if !too_large.is_empty() {
@@ -299,14 +299,15 @@ impl Request {
         })
     }
 
-    /// Explica por qué no se ejecutó una etapa que necesita su modelo y dice si
-    /// es un error. Que falte por instalar o no exista para la plataforma o el
+    /// Explica por qué no se ejecutaron las unidades de una etapa que necesitan su modelo y
+    /// dice si es un error. Que falte por instalar o no exista para la plataforma o el
     /// idioma no lo es, como cualquier etapa no disponible, salvo que se pida un
     /// intervalo.
     fn explain_model(
         &self,
         session: &mut Session<'_>,
         stage: StageKind,
+        units: usize,
         language: SourceLanguage,
     ) -> bool {
         let failure = session.orchestrator.model_failure(stage, language);
@@ -324,11 +325,18 @@ impl Request {
             || "no se pudo cargar su modelo".to_owned(),
             |failure| failure.to_string(),
         );
-        let message = format!(
-            "La etapa {} no está disponible: {cause}.{}",
-            stage_name(stage),
-            model_advice(kind)
-        );
+        // Las demás páginas sí se limpian.
+        let subject = if stage == StageKind::Clean {
+            let pages = count(
+                units,
+                "página no se limpió porque necesita",
+                "páginas no se limpiaron porque necesitan",
+            );
+            format!("{pages} el modelo de relleno")
+        } else {
+            format!("La etapa {} no está disponible", stage_name(stage))
+        };
+        let message = format!("{subject}: {cause}.{}", model_advice(kind));
         if expected && !is_requested {
             session.inform(format_args!("{message}"));
             false

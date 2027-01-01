@@ -66,7 +66,7 @@ pub(crate) fn opened(mask: Vec<bool>, size: (usize, usize), radius: usize) -> Ve
 ///
 /// Crece primero en cada fila y después entre filas. Cada paso llega al doble de lejos
 /// que el anterior, así que el radio apenas cambia el coste.
-fn grown(mask: Vec<bool>, (width, height): (usize, usize), radius: usize) -> Vec<bool> {
+pub(crate) fn grown(mask: Vec<bool>, (width, height): (usize, usize), radius: usize) -> Vec<bool> {
     let (mut from, mut grown) = (mask.clone(), mask);
     for (line, step, side) in [(width, 1, width), (width * height, width, height)] {
         let radius = radius.min(side);

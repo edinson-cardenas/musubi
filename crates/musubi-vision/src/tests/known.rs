@@ -43,4 +43,5 @@ fn the_reference_is_complete() {
         5
     );
     complete(&paddle_ocr.recognizer, 40 * 18_710);
+    complete(&REFERENCE.lama_manga, 3 * 512 * 512);
 }

@@ -19,7 +19,7 @@
 </div>
 
 > [!IMPORTANT]
-> Musubi está en desarrollo. Hoy importa capítulos, detecta sus textos y viñetas, propone su orden, lee los textos en japonés y en inglés y permite anotarlos a mano. La limpieza y la traducción no están implementadas, y el editor completo es un diseño.
+> Musubi está en desarrollo. Hoy importa capítulos, detecta sus textos y viñetas, propone su orden, lee los textos en japonés y en inglés y permite anotarlos a mano. Desde la consola también borra el texto de los globos. La traducción no está implementada, y el editor completo es un diseño.
 
 <div align="center">
 <img src="docs/imagenes/portada.webp" alt="Bocetos del editor completo de Musubi: la revisión de una página en el centro, la ventana de proyectos a la izquierda y la traducción junto a su página a la derecha">
@@ -49,6 +49,11 @@ Bocetos del editor completo. La aplicación actual es el [anotador](#anotador).
 - **Contornos punto a punto** para lo que no cabe bien en una caja.
 - **Texto original** y tipo de cada región.
 - **Exportación de anotaciones** a un formato propio, y `musubi bench` para medir con ellas la detección, las máscaras, el orden y la lectura.
+
+**Limpiar**, por ahora desde la consola
+
+- **Texto de los globos borrado en tu equipo**, sobre fondos lisos, degradados, tramas y dibujo.
+- **Dibujo protegido:** no cambia ningún píxel fuera del texto y de un margen de unos 3 px. Las onomatopeyas, los textos sueltos y los dudosos se conservan.
 
 </td>
 <td width="50%" valign="top">
@@ -193,9 +198,9 @@ Las comprobaciones completas y la preparación del entorno se describen en [docs
 | 1 | Proyectos, historial, reanudación y CLI | 6 de 6 |
 | 2 | Importación, anotador y corpus de prueba | 3 de 4 |
 | 3 | Detección, OCR japonés y medición | 5 de 6 |
-| 4 | OCR inglés, limpieza, redibujado y protección del arte | 0 de 7 |
+| 4 | OCR inglés, limpieza, redibujado y protección del arte | 1 de 7 |
 
-De S2.4 están listos el formato del corpus y su exportación, probados con un capítulo real en inglés. Falta completar la muestra anotada. `musubi bench` ya puede medir con ella. `run` ya detecta globos, textos y viñetas en CPU, calcula las máscaras, propone el tipo y el orden de lectura y lee los textos en japonés y en inglés. El acierto de la lectura con páginas reales no se ha medido: hasta entonces S4.1 sigue abierta. El recorrido completo se prueba con etapas sintéticas hasta que lleguen la limpieza y la traducción.
+De S2.4 están listos el formato del corpus y su exportación, probados con un capítulo real en inglés. Falta completar la muestra anotada. `musubi bench` ya puede medir con ella. `run` ya detecta globos, textos y viñetas en CPU, calcula las máscaras, propone el tipo y el orden de lectura y lee los textos en japonés y en inglés. También borra el texto de los globos. El acierto de la lectura con páginas reales no se ha medido: hasta entonces S4.1 sigue abierta. El recorrido completo se prueba con etapas sintéticas hasta que llegue la traducción.
 
 <details>
 <summary>Detalle por tarea</summary>
@@ -226,6 +231,7 @@ De S2.4 están listos el formato del corpus y su exportación, probados con un c
 | S3.6 Benchmark local | Abierta: la orden está lista, falta medir con páginas reales |
 | S4.1 OCR inglés | Abierta: falta medir el acierto con páginas reales |
 | S4.2 Área autorizada y protección del arte | Abierta: probada con páginas dibujadas, falta la tolerancia con páginas reales |
+| S4.3 Limpieza híbrida | Verificada con páginas dibujadas. El modelo para tramas y dibujo no se ha probado aún con páginas reales |
 
 </details>
 

@@ -552,6 +552,7 @@ fn the_real_manifest_installs_the_files_that_the_models_open() {
     let (japanese, english) = (files.ocr.japanese, files.ocr.english);
     for (file, id) in [
         (files.detector, "comic-detector"),
+        (files.inpainter, "lama-manga"),
         (japanese.encoder, "manga-ocr-encoder"),
         (japanese.cross_kv, "manga-ocr-cross-kv"),
         (japanese.decoder_step, "manga-ocr-decoder-step"),
