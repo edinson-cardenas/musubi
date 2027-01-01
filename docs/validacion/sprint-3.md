@@ -384,7 +384,39 @@ Adelanto de S7.1 pedido por el usuario. Desktop ejecuta las etapas de S3.2 a S3.
 - **Instalador compartido:** el instalador y verificador de S0.2 vive ahora en `musubi-pipeline` (`crates/musubi-pipeline/src/install*`) y lo usan la consola y Desktop. La salida en consola conserva los mensajes y el orden del manifiesto. Cada entrada del manifiesto indica su tamaño: Desktop comprueba las huellas antes de preguntar, enseña el tamaño total y las licencias, y solo descarga lo que se acepta. Si el manifiesto declara bibliotecas y ninguna es de esta plataforma, no se ofrecen ni se descargan modelos y la verificación lo omite con su aviso.
 - **Pruebas:** 1640 pruebas de Rust correctas, 0 fallos y 15 omitidas, y 168 de la interfaz. Formato, Clippy, Cargo Deny y el grafo de `cargo metadata --locked` correctos. El recorrido real de la aplicación pasa entero, incluida la instalación de los modelos, la cancelación, la reposición de uno dañado y la detección posterior.
 - **Revisiones.** `spec-conformance`, `rust-quality`, `test-qa` y `security-privacy`. La primera ronda pidió devolver el orden y el mensaje de la consola, aplicar la regla de plataforma también al verificar, no anunciar «instalados» hasta terminar de comprobar y separar cancelar de fallar; las rondas siguientes comprobaron las correcciones. En la última, `test-qa` pidió pruebas del reinicio de un trabajo, del fallo de la comprobación tras instalar y del orden de la verificación, que se añadieron.
-- **Pendiente:** una medida con un capítulo real. Falta también que el usuario decida un caso: un texto cuya caja se cambió mucho antes de borrarlo puede volver.
+- **Pendiente:** una medida con un capítulo real desde la ventana de Desktop; [desde la consola](#rendimiento-con-un-capítulo-real) ya está hecha. Falta también que el usuario decida un caso: un texto cuya caja se cambió mucho antes de borrarlo puede volver.
+
+## Rendimiento con un capítulo real
+
+Medida del 2026-12-31 con la revisión `b1d9bba` en `release`, en el equipo de S3.1 (Intel Core i5-13420H, solo CPU) y **con batería**. Se usó una copia de `cap-01`, de 21 páginas en inglés, y solo se anotaron cifras. Cada etapa se ejecutó por separado con la consola, así que incluye abrir el proyecto y cargar el modelo.
+
+| Etapa | Tiempo | Memoria máxima |
+|---|---|---|
+| Importar | 5,5 y 5,7 s | 66 MB |
+| Detección | 20 y 22 s | 400 MB |
+| Globos | 6,3 y 6,8 s | 105 MB |
+| Viñetas y orden | 2,3 y 2,4 s | 74 MB |
+| Clasificación | 2,1 y 2,2 s | 63 MB |
+| Lectura en inglés | 41 y 54 s | 215 MB |
+| Repetir sin cambios | 0,4 s | 15 MB |
+| Comprobar las huellas de los modelos | 0,7 s | Sin medir |
+
+- La segunda pasada suma 77 s, unos 3,7 s por página. El objetivo de §9 es de 10 minutos para 25 páginas, pero incluye la limpieza y la composición, que no existen todavía.
+- La lectura es ahora la etapa más lenta, por delante de la detección.
+- **Suspensión.** En otra pasada la lectura duró 544 s porque Windows entró en espera a mitad. Musubi todavía no la evita (§6.9, S7.1). El trabajo terminó bien al despertar. Ese tiempo no cuenta en la tabla.
+
+**Aplicación.** Se midió la parte de Rust de Desktop en `release`, sin la ventana, con una prueba temporal que no se conserva. Son medianas.
+
+| Operación | `cap-01` leído | Sintético: 200 páginas y 2000 textos |
+|---|---|---|
+| Abrir el proyecto | 186 ms | 160 ms |
+| Lista de páginas | 8 ms | 37 ms |
+| Leer una página | 1 ms | 1 ms |
+| Imagen de una página | 3 ms | 1 ms, con imágenes pequeñas |
+| Guardar una edición | 20 ms | 45 ms |
+| Deshacer | 31 ms | 84 ms |
+
+Sin medir: la lectura en japonés de un capítulo real, el acierto con páginas anotadas, el tiempo de dibujo y la memoria de la ventana, un capítulo con muchos conflictos y el mismo trabajo con el equipo enchufado.
 
 ## Velocidad: medida y apertura de proyectos
 
