@@ -193,7 +193,7 @@ Las comprobaciones completas y la preparación del entorno se describen en [docs
 | 1 | Proyectos, historial, reanudación y CLI | 6 de 6 |
 | 2 | Importación, anotador y corpus de prueba | 3 de 4 |
 | 3 | Detección, OCR japonés y medición | 5 de 6 |
-| 4 | OCR inglés, limpieza y protección del arte | 0 de 6 |
+| 4 | OCR inglés, limpieza, redibujado y protección del arte | 0 de 7 |
 
 De S2.4 están listos el formato del corpus y su exportación, probados con un capítulo real en inglés. Falta completar la muestra anotada. `musubi bench` ya puede medir con ella. `run` ya detecta globos, textos y viñetas en CPU, calcula las máscaras, propone el tipo y el orden de lectura y lee los textos en japonés y en inglés. El acierto de la lectura con páginas reales no se ha medido: hasta entonces S4.1 sigue abierta. El recorrido completo se prueba con etapas sintéticas hasta que lleguen la limpieza y la traducción.
 
@@ -232,15 +232,17 @@ La evidencia de cada tarea está en los registros del [Sprint 0](docs/validacion
 
 ## Cualquier manga, con el modelo que elijas
 
-Musubi sirve para cualquier obra y no juzga ni filtra su contenido, con un límite: tolerancia cero con el material que sexualice a menores. La detección y la lectura funcionan en tu equipo. Para la traducción, prevista en el Sprint 5, cada persona elegirá:
+Musubi sirve para cualquier obra y no juzga ni filtra su contenido, con un límite: tolerancia cero con el material que sexualice a menores, también dibujado o con personajes que lo parezcan. El proyecto no admite ese uso, aunque Musubi no analiza el contenido y no puede detectarlo por sí mismo. La detección y la lectura funcionan en tu equipo. Para la traducción, prevista en el Sprint 5, cada persona elegirá:
 
 - **Un servicio con su propia clave.** Se envía el texto si lo autorizas; las imágenes, solo con otra autorización.
-- **Un modelo en su equipo**, con un servidor como Ollama, LM Studio o llama.cpp.
-- **Los dos:** si el servicio rechaza una parte, la traduce el modelo de respaldo con el mismo contexto.
+- **Un modelo en su equipo**, con un servidor como Ollama, LM Studio o llama.cpp. También necesita tu permiso, porque algunos pueden usar modelos en la nube.
+- **Los dos:** si el servicio rechaza una parte, la traduce el de respaldo con el mismo contexto, si también lo autorizas.
 
 Un proyecto se podrá marcar como obra para adultos. Musubi sugerirá entonces los modelos locales que mejor la traduzcan según sus propias medidas, y ocultará su portada en los recientes.
 
-También se puede traducir a mano, sin ningún modelo. Musubi no aloja obras ni distribuye modelos de lenguaje. Cada persona responde de sus derechos sobre la obra y de las condiciones del servicio que use.
+También se puede traducir a mano, sin ningún modelo. Musubi no aloja obras ni distribuye modelos de lenguaje.
+
+> **Aviso de responsabilidad.** Cada persona responde de sus derechos sobre la obra y de las condiciones del servicio que use. Las herramientas de retoque, previstas en el Sprint 4, permitirán borrar a mano marcas de agua y sellos. No están pensadas para quitar firmas o créditos de autoría ni para reconstruir zonas censuradas, y Musubi no puede distinguirlo. Usarlas es decisión de cada persona, que debe comprobar antes si tiene permiso: en muchos países, quitar marcas que identifican al titular puede ser ilegal. Este aviso no da permiso ni es asesoramiento legal.
 
 ## Documentación
 

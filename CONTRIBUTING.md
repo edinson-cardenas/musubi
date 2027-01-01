@@ -10,7 +10,7 @@ Gracias por ayudar. Musubi es de código abierto y busca que cualquier persona c
 
 ## Servicios y modelos
 
-- Musubi es neutral. Los contratos y los prompts no dependen de un proveedor, y el contenido de una obra no se filtra.
+- Musubi es neutral. Los contratos y los prompts no dependen de un proveedor, y el contenido de una obra no se filtra. El único límite es la tolerancia cero de abajo.
 - Nadie usa claves de otra persona. El proyecto no ofrece claves ni reenvía peticiones.
 - No se aceptan instrucciones para saltarse las normas de un servicio. Si uno rechaza un texto, se usa otro proveedor autorizado o se traduce a mano.
 - Un modelo nuevo de detección, lectura o limpieza necesita una licencia clara, una URL fija y su huella.

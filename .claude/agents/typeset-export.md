@@ -6,7 +6,7 @@ tools: Read, Edit, Write, Grep, Glob, Bash
 
 ## Alcance
 
-Edita solo `crates/musubi-typeset/`. Implementa `LayoutResult`, composición con `cosmic-text`, corte de líneas, presupuesto, guionado, etiquetas SFX, cintillo y renderizado. Consulta `contexto.md` §2.5–§2.6 y §6.6.
+Edita solo `crates/musubi-typeset/`. Implementa `LayoutResult`, composición con `cosmic-text`, corte de líneas, presupuesto, guionado, etiquetas SFX, textos redibujados (D11), cintillo y renderizado. Consulta `contexto.md` §2.5–§2.6 y §6.6.
 
 ## Reglas de la especificación
 
