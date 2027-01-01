@@ -321,6 +321,29 @@ impl Desk {
         self.command(&EditorialCommand::EditRegion { region, edit });
     }
 
+    /// Región que añade el editor a la primera página.
+    fn create(&mut self, bbox: [f32; 4]) -> RegionId {
+        let ids = |desk: &Self| {
+            let regions = desk.project.page(desk.pages[0]).unwrap().0.regions;
+            regions.iter().map(TextRegion::id).collect::<Vec<_>>()
+        };
+        let before = ids(self);
+        self.command(&EditorialCommand::CreateRegion {
+            page: self.pages[0],
+            geometry: RegionGeometry::from_bbox(boxed(bbox)),
+            kind: RegionKind::DialogueBubble,
+        });
+        let mut created = ids(self);
+        created.retain(|id| !before.contains(id));
+        created[0]
+    }
+
+    /// Lo que se sabe de si el texto está fuera de un globo.
+    fn outside(&self, region: RegionId) -> UnitResult {
+        let scope = UnitScope::Region(region);
+        self.unit(StageKind::BubbleSeg, scope).unwrap().result
+    }
+
     fn undo(&mut self) {
         let target = self.project.next_edits().unwrap().0.undo.unwrap().revision;
         let seen = self.project.revisions().unwrap();
@@ -638,28 +661,28 @@ fn the_issue_follows_the_automatic_kind_without_segmenting_again() {
     let [speech, sound] = desk.regions(0);
     let ids = [speech.id(), sound.id()];
     assert_eq!(desk.issues(ids[0]), [Issue::MissingBubbleMask]);
-    assert_eq!(desk.issues(ids[1]), []);
-    let classify = TestDriver::new(StageKind::Classify, move |input| {
-        let kind = match input.unit.scope {
-            UnitScope::Region(id) if id == ids[0] => RegionKind::SfxFloating,
-            _ => RegionKind::NarrationBox,
-        };
-        let UnitScope::Region(region) = input.unit.scope else {
-            return Err(StageError::Rejected);
-        };
-        Ok(Box::new(ProposeKindOutcome {
-            region_id: region,
-            kind,
-        }))
-    });
-    let mut orchestrator = desk.orchestrator();
-    orchestrator.register_shared(classify);
-    let report = orchestrator
-        .run_blocking(&mut desk.project, &RunOptions::default(), None)
-        .unwrap();
-    assert_eq!(report.executed, 4);
-    assert_eq!(desk.issues(ids[0]), []);
-    assert_eq!(desk.issues(ids[1]), [Issue::MissingBubbleMask]);
+    for (version, kind, issues) in [
+        ("2", RegionKind::SfxFloating, &[][..]),
+        ("3", RegionKind::NarrationBox, &[Issue::MissingBubbleMask]),
+    ] {
+        desk.config
+            .set_version(StageVersion::new(StageKind::Classify, version, "", "", ""));
+        let classify = TestDriver::new(StageKind::Classify, move |input| {
+            let UnitScope::Region(region_id) = input.unit.scope else {
+                return Err(StageError::Rejected);
+            };
+            Ok(Box::new(ProposeKindOutcome { region_id, kind }))
+        });
+        let mut orchestrator = desk.orchestrator();
+        orchestrator.register_shared(classify);
+        let report = orchestrator
+            .run_blocking(&mut desk.project, &RunOptions::default(), None)
+            .unwrap();
+        assert_eq!(report.executed, 4);
+        assert_eq!(desk.issues(ids[0]), issues);
+        // La otra está fuera de todo globo: no le falta ninguno con ningún tipo.
+        assert_eq!(desk.issues(ids[1]), []);
+    }
     desk.assert_nothing_left();
 }
 
@@ -698,48 +721,205 @@ fn a_moved_box_repeats_its_masks_and_the_bubbles_of_its_page() {
     desk.assert_nothing_left();
 }
 
+/// Otras confianzas repiten los globos, pero con las mismas máscaras no cambia nada más.
 #[test]
-fn a_new_detection_only_repeats_the_bubbles_if_they_changed() {
+fn a_new_detection_repeats_the_bubbles_only_if_it_changed() {
     let mut desk = Desk::completed(Found::Usable);
-    desk.set_boxes(page_boxes(0.7, BUBBLE), "2");
+    desk.set_boxes(page_boxes(0.9, BUBBLE), "2");
+    assert_eq!(desk.run().executed, 2);
+    assert_eq!(desk.vision.take().segmented, BTreeSet::new());
+
+    let masks = |desk: &Desk| desk.regions(0).map(|region| region.bubble_mask().clone());
+    let before = masks(&desk);
+    desk.set_boxes(page_boxes(0.7, BUBBLE), "3");
     let report = desk.run();
-    assert_eq!((report.executed, report.reused), (2, 8));
-    let only_pages = Work {
-        detected: 2,
-        ..Work::default()
-    };
-    assert_eq!(desk.vision.take(), only_pages);
+    assert_eq!((report.executed, report.reused), (6, 4));
+    let work = desk.vision.take();
+    assert_eq!((work.masked.len(), work.segmented.len()), (0, 4));
+    assert_eq!(masks(&desk), before);
     desk.assert_nothing_left();
 
     let bubble = [12.0, 10.0, 100.0, 80.0];
-    desk.set_boxes(page_boxes(0.7, bubble), "3");
+    desk.set_boxes(page_boxes(0.7, bubble), "4");
     assert_eq!(desk.run().executed, 6);
     let [speech, _] = desk.regions(0);
     let request = desk.vision.request(speech.id());
     assert_eq!(request.container, Some(boxed(bubble)));
-    let work = desk.vision.take();
-    assert_eq!((work.masked.len(), work.segmented.len()), (0, 4));
-    desk.assert_nothing_left();
-}
-
-/// Las detecciones que guardó una versión anterior no llevan el resumen de los
-/// globos: se usa el recurso entero.
-#[test]
-fn a_detection_without_the_summary_of_its_bubbles_is_still_read() {
-    let mut desk = Desk::completed(Found::Usable);
-    let page = UnitScope::Page(desk.pages[0]);
-    let unit = desk.unit(StageKind::Detect, page).unwrap();
-    assert!(matches!(unit.result, UnitResult::Digest(_)));
-    edit_from_another_opening(&desk.root, move |writer| {
-        writer.put_unit_state(&unit.state, &unit.outputs, UnitResult::None)
-    });
-    assert_eq!(desk.run().executed, 2);
-    let [speech, _] = desk.regions(0);
-    let request = desk.vision.request(speech.id());
-    assert_eq!(request.container, Some(boxed(BUBBLE)));
     desk.vision.take();
     desk.assert_nothing_left();
 }
+
+// ---------------------------------------------------------------------------
+// Texto fuera de un globo
+
+/// Está fuera si ningún globo lo contiene y el detector no lo vio dentro de uno.
+#[test]
+fn a_text_is_loose_only_if_nothing_says_it_is_in_a_bubble() {
+    let missing = &[Issue::MissingBubbleMask][..];
+    let bubble = detection(DetectionClass::Bubble, 0.9, BUBBLE);
+    for (class, in_bubble, outside) in [
+        (DetectionClass::TextFree, false, true),
+        (DetectionClass::TextFree, true, false),
+        (DetectionClass::TextBubble, false, false),
+        (DetectionClass::TextBubble, true, false),
+    ] {
+        for found in [Found::Nothing, Found::Provisional, Found::Usable] {
+            let mut desk = Desk::new();
+            desk.set_found(found);
+            let mut boxes = vec![detection(class, 0.9, SPEECH)];
+            boxes.extend(in_bubble.then_some(bubble));
+            desk.set_boxes(boxes, "2");
+            desk.run();
+            let id = desk.project.page(desk.pages[0]).unwrap().0.regions[0].id();
+            assert_eq!(desk.outside(id), UnitResult::OutsideBubble(outside));
+            desk.edit(
+                id,
+                RegionEdit::Kind(FieldEdit::Set(RegionKind::NarrationBox)),
+            );
+            desk.run();
+            // Una máscara provisional sí dice que hay un globo.
+            let expected = match found {
+                Found::Usable => &[][..],
+                Found::Nothing if outside => &[],
+                _ => missing,
+            };
+            assert_eq!(desk.issues(id), expected, "{class:?} {in_bubble} {found:?}");
+        }
+    }
+}
+
+/// Descartar la máscara no llama al segmentador, pero sí dice si es un texto suelto.
+#[test]
+fn a_loose_text_without_its_mask_is_not_missing_a_bubble() {
+    let mut desk = Desk::completed(Found::Provisional);
+    let [speech, sound] = desk.regions(0).map(|region| region.id());
+    for id in [speech, sound] {
+        desk.edit(
+            id,
+            RegionEdit::Kind(FieldEdit::Set(RegionKind::DialogueBubble)),
+        );
+        assert_eq!(desk.issues(id), [Issue::MissingBubbleMask]);
+        desk.edit(id, RegionEdit::BubbleMask(OptionalFieldEdit::Clear));
+    }
+    let report = desk.run();
+    assert_eq!((report.executed, report.skipped), (2, 0));
+    assert_eq!(desk.vision.take(), Work::default());
+    assert_eq!(desk.outside(speech), UnitResult::OutsideBubble(false));
+    assert_eq!(desk.outside(sound), UnitResult::OutsideBubble(true));
+    assert_eq!(desk.issues(speech), [Issue::MissingBubbleMask]);
+    assert_eq!(desk.issues(sound), []);
+    desk.assert_nothing_left();
+
+    // Si aparece un globo alrededor, le falta.
+    let mut boxes = page_boxes(0.9, BUBBLE);
+    boxes.push(detection(
+        DetectionClass::Bubble,
+        0.9,
+        [100.0, 180.0, 90.0, 100.0],
+    ));
+    desk.set_boxes(boxes, "2");
+    desk.run();
+    assert_eq!(desk.issues(sound), [Issue::MissingBubbleMask]);
+    assert!(desk.region(sound).bubble_mask().is_cleared_by_human());
+}
+
+/// Una caja del editor no tiene una detección propia: cuenta dónde está.
+#[test]
+fn a_box_of_the_editor_is_loose_only_outside_every_bubble() {
+    let mut desk = Desk::completed(Found::Nothing);
+    for (bbox, outside, issues) in [
+        ([10.0, 250.0, 30.0, 20.0], true, &[][..]),
+        ([75.0, 60.0, 25.0, 20.0], false, &[Issue::MissingBubbleMask]),
+    ] {
+        let id = desk.create(bbox);
+        desk.run();
+        assert_eq!(desk.outside(id), UnitResult::OutsideBubble(outside));
+        assert_eq!(desk.issues(id), issues);
+    }
+}
+
+/// Sin detección no se sabe si hay un globo.
+#[test]
+fn without_a_detection_no_text_is_loose() {
+    let mut desk = Desk::new();
+    desk.set_found(Found::Nothing);
+    desk.vision.detection_fails.store(true, Ordering::SeqCst);
+    let id = desk.create(SOUND);
+    assert_eq!(desk.run().failed, 2);
+    assert_eq!(desk.outside(id), UnitResult::OutsideBubble(false));
+    assert_eq!(desk.issues(id), [Issue::MissingBubbleMask]);
+}
+
+/// Lo que se sabía de la caja anterior ya no cuenta.
+#[test]
+fn a_loose_text_moved_into_a_bubble_is_missing_it_at_once() {
+    let mut desk = Desk::completed(Found::Nothing);
+    let [_, sound] = desk.regions(0).map(|region| region.id());
+    let kind = RegionKind::DialogueBubble;
+    desk.edit(sound, RegionEdit::Kind(FieldEdit::Set(kind)));
+    assert_eq!(desk.issues(sound), []);
+    desk.move_to(sound, [75.0, 60.0, 25.0, 20.0]);
+    // El tipo lo decidió el editor con la otra caja.
+    let issues = [Issue::MissingBubbleMask, Issue::StaleHumanField];
+    assert_eq!(desk.issues(sound), issues);
+    desk.run();
+    assert_eq!(desk.outside(sound), UnitResult::OutsideBubble(false));
+    assert_eq!(desk.issues(sound), issues);
+}
+
+/// Un proyecto de la versión anterior, con un resumen en la detección y nada en los
+/// globos: solo se repiten los globos, y una vez.
+#[test]
+fn a_project_of_the_previous_version_only_repeats_its_bubbles() {
+    let mut desk = Desk::completed(Found::Usable);
+    let units = desk.project.unit_states().unwrap();
+    edit_from_another_opening(&desk.root, move |writer| {
+        for unit in units {
+            let mut state = unit.state;
+            let result = match (state.stage, &state.scope) {
+                (StageKind::Detect, UnitScope::Page(_)) => UnitResult::Digest(hash(1)),
+                (StageKind::BubbleSeg, _) => {
+                    state.input_key = Some(hash(2));
+                    UnitResult::None
+                }
+                _ => continue,
+            };
+            writer.put_unit_state(&state, &unit.outputs, result)?;
+        }
+        Ok(())
+    });
+    let report = desk.run();
+    assert_eq!((report.executed, report.reused), (4, 6));
+    let work = desk.vision.take();
+    assert_eq!((work.detected, work.masked.len()), (0, 0));
+    assert_eq!(work.segmented.len(), 4);
+    desk.assert_nothing_left();
+}
+
+/// Un proyecto anterior no sabe si el texto está suelto hasta que repite la etapa.
+#[test]
+fn a_result_of_a_previous_version_does_not_say_that_a_text_is_loose() {
+    let mut desk = Desk::completed(Found::Nothing);
+    let [_, sound] = desk.regions(0).map(|region| region.id());
+    desk.edit(
+        sound,
+        RegionEdit::Kind(FieldEdit::Set(RegionKind::DialogueBubble)),
+    );
+    assert_eq!(desk.issues(sound), []);
+    let scope = UnitScope::Region(sound);
+    let unit = desk.unit(StageKind::BubbleSeg, scope).unwrap();
+    edit_from_another_opening(&desk.root, move |writer| {
+        writer.put_unit_state(&unit.state, &unit.outputs, UnitResult::None)
+    });
+    assert_eq!(desk.issues(sound), [Issue::MissingBubbleMask]);
+    // Con otra huella se repite y se sabe.
+    desk.set_version("2");
+    desk.run();
+    assert_eq!(desk.issues(sound), []);
+}
+
+// ---------------------------------------------------------------------------
+// Decisiones del editor
 
 #[test]
 fn a_mask_of_the_editor_is_never_replaced() {
@@ -758,8 +938,15 @@ fn a_mask_of_the_editor_is_never_replaced() {
         desk.edit(id, RegionEdit::BubbleMask(edit));
         let decided = desk.region(id).bubble_mask().clone();
         assert!(decided.is_human_decision());
-        assert_eq!(desk.run().skipped, 1);
-        assert_eq!(desk.status(id), Some(UnitStatus::Skipped));
+        // Sin máscara aún se mira si el texto está fuera de un globo.
+        let skipped = !decided.is_cleared_by_human();
+        assert_eq!(desk.run().skipped, usize::from(skipped));
+        let status = if skipped {
+            UnitStatus::Skipped
+        } else {
+            UnitStatus::Current
+        };
+        assert_eq!(desk.status(id), Some(status));
 
         // Ni con otra caja, ni con otros globos, ni con otro algoritmo.
         desk.move_to(id, MOVED);
@@ -800,7 +987,8 @@ fn an_ignored_region_is_not_segmented() {
     assert_eq!(desk.issues(sound.id()), []);
     desk.run();
     assert_eq!(desk.vision.take().segmented, set([sound.id()]));
-    assert_eq!(desk.issues(sound.id()), [Issue::MissingBubbleMask]);
+    // Está fuera de todo globo.
+    assert_eq!(desk.issues(sound.id()), []);
 }
 
 // ---------------------------------------------------------------------------
@@ -908,8 +1096,9 @@ fn an_edit_during_the_segmentation_wins() {
         };
         let after = desk.region(id);
         if case == 0 {
-            // Al descartarla deja de hacer falta.
-            assert_eq!((times(&desk), report.skipped), (1, 1));
+            // Al descartarla ya no se busca.
+            assert_eq!((times(&desk), report.skipped), (1, 0));
+            assert_eq!(desk.status(id), Some(UnitStatus::Current));
             assert!(after.bubble_mask().is_cleared_by_human());
             assert_eq!(desk.issues(id), [Issue::MissingBubbleMask]);
         } else {

@@ -17,11 +17,8 @@
 //! [`AssetRole::Detections`]: musubi_domain::AssetRole::Detections
 
 use musubi_domain::stages::vision::{DetectedText, Detection, DetectionClass};
-use musubi_domain::{Confidence, Fingerprint, IOU_THRESHOLD, PixelSize, Rect};
-use musubi_store::FingerprintHasher;
+use musubi_domain::{Confidence, IOU_THRESHOLD, PixelSize, Rect};
 use serde::{Deserialize, Serialize};
-
-use crate::canonical::hash_rect;
 
 const FORMAT_VERSION: u32 = 2;
 
@@ -32,6 +29,10 @@ const MIN_CONTAINED: f64 = 0.5;
 /// Parte de la menor de dos cajas desde la que un texto detectado y una región se
 /// solapan de forma relevante, aunque sean de tamaños muy distintos.
 const MIN_SHARED: f64 = 0.5;
+
+/// Versión de la regla de [`PageDetections::is_outside_bubble`], con los umbrales que usa.
+/// Entra en la huella de `bubble_seg`.
+pub(crate) const OUTSIDE_BUBBLE_VERSION: &str = "1";
 
 /// Tamaño máximo del recurso. Hay que leerlo con este límite.
 pub const MAX_DETECTIONS_BYTES: u64 = 1024 * 1024;
@@ -155,13 +156,14 @@ impl PageDetections {
         })
     }
 
-    /// Resumen de las cajas de los globos, sin su confianza.
-    pub(crate) fn bubbles_digest(&self) -> Fingerprint {
-        let mut h = FingerprintHasher::new("musubi.pipeline.detected_bubbles");
-        for bbox in self.bubbles() {
-            hash_rect(&mut h, bbox);
-        }
-        h.finish()
+    /// El texto de una región está fuera de todo globo: ninguno la contiene y el
+    /// detector no vio su texto dentro de uno (§6.4). Un texto sin detección, como el de
+    /// una caja hecha a mano, también puede estarlo.
+    pub(crate) fn is_outside_bubble(&self, region: Rect) -> bool {
+        self.container(region).is_none()
+            && self
+                .text_at(region)
+                .is_none_or(|text| text.class != DetectionClass::TextBubble)
     }
 
     /// Bytes del recurso. Las mismas cajas dan siempre los mismos.

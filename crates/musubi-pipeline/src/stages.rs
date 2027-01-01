@@ -3,8 +3,9 @@
 //! Están conectadas `detect` ([`crate::DetectStage`]), `bubble_seg`
 //! ([`crate::BubbleSegStage`]), `panels_order` ([`crate::PanelsOrderStage`]),
 //! `classify` ([`crate::ClassifyStage`]), `ocr` ([`crate::OcrStage`]) y la clasificación
-//! efectiva ([`crate::EffectiveClassificationStage`]). Las demás se conectan entre S3 y
-//! S5. El pipeline les pasa datos del dominio, coordina la ejecución fuera de
+//! efectiva ([`crate::EffectiveClassificationStage`]). `clean` ([`crate::CleanStage`])
+//! existe, pero ningún programa la registra hasta que S4.3 traiga sus rellenos. Las demás
+//! se conectan entre S4 y S5. El pipeline les pasa datos del dominio, coordina la ejecución fuera de
 //! transacción y confirma su resultado en una transacción corta. Los ejecutores
 //! no acceden al [`musubi_store::Project`]: solo calculan y devuelven propuestas
 //! y recursos; el pipeline publica los recursos y aplica los cambios con
@@ -33,13 +34,14 @@ use musubi_domain::stages::AdapterFailure;
 use musubi_domain::stages::ingest::Ingestor;
 use musubi_domain::stages::translation::RemoteAuthorization;
 use musubi_domain::{
-    AssetRef, AssetRole, ChapterContent, Fingerprint, OwnedImage, PageId, SourceLanguage,
+    AssetRef, AssetRole, ChapterContent, Fingerprint, OwnedImage, PageId, RegionId, SourceLanguage,
     StageKind, UnitResult,
 };
 use musubi_ingest::LocalIngestor;
 use musubi_store::{ChapterWriter, PageConflicts, PublishedAsset, SeriesSnapshot, StoreError};
 
 use crate::cancel::CancellationToken;
+use crate::clean::Cleaning;
 use crate::config::PipelineConfig;
 use crate::editorial::SceneReader;
 use crate::editorial::inputs::{Settings, TranslationContext};
@@ -267,6 +269,9 @@ pub struct StageInput<'a> {
     /// efectivas de [`PipelineConfig`]. Solo permite imágenes si la
     /// configuración las adjunta.
     pub authorization: Option<&'a RemoteAuthorization>,
+    /// Qué hacer con cada región de la página. Solo lo recibe `clean`, y es lo mismo que
+    /// entró en la huella de la unidad.
+    pub(crate) cleaning: &'a [(RegionId, Cleaning)],
     pub(crate) images: &'a PageImages,
 }
 

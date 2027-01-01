@@ -63,7 +63,7 @@ La prueba con el binario se hizo antes de los últimos retoques. La salida está
 
 **Pendiente.**
 - S6.4: la comprobación compartida de la exportación final debe exigir que la importación esté completa. S6.5 la prueba.
-- La clave de la unidad `ingest` es solo la huella del archivo original. No incluye el DPI ni la versión del normalizador, porque el DPI no se puede cambiar y una página confirmada no se rehace. Con la regla de 72 DPI de S2.4, el mismo archivo puede dar otro tamaño físico con la misma clave. Se revisará cuando el DPI sea configurable o cuando la limpieza de S4.2 dependa de la escala.
+- La clave de la unidad `ingest` es solo la huella del archivo original. No incluye el DPI ni la versión del normalizador, porque el DPI no se puede cambiar y una página confirmada no se rehace. Con la regla de 72 DPI de S2.4, el mismo archivo puede dar otro tamaño físico con la misma clave. Revisado en S4.2: la limpieza depende de la escala y su huella incluye el tamaño físico de la página, así que la clave de `ingest` no cambia. Se revisará de nuevo si el DPI pasa a ser configurable.
 - Un pánico del decodificador se guarda como imagen dañada.
 - La CLI no muestra el progreso por página, y tras cancelar el informe deja `pages` e `ingest` en `null`.
 - S2.2: decidir la huella del original de una página de PDF, que hoy sería la misma para todo el archivo.

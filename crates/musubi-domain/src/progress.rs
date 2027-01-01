@@ -102,6 +102,12 @@ pub enum UnitResult {
     /// el resultado de combinarla (§5). `Issue::LowKindConfidence` se calcula
     /// al leer a partir de este valor y no se guarda en la región.
     CleaningDoubt(bool),
+    /// Resultado de `bubble_seg` en una región: `true` si ninguna caja `bubble`
+    /// del detector la contiene y el detector no vio su texto dentro de un
+    /// globo. Sin máscara de globo, un tipo que se limpia es un texto suelto si
+    /// es `true` (D11); si es `false`, su globo existe y la máscara falló (§6.4).
+    /// No decide el tipo ni autoriza a limpiar.
+    OutsideBubble(bool),
 }
 
 impl UnitStatus {

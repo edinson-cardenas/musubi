@@ -132,7 +132,7 @@ El pico de memoria con los cuatro abiertos y en uso fue de 673 MiB. Los tiempos 
 - Resuelto en S3.4: qué hacer con una página que la ingesta admite y `detect` no, el tipo inicial al repetir `detect` y la duda entre las dos clases de texto.
 - S3.6: medir con páginas reales el umbral de confianza, las constantes de la máscara y las cajas que abarcan otros textos ya detectados.
 - Una marca casi tapada por el contorno del globo se puede perder con una máscara `Usable`: 38 de unas 3050 en una prueba forzada.
-- Antes de S4.2: una región `Ignore` conserva la máscara automática de su caja anterior y no la recalcula. Sirve para proteger el arte (§6.4), así que hay que decidir si se calcula también para esas regiones o si se protege la caja.
+- Resuelto en [S4.2](sprint-4.md#s42-área-autorizada-y-protección-del-arte), que protege su caja: una región `Ignore` conserva la máscara automática de su caja anterior y no la recalcula. Sirve para proteger el arte (§6.4), así que hay que decidir si se calcula también para esas regiones o si se protege la caja.
 - Los proyectos anteriores a la ingesta con paleta, transparencia o 16 bits fallan en `detect`, y la CLI aconseja repetir la orden aunque no lo resuelve. Hay que decidir si se convierten o se importan de nuevo.
 - La máscara de una caja de 16 Mpx llena de puntos de 1 px ha tardado entre 7 y 87 s con el equipo ocupado por otras compilaciones y no se puede cancelar a mitad. Falta medirla con el equipo libre.
 - Ninguna prueba comprueba el aviso de registro cuando falla la inferencia.
@@ -152,8 +152,8 @@ El pico de memoria con los cuatro abiertos y en uso fue de 673 MiB. Los tiempos 
 - Un globo que no se puede cerrar da una elipse `Provisional`, que no habilita la limpieza. Un fondo complejo no da máscara, salvo que el globo esté cerrado y no haya dudas en los cuellos: entonces es `Provisional`.
 - Sin caja de globo solo vale un recuadro cerrado: ni una viñeta ni la página cuentan.
 - La caja de globo de una región es la que más cubre su texto, con un mínimo del 50 %. A igualdad, la menor. Una región manual sin detección se busca sin caja.
-- La huella de cada unidad incluye las cajas de globo de la página, así que volver a detectar solo repite las máscaras si las cajas cambian.
-- `MissingBubbleMask` y `MissingTextMask` se calculan al leer el proyecto y no se guardan. Aparecen y desaparecen con la máscara o el tipo, también al deshacer. No aparecen mientras la unidad está pendiente, ni si queda una máscara `Usable` anterior con la unidad obsoleta o fallida: S6.4 debe leerlas del resumen y exigir además que `detect` y `bubble_seg` estén vigentes.
+- La huella de cada unidad incluye las cajas de globo de la página, así que volver a detectar solo repite las máscaras si las cajas cambian. Desde [S4.2](sprint-4.md#s42-área-autorizada-y-protección-del-arte) lee además la clase de los textos y se repite si cambia la detección, y también se ejecuta si el editor descartó la máscara, solo para saber si el texto está fuera de un globo.
+- `MissingBubbleMask` y `MissingTextMask` se calculan al leer el proyecto y no se guardan, salvo las que añade `clean` desde S4.2. Aparecen y desaparecen con la máscara o el tipo, también al deshacer. No aparecen mientras la unidad está pendiente, ni si queda una máscara `Usable` anterior con la unidad obsoleta o fallida: S6.4 debe leerlas del resumen y exigir además que `detect` y `bubble_seg` estén vigentes.
 - El contorno de las letras entra en su máscara salvo donde se confunde con el fondo (decisión del usuario del 2026-12-29). Solo es `Usable` sobre un fondo de otro color, sin trama ni dibujo del color del contorno al lado. `TEXT_MASK_VERSION` pasa a 2 y las máscaras automáticas se recalculan.
 - Límites: 16 Mpx y 65 536 px de lado por ventana. Por encima no hay máscara y queda la incidencia.
 

@@ -235,6 +235,10 @@ pub(crate) fn hash_result(h: &mut FingerprintHasher, outputs: &[AssetRef], resul
             h.text("cleaning-doubt");
             hash_bool(h, doubt);
         }
+        UnitResult::OutsideBubble(outside) => {
+            h.text("outside-bubble");
+            hash_bool(h, outside);
+        }
     }
 }
 

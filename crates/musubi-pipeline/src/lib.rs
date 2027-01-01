@@ -29,6 +29,7 @@ mod bubble_seg;
 pub mod cancel;
 mod canonical;
 mod classify;
+mod clean;
 pub mod config;
 mod detect;
 mod detections;
@@ -64,6 +65,7 @@ pub use authorization::AuthorizationHandle;
 pub use bubble_seg::BubbleSegStage;
 pub use cancel::CancellationToken;
 pub use classify::ClassifyStage;
+pub use clean::CleanStage;
 pub use config::{
     ConcurrencyLimits, ConfigError, FontSpec, PipelineConfig, StageSettings, StageVersion,
     TypographyConfig,
@@ -124,8 +126,8 @@ pub use musubi_domain::stages::ingest::{
 };
 pub use musubi_domain::stages::vision::{
     BubbleSegmentInput, BubbleSegmenter, DetectInput, DetectOutput, Detection, DetectionClass,
-    Detector, InvalidVisionInput, MaskProposal, OcrEngine, OcrInput, OcrOutput, PanelDetector,
-    RegionClassifier, TextMaskInput, VisionError,
+    Detector, InpaintInput, InpaintOutput, Inpainter, InvalidVisionInput, MaskProposal, OcrEngine,
+    OcrInput, OcrOutput, PanelDetector, RegionClassifier, TextMaskInput, VisionError,
 };
 pub use musubi_domain::{
     AssetRole, AutomaticProvenance, BackgroundTreatment, ChapterId, Confidence, CulturalNote,

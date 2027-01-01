@@ -3,6 +3,7 @@
 
 mod bubble;
 mod classify;
+mod clean;
 mod constants;
 mod detections;
 mod detector;

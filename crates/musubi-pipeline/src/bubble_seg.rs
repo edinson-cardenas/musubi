@@ -1,16 +1,19 @@
 //! Etapa `bubble_seg` (§5, §6.4): máscara del interior del globo de cada región.
 //!
 //! Lee la imagen, la caja efectiva, la máscara de texto vigente, las cajas de las
-//! demás regiones y los globos que encontró `detect`. Una región sin máscara de
-//! globo apta que habría que limpiar tiene la incidencia `MissingBubbleMask`, que
-//! no se guarda: se calcula al leer (`issues.rs`).
+//! demás regiones y los globos y la clase de los textos que encontró `detect`.
+//!
+//! El resultado de la unidad, [`UnitResult::OutsideBubble`], dice si el texto está fuera
+//! de todo globo. Con él, `issues.rs` distingue un texto suelto de un globo cuya máscara
+//! falló, que tiene la incidencia `MissingBubbleMask`. Sin una detección vigente de la
+//! página no se sabe, y cuenta como que puede estar en un globo.
 
 use std::sync::Arc;
 
 use musubi_domain::stages::vision::{BubbleSegmentInput, BubbleSegmenter};
-use musubi_domain::{Rect, RegionId, StageKind, UnitScope};
+use musubi_domain::{Rect, RegionId, StageKind, UnitResult, UnitScope};
 
-use crate::fingerprint::{skips_bubble_mask, text_boxes};
+use crate::fingerprint::{skips_bubble_mask, skips_bubble_seg, text_boxes};
 use crate::region_input::{page_detections, read_mask, region_of, stage_error};
 use crate::region_mask::{MaskField, RegionMask};
 use crate::stages::{StageDriver, StageError, StageInput, StageOutcome};
@@ -37,21 +40,28 @@ impl BubbleSegStage {
         region_id: RegionId,
     ) -> Result<RegionMask, StageError> {
         let (page, region) = region_of(input, region_id)?;
-        if skips_bubble_mask(region) {
+        if skips_bubble_seg(region) {
             return Ok(RegionMask::skipped(region_id, MaskField::Bubble));
         }
+        let region_bbox = region.geometry().value().bbox();
+        let found = page_detections(input, page)?;
+        let is_outside = found
+            .as_ref()
+            .is_some_and(|found| found.is_outside_bubble(region_bbox));
+        let result = UnitResult::OutsideBubble(is_outside);
+        if skips_bubble_mask(region) {
+            return Ok(RegionMask::kept(region_id, MaskField::Bubble).with_result(result));
+        }
+        let container = found.and_then(|found| found.container(region_bbox));
         let page_id = page.page.id();
         let image = input.page_image(page_id)?;
-        let region_bbox = region.geometry().value().bbox();
-        let container =
-            page_detections(input, page)?.and_then(|found| found.container(region_bbox));
         let text_mask = read_mask(input, region.text_mask(), image.size())?;
         let others: Vec<Rect> = text_boxes(page)
             .filter(|(other, _)| *other != region_id)
             .map(|(_, bbox)| bbox)
             .collect();
         input.check_cancelled()?;
-        let found = self
+        let mask = self
             .segmenter
             .segment(&BubbleSegmentInput {
                 page_id,
@@ -64,7 +74,8 @@ impl BubbleSegStage {
             })
             .map_err(stage_error)?;
         input.check_cancelled()?;
-        RegionMask::new(region, MaskField::Bubble, found.as_ref(), image.size())
+        let mask = RegionMask::new(region, MaskField::Bubble, mask.as_ref(), image.size())?;
+        Ok(mask.with_result(result))
     }
 }
 

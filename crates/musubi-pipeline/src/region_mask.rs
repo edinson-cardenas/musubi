@@ -4,7 +4,7 @@
 use musubi_domain::stages::vision::MaskProposal;
 use musubi_domain::{
     AssetRef, AssetRole, AutomaticProvenance, Confidence, MaskExtent, MaskQuality, MaskRef,
-    PixelSize, Proposal, RegionId, TextRegion,
+    PixelSize, Proposal, RegionId, TextRegion, UnitResult,
 };
 use musubi_store::{ChapterWriter, PublishedAsset, StoreError};
 
@@ -32,11 +32,14 @@ pub(crate) struct RegionMask {
     region: RegionId,
     field: MaskField,
     mask: MaskOutcome,
+    result: UnitResult,
 }
 
 enum MaskOutcome {
     /// La región no la necesita o la decidió el editor: no cambia nada.
     Skipped,
+    /// La decidió el editor, pero la unidad tiene un resultado propio.
+    Kept,
     /// No hay una máscara utilizable.
     Missing,
     Found {
@@ -53,7 +56,23 @@ impl RegionMask {
             region,
             field,
             mask: MaskOutcome::Skipped,
+            result: UnitResult::None,
         }
+    }
+
+    /// No cambia la máscara, que decidió el editor.
+    pub(crate) const fn kept(region: RegionId, field: MaskField) -> Self {
+        Self {
+            region,
+            field,
+            mask: MaskOutcome::Kept,
+            result: UnitResult::None,
+        }
+    }
+
+    pub(crate) const fn with_result(mut self, result: UnitResult) -> Self {
+        self.result = result;
+        self
     }
 
     /// Lo que devolvió el adaptador, si es de la página de la región. Una
@@ -93,6 +112,7 @@ impl RegionMask {
             region: region.id(),
             field,
             mask,
+            result: UnitResult::None,
         })
     }
 }
@@ -101,8 +121,12 @@ impl StageOutcome for RegionMask {
     fn produced_assets(&self) -> Vec<ProducedAsset> {
         match &self.mask {
             MaskOutcome::Found { png, .. } => vec![png.clone()],
-            MaskOutcome::Skipped | MaskOutcome::Missing => Vec::new(),
+            MaskOutcome::Skipped | MaskOutcome::Kept | MaskOutcome::Missing => Vec::new(),
         }
+    }
+
+    fn result(&self) -> UnitResult {
+        self.result
     }
 
     fn is_skipped(&self) -> bool {
@@ -115,7 +139,7 @@ impl StageOutcome for RegionMask {
         published: &[PublishedAsset],
     ) -> Result<(), StoreError> {
         let proposal = match (&self.mask, published) {
-            (MaskOutcome::Skipped, _) => return Ok(()),
+            (MaskOutcome::Skipped | MaskOutcome::Kept, _) => return Ok(()),
             (MaskOutcome::Missing, _) => None,
             (
                 MaskOutcome::Found {
