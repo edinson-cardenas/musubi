@@ -236,7 +236,7 @@ fn area_of(rect: PixelRect) -> Area {
     }
 }
 
-fn whole(page: PixelSize) -> Area {
+pub(crate) fn whole(page: PixelSize) -> Area {
     Area {
         left: 0,
         top: 0,
@@ -246,20 +246,20 @@ fn whole(page: PixelSize) -> Area {
 }
 
 /// Índices, en un búfer que ocupa `outer`, de la fila `y` de `inner`, que cabe en él.
-fn row(outer: Area, y: usize, inner: Area) -> std::ops::Range<usize> {
+pub(crate) fn row(outer: Area, y: usize, inner: Area) -> std::ops::Range<usize> {
     let start = (y - outer.top) * outer.width();
     start + inner.left - outer.left..start + inner.right - outer.left
 }
 
 /// Máscara con su sitio en la página.
 #[derive(Clone, Copy)]
-struct Plane<'a> {
+pub(crate) struct Plane<'a> {
     area: Area,
     bits: &'a [bool],
 }
 
 impl<'a> Plane<'a> {
-    fn new(mask: &'a MaskBitmap, page: PixelSize) -> Result<Self, VisionError> {
+    pub(crate) fn new(mask: &'a MaskBitmap, page: PixelSize) -> Result<Self, VisionError> {
         check_mask(mask, page)?;
         let area = match mask.extent() {
             MaskExtent::FullPage => whole(page),
@@ -270,7 +270,7 @@ impl<'a> Plane<'a> {
     }
 
     /// Lo que ocupan sus píxeles en la página.
-    fn occupied(self) -> Option<Area> {
+    pub(crate) fn occupied(self) -> Option<Area> {
         let found = bounds(self.bits, (self.area.width(), self.area.height()))?;
         Some(Area {
             left: self.area.left + found.left,
@@ -283,6 +283,25 @@ impl<'a> Plane<'a> {
     /// La fila `y` de `area`, que cabe en la máscara.
     fn row(self, y: usize, area: Area) -> &'a [bool] {
         &self.bits[row(self.area, y, area)]
+    }
+
+    /// Los píxeles marcados de `area`, que cabe en la máscara, por filas.
+    pub(crate) fn points(self, area: Area) -> impl Iterator<Item = (usize, usize)> + 'a {
+        (area.top..area.bottom).flat_map(move |y| {
+            let pixels = (area.left..area.right).zip(self.row(y, area));
+            pixels.filter_map(move |(x, &set)| set.then_some((x, y)))
+        })
+    }
+
+    /// Sus píxeles en un búfer que ocupa `target`.
+    pub(crate) fn within(self, target: Area) -> Vec<bool> {
+        let mut bits = vec![false; target.area()];
+        if let Some(shared) = self.area.intersection(target) {
+            for y in shared.top..shared.bottom {
+                bits[row(target, y, shared)].copy_from_slice(self.row(y, shared));
+            }
+        }
+        bits
     }
 
     /// Añade sus píxeles a un búfer que ocupa `target`.

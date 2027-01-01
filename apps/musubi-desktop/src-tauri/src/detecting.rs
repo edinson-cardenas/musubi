@@ -69,7 +69,9 @@ fn detect_with(
 ) -> Report {
     let run = || {
         let mut project = open_project(directory)?;
-        let mut options = RunOptions::local_only();
+        // Limpiar no es detectar, y la pantalla no sabría contarlo (§6.9).
+        let until = Some(StageKind::EffectiveClassification);
+        let mut options = RunOptions::local_only().between(None, until);
         options.cancel = cancel.clone();
         let counter = Mutex::new(Counter::default());
         let progress = CallbackProgress(|event: ProgressEvent| {

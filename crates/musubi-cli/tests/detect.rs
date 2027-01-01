@@ -28,6 +28,7 @@ const PAGE_SIZE: (u32, u32) = (440, 760);
 const PAGE_FILE: &str = "pagina-privada.png";
 const LIBRARY: &str = "models/downloads/onnxruntime.dll";
 const MODEL: &str = "models/downloads/comic-detector";
+const FILL_MODEL: &str = "models/downloads/lama-manga";
 const JAPANESE_FILES: [&str; 4] = [
     "models/downloads/manga-ocr-encoder",
     "models/downloads/manga-ocr-cross-kv",
@@ -110,7 +111,7 @@ fn top(region: &TextRegion) -> f32 {
 /// Raíz del repositorio, con los recursos instalados.
 fn repository() -> PathBuf {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    for file in [LIBRARY, MODEL]
+    for file in [LIBRARY, MODEL, FILL_MODEL]
         .into_iter()
         .chain(JAPANESE_FILES)
         .chain(ENGLISH_FILES)
@@ -510,7 +511,11 @@ fn panels_are_ordered_and_bubbles_are_classified() {
     );
     run(
         with(desk.resume(), &["--from", "effective_classification"]),
-        &["effective_classification: 2 procesadas\n"],
+        // Los globos son lisos: tampoco hace falta el modelo de relleno.
+        &[
+            "effective_classification: 2 procesadas\n",
+            "clean: 1 procesada\n",
+        ],
     );
     let shown = inspect(&desk);
     for expected in [
@@ -579,6 +584,7 @@ fn panels_are_ordered_and_bubbles_are_classified() {
     let nothing_left = [
         "panels_order: 1 vigente\n",
         "effective_classification: 2 vigentes\n",
+        "clean: 1 vigente\n",
     ];
     run(desk.resume(), &nothing_left);
 }

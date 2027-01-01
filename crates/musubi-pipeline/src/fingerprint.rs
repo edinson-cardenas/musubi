@@ -53,7 +53,7 @@
 //!   píxeles (§5). Para las demás etapas, una dependencia no vigente está
 //!   ausente.
 //! * `clean` lleva lo que decide de cada región (`Planner::cleaning`), que es lo mismo
-//!   que recibe su ejecutor.
+//!   que recibe su ejecutor, y los ajustes y la identidad del relleno.
 //! * `translate` lee el `max_chars` guardado de cada región de su lote,
 //!   aunque el presupuesto esté obsoleto: un cambio de geometría, máscaras o
 //!   tipografía no lo invalida hasta que el valor recalculado es otro
@@ -1145,6 +1145,9 @@ impl<'a> Planner<'a> {
     }
 
     fn hash_clean(&self, h: &mut FingerprintHasher, page: &PageContent) {
+        h.text("inpainter");
+        h.text(self.config.inpainter());
+        h.text(&self.config.inpaint().uniform_percent().to_string());
         hash_page_image(h, page);
         // El orden de aplicación es el de los comandos persistidos (§4.4).
         for patch in &self.content.patches {

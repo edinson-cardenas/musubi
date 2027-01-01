@@ -10,7 +10,9 @@ use std::{
 };
 
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
-use musubi_vision::{CheckError, Model, Provider, Runtime, comic_detector, manga_ocr, paddle_ocr};
+use musubi_vision::{
+    CheckError, Model, Provider, Runtime, comic_detector, lama_manga, manga_ocr, paddle_ocr,
+};
 
 fn main() -> ExitCode {
     let args = Command::new("vision_models")
@@ -117,7 +119,11 @@ fn run(args: &ArgMatches) -> Result<(), Box<dyn Error>> {
     let path = models.join("paddle-ocr-recognizer");
     let recognizer = paddle_ocr::open_recognizer(&runtime, &path, provider)?;
     let check = paddle_ocr::check_recognizer;
-    report(&recognizer, start.elapsed(), runs, check)
+    report(&recognizer, start.elapsed(), runs, check)?;
+
+    let start = Instant::now();
+    let inpainting = lama_manga::open(&runtime, &models.join("lama-manga"), provider)?;
+    report(&inpainting, start.elapsed(), runs, lama_manga::check)
 }
 
 /// El tiempo de cada caso incluye preparar sus entradas.

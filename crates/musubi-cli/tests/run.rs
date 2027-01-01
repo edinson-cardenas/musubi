@@ -520,6 +520,64 @@ fn each_model_failure_has_its_code_and_its_advice() {
     }
 }
 
+/// El relleno solo necesita su modelo en algunas páginas: se dice en cuántas, y las demás
+/// se limpian.
+#[test]
+fn the_pages_that_need_the_fill_model_are_counted_and_the_others_are_cleaned() {
+    let missing = Arc::new(AtomicUsize::new(1));
+    let mut workspace = Workspace::new();
+    workspace.stages.push(StageKind::Clean);
+    workspace.model_failure = Some(ModelFailure::new(ModelFailureKind::NotInstalled, "causa"));
+    let left = Arc::clone(&missing);
+    workspace.before = Arc::new(move |input| {
+        let needs_model = input.unit.stage == StageKind::Clean
+            && left
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                    left.checked_sub(1)
+                })
+                .is_ok();
+        if needs_model {
+            Err(StageError::ModelUnavailable)
+        } else {
+            Ok(())
+        }
+    });
+    let report = |arguments| with_path(arguments, "--report", workspace.path("informe.json"));
+    let advice = "el modelo de relleno: causa. Hazlo en la carpeta de Musubi, no en la del \
+                  capítulo, y repite";
+
+    let output = workspace.musubi(&report(workspace.create()));
+    assert_eq!((output.code, output.err.as_str()), (0, ""));
+    let shown = "clean: 2 procesadas, 1 a la espera de su modelo\n";
+    assert!(output.out.contains(shown), "{output:?}");
+    let explained = format!("1 página no se limpió porque necesita {advice}");
+    assert!(output.out.contains(&explained), "{output:?}");
+    assert_eq!(workspace.report()["result"], "completed");
+    assert_eq!(workspace.report()["units"]["model_unavailable"], 1);
+    workspace.take_log();
+
+    // Es un error si se pide la etapa.
+    missing.store(1, Ordering::SeqCst);
+    let until = with(report(workspace.resume()), &["--until", "clean"]);
+    let output = workspace.musubi(&until);
+    assert_eq!(output.code, 1);
+    assert!(output.err.starts_with(&explained), "{output:?}");
+    assert_eq!(workspace.report()["result"], "model_unavailable");
+
+    // Con el modelo solo queda esa.
+    let output = workspace.musubi(&until);
+    assert_eq!((output.code, output.err.as_str()), (0, ""));
+    assert_eq!(count(&workspace.take_log(), StageKind::Clean), 1);
+
+    // En las tres.
+    missing.store(PAGES, Ordering::SeqCst);
+    let mut create = workspace.create();
+    create[2] = workspace.path("otro.musubi").into();
+    let output = workspace.musubi(&create);
+    let explained = format!("3 páginas no se limpiaron porque necesitan {advice}");
+    assert!(output.out.contains(&explained), "{output:?}");
+}
+
 #[test]
 fn an_input_that_does_not_match_leaves_the_project_as_it_was() {
     let workspace = Workspace::new();
@@ -571,7 +629,7 @@ fn the_report_and_the_messages_contain_nothing_private() {
     let report = workspace.report();
     assert_eq!(report["format_version"], 1);
     let unavailable = report["unavailable_stages"].as_array().unwrap();
-    assert!(unavailable.contains(&"clean".into()));
+    assert!(unavailable.contains(&"bible".into()));
     assert!(!unavailable.contains(&"ocr".into()));
 
     // Tampoco al fallar la importación, una unidad o todas a la vez.

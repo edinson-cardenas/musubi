@@ -10,6 +10,9 @@
 //! - [`MangaOcr`]: adaptador de esos tres modelos, con carga diferida.
 //! - [`paddle_ocr`]: detector de líneas y reconocedor de inglés.
 //! - [`PaddleOcr`]: adaptador de esos dos modelos, con carga diferida.
+//! - [`lama_manga`]: relleno de tramas y dibujo.
+//! - [`HybridInpainter`]: rellenos plano y de degradado, y adaptador de ese modelo, con
+//!   carga diferida.
 //! - [`detector`]: adaptador del dominio, con carga diferida y máscara de texto.
 //! - [`ClassicBubbleSegmenter`]: interior de los globos, sin modelo.
 //! - [`ClassicPanelDetector`]: viñetas, sin modelo.
@@ -29,6 +32,7 @@
 pub mod comic_detector;
 pub mod detector;
 pub mod identity;
+pub mod lama_manga;
 pub mod manga_ocr;
 pub mod paddle_ocr;
 
@@ -38,6 +42,7 @@ mod classify;
 mod clean;
 mod detections;
 mod english;
+mod inpaint;
 mod known;
 mod lazy;
 mod model;
@@ -64,6 +69,7 @@ pub use clean::{
 };
 pub use detector::ComicTextDetector;
 pub use english::{PaddleOcr, PaddleOcrFiles};
+pub use inpaint::{HybridInpainter, InpaintSettings, InvalidUniformPercent};
 pub use known::{CheckError, Mismatch};
 pub use lazy::{InferenceConfig, LoadError, default_threads};
 pub use model::{Model, ModelError, ModelSpec};

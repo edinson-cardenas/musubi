@@ -232,6 +232,7 @@ fn an_approved_element_stays_in_the_queue_while_something_blocks_it() {
         Issue::LayoutCollision,
         Issue::MissingGlyph,
         Issue::ProtectedArtOverlap,
+        Issue::InpaintFailed,
         Issue::NoSfxAnchor,
         Issue::NoteConflict,
     ] {

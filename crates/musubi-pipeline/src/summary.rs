@@ -533,6 +533,7 @@ fn blocks_publication(issue: Issue, approved: bool, region: Option<&TextRegion>)
         Issue::MissingBubbleMask
         | Issue::MissingTextMask
         | Issue::ProtectedArtOverlap
+        | Issue::InpaintFailed
         | Issue::NoSfxAnchor
         | Issue::Overflow
         | Issue::MissingGlyph

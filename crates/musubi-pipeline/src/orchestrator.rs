@@ -62,7 +62,9 @@ use crate::effective_classification::EffectiveClassificationStage;
 use crate::fingerprint::{STAGE_ORDER, compute_plan};
 use crate::import::check_no_missing_pages;
 use crate::interval::check_options;
-use crate::models::{InstalledDetect, InstalledOcr, ModelFailure, ModelFiles, ModelFolder};
+use crate::models::{
+    InstalledClean, InstalledDetect, InstalledOcr, ModelFailure, ModelFiles, ModelFolder,
+};
 use crate::panels_order::PanelsOrderStage;
 use crate::progress::ProgressSink;
 use crate::report::RunReport;
@@ -224,21 +226,25 @@ impl Orchestrator {
         self
     }
 
-    /// Registra `detect`, con los ajustes de esta configuración, y `ocr`, con un lector
-    /// por idioma, todos con los modelos instalados.
+    /// Registra `detect` y `clean`, con los ajustes de esta configuración, y `ocr`, con un
+    /// lector por idioma, todos con los modelos instalados.
     ///
     /// No abre los archivos ni comprueba que estén: si faltan o no sirven los que
     /// necesita una unidad, termina en [`crate::UnitOutcome::ModelUnavailable`] y
-    /// [`Self::model_failure`] dice por qué. Los del lector de otro idioma no afectan.
+    /// [`Self::model_failure`] dice por qué. Los del lector de otro idioma no afectan, y el
+    /// del relleno, solo a las páginas que lo necesitan.
     pub fn register_models(&mut self, files: ModelFiles) -> &mut Self {
         let ModelFiles {
             library,
             detector,
+            inpainter,
             ocr,
         } = files;
         let inference = InferenceConfig::new(library);
         let detect = InstalledDetect::new(inference.clone(), detector, *self.config.detection());
+        let clean = InstalledClean::new(inference.clone(), inpainter, *self.config.inpaint());
         self.register(detect)
+            .register(clean)
             .register(InstalledOcr::new(inference, ocr))
     }
 

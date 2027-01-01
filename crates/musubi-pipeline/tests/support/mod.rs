@@ -94,6 +94,7 @@ pub fn model_files(folder: &Path) -> ModelFiles {
     ModelFiles {
         library: folder.join(LIBRARY),
         detector: folder.join("comic-detector"),
+        inpainter: folder.join("lama-manga"),
         ocr: OcrFiles {
             japanese: MangaOcrFiles {
                 encoder,
@@ -113,7 +114,7 @@ pub fn model_files(folder: &Path) -> ModelFiles {
 /// Los modelos instalados en el repositorio. Falla si falta alguno.
 pub fn installed_models() -> ModelFiles {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/downloads");
-    for name in [LIBRARY, "comic-detector"]
+    for name in [LIBRARY, "comic-detector", "lama-manga"]
         .iter()
         .chain(&JAPANESE_FILES)
         .chain(&ENGLISH_FILES)

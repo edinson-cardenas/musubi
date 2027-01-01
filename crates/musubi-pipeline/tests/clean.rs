@@ -11,8 +11,8 @@ use musubi_domain::stages::vision::{
 use musubi_domain::{Issue, MaskBitmap, OwnedImage, PixelFormat, PixelPoint, PixelRect, Review};
 use musubi_pipeline::{
     BubbleSegStage, ClassifyStage, CleanStage, DetectStage, EditedMask, EditorialCommand,
-    EffectiveClassificationStage, FieldEdit, OptionalFieldEdit, ProjectSummary, QueueTarget,
-    RegionEdit, ReviewTarget,
+    EffectiveClassificationStage, FieldEdit, InpaintSettings, OptionalFieldEdit, ProjectSummary,
+    QueueTarget, RegionEdit, ReviewTarget,
 };
 use musubi_store::CheckDepth;
 use support::*;
@@ -44,6 +44,7 @@ const PROVISIONAL: MaskQuality = MaskQuality::Provisional;
 const TEXT_MISSING: &[Issue] = &[Issue::MissingTextMask];
 const BUBBLE_MISSING: &[Issue] = &[Issue::MissingBubbleMask];
 const OVERLAP: &[Issue] = &[Issue::ProtectedArtOverlap];
+const FAILED: &[Issue] = &[Issue::InpaintFailed];
 
 fn boxed([x, y, width, height]: Box4) -> Rect {
     rect(x as f32, y as f32, width as f32, height as f32)
@@ -164,6 +165,11 @@ struct Vision {
     inpainted: AtomicUsize,
     /// Lo que devuelve el relleno en lugar de pintar.
     failure: Mutex<Option<fn() -> VisionError>>,
+    /// Si no están vacíos, solo falla con las letras de estas cajas o en estas páginas.
+    broken: Mutex<Vec<Box4>>,
+    broken_pages: Mutex<Vec<PageId>>,
+    /// Globo y letras que recibió cada relleno.
+    received: Mutex<Vec<[MaskBitmap; 2]>>,
     /// Ocurre durante el relleno que hace ese número, desde 1.
     during: Mutex<Option<(usize, Hook)>>,
     format: Mutex<Option<PixelFormat>>,
@@ -173,6 +179,10 @@ impl Vision {
     fn text(&self, bbox: Rect) -> Option<Text> {
         let texts = self.texts.lock().unwrap();
         texts.iter().find(|text| boxed(text.bbox) == bbox).cloned()
+    }
+
+    fn fail_with(&self, failure: fn() -> VisionError) {
+        *self.failure.lock().unwrap() = Some(failure);
     }
 
     /// Cambia lo que se encuentra de un texto.
@@ -261,13 +271,30 @@ impl Inpainter for Vision {
         if let Some((_, hook)) = hook {
             hook();
         }
-        if let Some(failure) = *self.failure.lock().unwrap() {
-            return Err(failure());
-        }
+        let bubble = input.bubble.expect("solo se limpia dentro de un globo");
+        let masks = [bubble, input.text].map(Clone::clone);
+        self.received.lock().unwrap().push(masks);
         let MaskExtent::Crop(area) = input.authorized.extent() else {
             panic!("el área va recortada");
         };
         let (origin, size) = (area.origin(), area.size());
+        if let Some(failure) = *self.failure.lock().unwrap() {
+            let (broken, pages) = (
+                self.broken.lock().unwrap(),
+                self.broken_pages.lock().unwrap(),
+            );
+            let is_broken = broken.iter().any(|bbox| {
+                let [x, y, width, height] = letters(*bbox);
+                let grown = [width, height].map(|side| side + 2 * MARGIN);
+                (origin.x + MARGIN, origin.y + MARGIN) == (x, y)
+                    && [size.width(), size.height()] == grown
+            });
+            if (broken.is_empty() || is_broken)
+                && (pages.is_empty() || pages.contains(&input.page_id))
+            {
+                return Err(failure());
+            }
+        }
         let (left, top) = (origin.x.saturating_sub(30), origin.y.saturating_sub(30));
         let right = (origin.x + size.width() + 30).min(WIDTH);
         let bottom = (origin.y + size.height() + 30).min(HEIGHT);
@@ -1230,6 +1257,31 @@ fn the_key_has_the_version_of_the_algorithm() {
     let report = desk.run();
     assert_eq!(report.executed, 1);
     assert_eq!(desk.clean().outputs, art);
+
+    // Ni con otro umbral ni con otro relleno vale lo que ya se hizo. Lo demás no se repite.
+    let plan = |desk: &Desk| key_map(&desk.orchestrator().plan(&desk.project).unwrap());
+    assert_eq!(desk.config.inpaint().uniform_percent(), 92);
+    assert_eq!(
+        desk.config.inpainter(),
+        musubi_vision::lama_manga::identity()
+    );
+    let changes: [fn(&mut PipelineConfig); 2] = [
+        |config| {
+            config.set_inpaint(InpaintSettings::new(93).unwrap());
+        },
+        |config| {
+            config.set_inpainter("otro");
+        },
+    ];
+    for change in changes {
+        let before = plan(&desk);
+        change(&mut desk.config);
+        let report = desk.run();
+        assert_eq!(report.executed, 1);
+        assert_eq!(desk.outcome(&report), Some(UnitOutcome::Executed));
+        let changed = changed_keys(&before, &plan(&desk));
+        assert!(changed.iter().all(|key| key.stage >= StageKind::Clean));
+    }
 }
 
 /// Sin nada que limpiar, la escena se compone sobre la imagen de origen.
@@ -1261,7 +1313,7 @@ fn without_art_the_scene_depends_on_the_source_image() {
 // Interrupciones
 
 #[test]
-fn a_cancelled_or_failed_fill_publishes_no_art() {
+fn without_any_fill_no_art_is_published() {
     let texts = [speech(SPEECH, BUBBLE), speech(OTHER_SPEECH, OTHER_BUBBLE)];
     let new = || Desk::new(PixelFormat::Gray8, &[BUBBLE, OTHER_BUBBLE], &texts);
     for at in [1, 2] {
@@ -1279,33 +1331,154 @@ fn a_cancelled_or_failed_fill_publishes_no_art() {
         desk.assert_art(&[CLEANED, OTHER_CLEANED], &[]);
     }
 
-    let mut desk = new();
-    *desk.vision.failure.lock().unwrap() = Some(|| VisionError::Inference(AdapterFailure::Runtime));
-    assert_eq!(desk.run().failed, 1);
-    let unit = desk.clean();
-    assert_eq!(
-        (unit.state.status, unit.outputs),
-        (UnitStatus::Failed, vec![])
-    );
-    *desk.vision.failure.lock().unwrap() = None;
+    // Ni con un error ni con un relleno en otro formato.
+    for format in [None, Some(PixelFormat::Rgb8)] {
+        let mut desk = new();
+        *desk.vision.format.lock().unwrap() = format;
+        if format.is_none() {
+            desk.vision.fail_with(RUNTIME);
+        }
+        assert_eq!(desk.run().failed, 0);
+        desk.assert_untouched();
+        for bbox in [SPEECH, OTHER_SPEECH] {
+            assert_eq!(desk.issues(desk.at(bbox).id()), FAILED);
+        }
+    }
+}
 
-    // Un relleno en otro formato tampoco vale.
-    *desk.vision.format.lock().unwrap() = Some(PixelFormat::Rgb8);
-    assert_eq!(desk.run().failed, 1);
-    assert_eq!(desk.clean().outputs, []);
-    *desk.vision.format.lock().unwrap() = None;
+const RUNTIME: fn() -> VisionError = || VisionError::Inference(AdapterFailure::Runtime);
+
+/// La región que falla conserva todos sus píxeles, también los que cubriría el área de una
+/// vecina, se rellene antes o después. Las demás se limpian.
+#[test]
+fn a_failed_fill_keeps_its_region_and_cleans_the_others() {
+    const ABOVE: Box4 = [60, 30, 70, 60];
+    let crossing = (letters(ABOVE), BUBBLE);
+    let mut texts = [ABOVE, SPEECH].map(|bbox| speech(bbox, BUBBLE)).to_vec();
+    texts.push(speech(OTHER_SPEECH, OTHER_BUBBLE));
+    for format in [PixelFormat::Gray8, PixelFormat::Rgb8] {
+        for (broken, neighbour, cleaned) in [(ABOVE, SPEECH, CLEANED), (SPEECH, ABOVE, crossing)] {
+            let mut desk = Desk::new(format, &[BUBBLE, OTHER_BUBBLE], &texts);
+            desk.vision.fail_with(RUNTIME);
+            desk.vision.broken.lock().unwrap().push(broken);
+            let report = desk.run();
+            assert_eq!(desk.outcome(&report), Some(UnitOutcome::Executed));
+            let kept = Zone::Letters(letters(broken));
+            desk.assert_art(&[cleaned, OTHER_CLEANED], &[kept]);
+            assert_eq!(desk.issues(desk.at(broken).id()), FAILED);
+            assert_eq!(desk.issues(desk.at(neighbour).id()), OVERLAP);
+            assert_eq!(desk.issues(desk.at(OTHER_SPEECH).id()), []);
+            // Está vigente: no se repite sola (§5).
+            desk.assert_nothing_left();
+
+            // Cuando se repite y sale bien, no queda nada de aquello. Antes de repetirla ya no
+            // se muestra: se refiere a un arte que no vale.
+            *desk.vision.failure.lock().unwrap() = None;
+            desk.config
+                .set_version(StageVersion::new(StageKind::Clean, "otra", "", "", ""));
+            assert_eq!(desk.issues(desk.at(broken).id()), []);
+            desk.run();
+            desk.assert_art(&[CLEANED, crossing, OTHER_CLEANED], &[]);
+            for bbox in [ABOVE, SPEECH, OTHER_SPEECH] {
+                assert_eq!(desk.issues(desk.at(bbox).id()), []);
+            }
+        }
+    }
+}
+
+/// Corregir la máscara retira la incidencia y repite el relleno.
+#[test]
+fn a_corrected_region_is_filled_again() {
+    let mut desk = Desk::new(PixelFormat::Gray8, &[BUBBLE], &[speech(SPEECH, BUBBLE)]);
+    desk.vision.fail_with(RUNTIME);
     desk.run();
-    desk.assert_art(&[CLEANED, OTHER_CLEANED], &[]);
+    let id = desk.at(SPEECH).id();
+    assert_eq!(desk.issues(id), FAILED);
+    *desk.vision.failure.lock().unwrap() = None;
+    desk.assert_nothing_left();
+    let painted = desk.painted(letters(SPEECH), true);
+    desk.edit(id, RegionEdit::TextMask(painted));
+    desk.run();
+    desk.assert_art(&[CLEANED], &[]);
+    assert_eq!(desk.issues(id), []);
+}
 
-    // Que falte el modelo no es un fallo de la página.
-    let mut desk = new();
-    *desk.vision.failure.lock().unwrap() = Some(|| VisionError::ModelUnavailable);
+/// El texto de la que falla tapa toda el área de la otra: no queda nada limpio que guardar.
+#[test]
+fn a_failure_that_covers_the_other_region_leaves_no_art() {
+    let mut inside = speech(OTHER_SPEECH, BUBBLE);
+    inside.bbox = [50, 45, 40, 30];
+    inside.text = Some(([60, 55, 10, 8], USABLE));
+    let desk_texts = [speech(SPEECH, BUBBLE), inside];
+    let mut desk = Desk::new(PixelFormat::Gray8, &[BUBBLE], &desk_texts);
+    desk.vision.fail_with(RUNTIME);
+    desk.vision.broken.lock().unwrap().push(SPEECH);
+    assert_eq!(desk.run().failed, 0);
+    assert_eq!(desk.vision.inpainted.load(Ordering::SeqCst), 2);
+    desk.assert_untouched();
+    assert_eq!(desk.issues(desk.at(SPEECH).id()), FAILED);
+    assert_eq!(desk.issues(desk.at([50, 45, 40, 30]).id()), OVERLAP);
+}
+
+/// El modelo solo se echa en falta en la página que lo necesita, que no se publica a medias
+/// ni se intenta dos veces. Las demás se limpian, también las que van después.
+#[test]
+fn a_missing_model_only_stops_the_page_that_needs_it() {
+    let texts = [speech(SPEECH, BUBBLE), speech(OTHER_SPEECH, OTHER_BUBBLE)];
+    let bubbles = [BUBBLE, OTHER_BUBBLE];
+    let mut desk = Desk::imported(3, PixelFormat::Gray8, None, &bubbles, &texts);
+    let pages = desk.project.load().unwrap().0.pages;
+    let pages: Vec<_> = pages.iter().map(|page| page.page.id()).collect();
+    desk.vision.fail_with(|| VisionError::ModelUnavailable);
+    desk.vision.broken.lock().unwrap().push(OTHER_SPEECH);
+    desk.vision.broken_pages.lock().unwrap().push(pages[0]);
     let report = desk.run();
+    assert_eq!((report.failed, report.model_unavailable), (0, 1));
     assert_eq!(desk.outcome(&report), Some(UnitOutcome::ModelUnavailable));
-    assert_eq!(
-        desk.unit(StageKind::Clean, UnitScope::Page(desk.page)),
-        None
-    );
+    let scope = UnitScope::Page(desk.page);
+    assert_eq!(desk.unit(StageKind::Clean, scope), None);
+    assert_eq!(desk.issues(desk.at(OTHER_SPEECH).id()), []);
+    assert_eq!(desk.vision.inpainted.load(Ordering::SeqCst), 6);
+    for page in &pages[1..] {
+        desk.page = *page;
+        desk.assert_art(&[CLEANED, OTHER_CLEANED], &[]);
+    }
+
+    // Con el modelo, solo falta esa.
+    *desk.vision.failure.lock().unwrap() = None;
+    assert_eq!(desk.run().executed, 1);
+    desk.page = pages[0];
+    desk.assert_art(&[CLEANED, OTHER_CLEANED], &[]);
+}
+
+/// El relleno sabe qué es letra en toda la página, también la que se protege y la de una
+/// máscara poco fiable, y cuál es el globo de la región.
+#[test]
+fn the_fill_receives_its_bubble_and_every_text_of_the_page() {
+    let provisional = Text {
+        text: Some((letters(SOUND), PROVISIONAL)),
+        ..free(SOUND, RegionKind::SfxFloating)
+    };
+    const SIGN: Box4 = [160, 20, 60, 40];
+    let texts = [
+        speech(SPEECH, BUBBLE),
+        speech(OTHER_SPEECH, OTHER_BUBBLE),
+        provisional,
+        free(SIGN, RegionKind::BackgroundText),
+    ];
+    let desk = Desk::completed(&[BUBBLE, OTHER_BUBBLE], &texts);
+    let received = desk.vision.received.lock().unwrap();
+    assert_eq!(received.len(), 2);
+    let all = [SPEECH, OTHER_SPEECH, SOUND, SIGN].map(letters);
+    for ([found, text], bubble) in received.iter().zip([BUBBLE, OTHER_BUBBLE]) {
+        assert_eq!(found.extent(), MaskExtent::Crop(crop(bubble)));
+        assert!(found.bits().iter().all(|set| *set));
+        assert_eq!(text.extent(), MaskExtent::FullPage);
+        let pixels = (0..HEIGHT).flat_map(|y| (0..WIDTH).map(move |x| (x, y)));
+        for ((x, y), set) in pixels.zip(text.bits()) {
+            assert_eq!(all.iter().any(|bbox| contains(*bbox, x, y)), *set);
+        }
+    }
 }
 
 /// El editor protege otro texto mientras se limpia la página.

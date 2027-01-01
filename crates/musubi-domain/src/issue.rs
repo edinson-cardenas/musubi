@@ -44,6 +44,8 @@ pub enum Issue {
     MissingBubbleMask,
     MissingTextMask,
     ProtectedArtOverlap,
+    /// Falló el relleno de la región y se conservan sus píxeles (§6.4).
+    InpaintFailed,
     NoSfxAnchor,
     Overflow,
     MissingGlyph,

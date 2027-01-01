@@ -103,6 +103,7 @@ pub(crate) const fn issue(issue: Issue) -> &'static str {
         Issue::MissingBubbleMask => "sin máscara de globo",
         Issue::MissingTextMask => "sin máscara de texto",
         Issue::ProtectedArtOverlap => "texto sobre arte protegido",
+        Issue::InpaintFailed => "no se pudo rellenar el fondo",
         Issue::NoSfxAnchor => "onomatopeya sin ancla",
         Issue::Overflow => "el texto no cabe",
         Issue::MissingGlyph => "falta un glifo en la fuente",

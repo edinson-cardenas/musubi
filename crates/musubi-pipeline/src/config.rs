@@ -12,6 +12,9 @@
 //! las de `bubble_seg`, `panels_order` y `classify`. `panels_order` tiene además la de
 //! las reglas del dominio que asocian y numeran ([`PipelineConfig::reading_order_version`]).
 //!
+//! `clean` tiene, además de la versión con la que se calcula el área, los ajustes y la
+//! identidad del relleno ([`PipelineConfig::inpaint`], [`PipelineConfig::inpainter`]).
+//!
 //! `ocr` tiene un lector por idioma de origen ([`PipelineConfig::ocr_reader`]). Solo
 //! entra en la huella el del capítulo. La versión de la etapa cubre lo que comparten.
 //!
@@ -27,7 +30,8 @@ use musubi_domain::stages::translation::ProviderTarget;
 use musubi_domain::{Fingerprint, SourceLanguage, StageKind};
 use musubi_vision::detector::{DetectionSettings, TEXT_MASK_VERSION};
 use musubi_vision::{
-    BUBBLE_SEG_VERSION, CLASSIFY_VERSION, CLEAN_VERSION, PANELS_VERSION, manga_ocr, paddle_ocr,
+    BUBBLE_SEG_VERSION, CLASSIFY_VERSION, CLEAN_VERSION, InpaintSettings, PANELS_VERSION,
+    lama_manga, manga_ocr, paddle_ocr,
 };
 
 /// Error de construcción de la configuración.
@@ -210,6 +214,8 @@ pub struct PipelineConfig {
     text_mask_version: String,
     reading_order_version: String,
     ocr_readers: BTreeMap<SourceLanguage, String>,
+    inpaint: InpaintSettings,
+    inpainter: String,
     stage_settings: BTreeMap<StageKind, StageSettings>,
     typography: TypographyConfig,
     limits: ConcurrencyLimits,
@@ -299,6 +305,29 @@ impl PipelineConfig {
         identity: impl Into<String>,
     ) -> &mut Self {
         self.ocr_readers.insert(language, identity.into());
+        self
+    }
+
+    /// Ajustes con los que se rellena lo que se limpia: cuánto fondo uniforme basta para
+    /// no usar el modelo (§6.4). Son a la vez los del relleno que registra
+    /// [`crate::Orchestrator::register_models`] y los que entran en la huella de `clean`.
+    pub const fn inpaint(&self) -> &InpaintSettings {
+        &self.inpaint
+    }
+
+    pub fn set_inpaint(&mut self, settings: InpaintSettings) -> &mut Self {
+        self.inpaint = settings;
+        self
+    }
+
+    /// Identidad del relleno: la versión de sus algoritmos y la huella de su modelo. Entra
+    /// en la huella de `clean`.
+    pub fn inpainter(&self) -> &str {
+        &self.inpainter
+    }
+
+    pub fn set_inpainter(&mut self, identity: impl Into<String>) -> &mut Self {
+        self.inpainter = identity.into();
         self
     }
 
@@ -394,6 +423,8 @@ impl Default for PipelineConfig {
                 (SourceLanguage::Japanese, manga_ocr::identity()),
                 (SourceLanguage::English, paddle_ocr::identity()),
             ]),
+            inpaint: InpaintSettings::default(),
+            inpainter: lama_manga::identity(),
             stage_settings: BTreeMap::new(),
             typography: TypographyConfig::default(),
             limits: ConcurrencyLimits::default(),

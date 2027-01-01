@@ -69,7 +69,7 @@ Musubi no se ha compilado todavía en Linux. Además de lo que pide Tauri, hará
 
 ## Modelos y bibliotecas locales
 
-Ejecutar desde la raíz de Musubi. Hace falta antes de importar un PDF, para detectar textos y antes de `cargo test`, porque las pruebas usan PDFium, ONNX Runtime y los modelos. La primera vez descarga unos 670 MB. La aplicación también los puede [instalar](#detectar-los-globos).
+Ejecutar desde la raíz de Musubi. Hace falta antes de importar un PDF, para detectar textos y antes de `cargo test`, porque las pruebas usan PDFium, ONNX Runtime y los modelos. La primera vez descarga unos 880 MB. La aplicación también los puede [instalar](#detectar-los-globos).
 
 ```powershell
 cargo run --locked -p musubi-cli -- init-models
@@ -78,7 +78,7 @@ cargo run --locked -p musubi-cli -- init-models --verify
 
 El instalador, que está en `musubi-pipeline` y comparten la CLI y Desktop, lee [models/manifest.toml](../models/manifest.toml) y escribe los artefactos en `models/downloads/<id>`. Si el archivo local coincide con el SHA-256 del manifiesto, lo reutiliza. Primero comprueba todos los recursos y después descarga los que falten o estén alterados. Cada uno se activa solo después de verificar su huella. Los recursos y temporales descargados quedan fuera del repositorio.
 
-`--verify` comprueba los archivos locales sin descargar ni crear directorios. Un archivo requerido ausente o cualquier archivo alterado hace fallar la comprobación. Si solo faltan recursos opcionales, informa las ausencias y termina con éxito. Hoy el manifiesto solo trae bibliotecas para Windows x64: en otra plataforma las dos órdenes lo dicen y terminan con éxito, sin instalar ni comprobar los modelos. El manifiesto contiene el detector de globos y textos, el OCR japonés con su vocabulario y sus configuraciones, el OCR inglés con su detector de líneas y su lista de caracteres, el modelo mínimo de la prueba de S0.4, PDFium y ONNX Runtime.
+`--verify` comprueba los archivos locales sin descargar ni crear directorios. Un archivo requerido ausente o cualquier archivo alterado hace fallar la comprobación. Si solo faltan recursos opcionales, informa las ausencias y termina con éxito. Hoy el manifiesto solo trae bibliotecas para Windows x64: en otra plataforma las dos órdenes lo dicen y terminan con éxito, sin instalar ni comprobar los modelos. El manifiesto contiene el detector de globos y textos, el OCR japonés con su vocabulario y sus configuraciones, el OCR inglés con su detector de líneas y su lista de caracteres, el modelo de relleno, el modelo mínimo de la prueba de S0.4, PDFium y ONNX Runtime.
 
 PDFium lee los PDF. `init-models` descarga su versión fijada para Windows x64, conserva en `models/downloads/pdfium-win-x64` el archivo comprimido original, que incluye las licencias, y deja la biblioteca en `models/downloads/pdfium.dll`. `run` la busca ahí, desde la carpeta de trabajo, y solo la carga si está en un disco del equipo, no en una unidad de red, y su SHA-256 es el que lleva fijado `musubi-ingest`. Para cambiar de versión hay que actualizar a la vez el manifiesto, esa huella y la versión de la API en `pdfium-render`. Las pruebas usan otra copia si `MUSUBI_PDFIUM` indica su ruta absoluta.
 
@@ -96,6 +96,18 @@ Los del OCR inglés se calculan con los mismos ONNX instalados, desde Python y c
 uv run scripts/reference-paddle-ocr.py models/downloads crates/musubi-vision/src/known/lines.png
 ```
 
+Los del modelo de relleno, con el mismo límite, en `lama_manga`:
+
+```powershell
+uv run scripts/reference-lama-manga.py models/downloads crates/musubi-vision/src/known/page.png
+```
+
+La CI no comprueba cómo quedan las tramas y los dibujos con varias ventanas, por su tiempo. Al cambiar el relleno, su modelo u ONNX Runtime, ejecútalo a mano:
+
+```powershell
+cargo test --locked -p musubi-vision --lib -- --ignored lama_manga
+```
+
 ## Inferencia de prueba en CPU
 
 En Windows x64 con PowerShell 7.4 o posterior, ejecutar desde la raíz del repositorio.
@@ -106,7 +118,7 @@ En Windows x64 con PowerShell 7.4 o posterior, ejecutar desde la raíz del repos
 
 El script instala con `init-models` el modelo y ONNX Runtime 1.31.0 para CPU y ejecuta el ejemplo. La salida muestra la versión del runtime, el proveedor activo, la forma y los valores del tensor.
 
-El ejemplo `onnx_smoke` también acepta `--runtime`, `--model` y `--provider cpu|directml|cuda`. La biblioteca tiene que ser la instalada por `init-models`. Otra, como la de un acelerador, se carga con `--unpinned`, que no comprueba su huella: usarlo solo con bibliotecas de confianza. Los proveedores acelerados requieren su feature de Cargo y los binarios correspondientes. Una vez cargado el runtime, si el proveedor solicitado falla, el informe indica la causa y la ejecución de respaldo en CPU. `vision_models` abre los modelos del detector y del OCR, comprueba sus valores conocidos y mide los tiempos:
+El ejemplo `onnx_smoke` también acepta `--runtime`, `--model` y `--provider cpu|directml|cuda`. La biblioteca tiene que ser la instalada por `init-models`. Otra, como la de un acelerador, se carga con `--unpinned`, que no comprueba su huella: usarlo solo con bibliotecas de confianza. Los proveedores acelerados requieren su feature de Cargo y los binarios correspondientes. Una vez cargado el runtime, si el proveedor solicitado falla, el informe indica la causa y la ejecución de respaldo en CPU. `vision_models` abre los modelos del detector, del OCR y del relleno, comprueba sus valores conocidos y mide los tiempos:
 
 ```powershell
 cargo run --release --locked -p musubi-vision --example vision_models -- --runtime models/downloads/onnxruntime.dll --threads 4
@@ -138,15 +150,16 @@ cargo run --locked -p musubi-cli -- export-annotations cap01.musubi --out <dir> 
 - `--from` y `--until` limitan las etapas que se pueden ejecutar, incluida `ingest`. No repiten lo que está vigente.
 - `detect` usa ONNX Runtime y el modelo `comic-detector` de `models/downloads`, desde la carpeta de trabajo, y solo los carga si queda alguna página por detectar. Si faltan, `run` importa y exporta igual, explica cómo instalarlos y termina con 0, o con 1 si `--from` o `--until` piden un intervalo que incluye la etapa. Un archivo dañado o que no carga termina con 1.
 - `ocr` lee los textos en japonés con los modelos `manga-ocr-*` y los que están en inglés con los `paddle-ocr-*`. Solo se cargan los del idioma del capítulo, con las mismas reglas que el de `detect`. No lee los textos que escribió o confirmó el editor ni las regiones descartadas. En un capítulo en coreano los textos quedan pendientes y la CLI lo explica: termina con 0, o con 1 si se pide un intervalo que incluye la etapa. El resumen e `inspect` marcan como lectura dudosa las onomatopeyas con poca confianza y aquellas cuyo texto borró o liberó el editor. No avisan de un carácter cambiado por otro parecido ni de una caja que incluye texto vecino, así que hay que revisar los textos.
+- `clean` borra el texto de los globos y de los recuadros, y guarda el resultado aparte, dentro del proyecto. El original no cambia. Los fondos lisos y los degradados se rellenan sin ningún modelo. Las tramas y el dibujo usan `lama-manga`, que tarda unos 4 s por texto en CPU, más la carga de la primera vez, o más si el texto es muy grande. Si falta, solo se quedan sin limpiar las páginas que lo necesitan, y la CLI dice cuántas son, con las mismas reglas que el de `detect`. Si el relleno de un texto falla, se conservan sus píxeles y la incidencia «no se pudo rellenar el fondo» lo indica. Repetir la orden no lo reintenta: cambia antes su caja, su tipo o su máscara. Un texto que ocupa más de 16 Mpx se trata igual que un relleno que falla. Las onomatopeyas, los textos sueltos y los dudosos no se tocan. Todavía no se puede ver el arte limpio en la aplicación ni en el borrador.
 - Una imagen con un lado de más de 65 536 px no se importa: divídela en varias. En un proyecto anterior a ese límite, `detect` indica esas páginas y la orden termina con 1. Una caja de más de 16 Mpx, o con un lado de más de 65 536 px, se queda sin máscara y su texto no se limpia. El resumen e `inspect` cuentan como incidencias los textos que habría que limpiar y no tienen una máscara apta, del globo o del propio texto.
-- Ctrl+C no interrumpe la carga del modelo, las páginas que se están detectando ni el texto que se está leyendo: espera a que terminen y descarta su resultado. Suelen ser unos segundos, pero una página preparada a propósito puede tardar más.
+- Ctrl+C no interrumpe la carga del modelo, las páginas que se están detectando, el texto que se está leyendo ni el fondo que se está rellenando: espera a que terminen y descarta su resultado. Suelen ser unos segundos, hasta unos quince minutos en el mayor relleno que se admite, pero una página preparada a propósito puede tardar más.
 - `RUST_LOG=info` muestra el proveedor con el que se ejecuta cada modelo.
 - `--report <archivo>` guarda un informe JSON con estados y contadores, sin rutas ni contenido del capítulo.
 - `--report` y `--out` sustituyen un archivo existente, salvo que sea una entrada, la serie, un archivo interno del proyecto fuera de `exports`, una base de SQLite, un PDF o una imagen (PNG, JPG o WEBP) que no guardó Musubi, o un archivo que no se pueda leer. Un borrador anterior sí se sustituye.
 - Ctrl+C guarda lo confirmado y termina con el código 130. Un error de uso termina con 2 y un fallo de la ejecución, con 1.
 - El proyecto y la serie deben estar en un disco local. Una ruta de red (`\\servidor\...`) se rechaza sin consultar el servidor y una carpeta de OneDrive produce un aviso. Una unidad de red con letra también se rechaza, pero para reconocerla hay que resolverla y eso puede consultar el servidor. `--input`, `--out` y `--report` sí admiten rutas de red.
 
-El binario detecta globos, textos y viñetas, calcula las máscaras, propone el tipo y el orden de lectura y lee los textos en japonés y en inglés. Las demás etapas llegan durante el Sprint 4 y los siguientes. Mientras tanto, el borrador lleva el arte original. El PDF lleva `BORRADOR` en el nombre, los metadatos y cada página.
+El binario detecta globos, textos y viñetas, calcula las máscaras, propone el tipo y el orden de lectura, lee los textos en japonés y en inglés y borra los de los globos. Las demás etapas llegan durante el Sprint 4 y los siguientes. Mientras tanto, el borrador lleva el arte original. El PDF lleva `BORRADOR` en el nombre, los metadatos y cada página.
 
 Las pruebas de integración usan etapas sintéticas. La primera orden comprueba el borrador y la segunda termina un proceso a mitad del OCR y lo reanuda con la misma orden.
 
@@ -179,7 +192,7 @@ En Páginas, un clic o las flechas eligen una página, y doble clic o Intro la a
 
 ### Detectar los globos
 
-En Páginas, con todas las páginas importadas, pulsa «Detectar globos». Hace lo mismo que `musubi run`: busca los globos, los textos y las viñetas de todo el capítulo, propone su tipo y su orden y lee los textos, en japonés o en inglés.
+En Páginas, con todas las páginas importadas, pulsa «Detectar globos». Hace lo mismo que `musubi run`, salvo limpiar: busca los globos, los textos y las viñetas de todo el capítulo, propone su tipo y su orden y lee los textos, en japonés o en inglés.
 
 - No lo uses en un capítulo que vaya a servir de [referencia](anotacion.md): se anota sin partir de lo detectado.
 - El tiempo depende del equipo y de los textos ([medida](validacion/sprint-3.md#detectar-desde-desktop)). El equipo no debe suspenderse mientras tanto: la aplicación todavía no lo evita.

@@ -1,7 +1,8 @@
 //! Casos conocidos: entradas fijas cuyas salidas se calcularon con los pesos
 //! originales de PyTorch, no con los ONNX (`scripts/reference-models.py`). Los de PaddleOCR
-//! son la excepción: sus autores publican el ONNX que se instala, y se calcularon con él en
-//! ONNX Runtime para Python, con un preproceso aparte.
+//! y `lama-manga` son la excepción: se calcularon con el ONNX que se instala, en ONNX
+//! Runtime para Python, con un preproceso aparte (`scripts/reference-paddle-ocr.py` y
+//! `scripts/reference-lama-manga.py`).
 
 use std::io::Cursor;
 use std::sync::LazyLock;
@@ -66,6 +67,7 @@ pub(crate) struct Reference {
     pub(crate) detector: DetectorReference,
     pub(crate) ocr: OcrReference,
     pub(crate) paddle_ocr: PaddleOcrReference,
+    pub(crate) lama_manga: Sample,
 }
 
 #[derive(Deserialize)]

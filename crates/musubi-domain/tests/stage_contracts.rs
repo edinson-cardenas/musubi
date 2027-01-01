@@ -31,15 +31,16 @@ use musubi_domain::stages::translation::{
 use musubi_domain::stages::typeset::{TypesetError, Typesetter};
 use musubi_domain::stages::vision::{
     BubbleMask, BubbleSegmenter, ClassifyInput, DetectInput, DetectOutput, DetectedText, Detection,
-    DetectionClass, Detector, Inpainter, KindProposal, MaskProposal, OcrEngine, PanelCandidate,
-    PanelDetector, PanelInput, RegionClassifier, TextMaskInput, VisionError,
+    DetectionClass, Detector, InpaintInput, InpaintOutput, Inpainter, KindProposal, MaskProposal,
+    OcrEngine, PanelCandidate, PanelDetector, PanelInput, RegionClassifier, TextMaskInput,
+    VisionError,
 };
 use musubi_domain::{
     AutomaticProvenance, ChapterId, Confidence, CulturalNote, EditorialText, Fingerprint,
     ImageView, Issue, LlmFlag, MaskBitmap, MaskExtent, MaskQuality, NoteAnchor, NoteDisposition,
-    NoteId, OwnedImage, PhysicalSize, PixelFormat, PixelSize, Proposal, Provenance, Rect,
-    RegionGeometry, RegionId, RegionKind, ResolutionOrigin, StyleGuide, TargetLanguage, TextRegion,
-    Tracked,
+    NoteId, OwnedImage, PhysicalSize, PixelFormat, PixelPoint, PixelSize, Proposal, Provenance,
+    Rect, RegionGeometry, RegionId, RegionKind, ResolutionOrigin, StyleGuide, TargetLanguage,
+    TextRegion, Tracked,
 };
 
 const SOURCE_TEXT: &str = "先輩、遅いですよ！";
@@ -328,6 +329,58 @@ fn a_detection_does_not_change_a_human_kind() {
     ));
     assert!(!outcome.is_applied());
     assert_eq!(*region.kind().value(), RegionKind::NarrationBox);
+}
+
+/// Rellena la página con el primer píxel de fondo: dentro del globo, si lo
+/// hay, y ni letra ni área autorizada.
+struct FirstBackgroundPixel;
+
+impl Inpainter for FirstBackgroundPixel {
+    fn inpaint(&self, input: &InpaintInput<'_>) -> Result<InpaintOutput, VisionError> {
+        let size = input.image.size();
+        let background = (0..input.image.data().len())
+            .find(|&index| {
+                input.bubble.is_none_or(|bubble| bubble.bits()[index])
+                    && !input.text.bits()[index]
+                    && !input.authorized.bits()[index]
+            })
+            .ok_or(VisionError::ModelUnavailable)?;
+        let fill = vec![input.image.data()[background]; input.image.data().len()];
+        Ok(InpaintOutput {
+            origin: PixelPoint { x: 0, y: 0 },
+            pixels: OwnedImage::new(size, input.image.format(), fill).unwrap(),
+        })
+    }
+}
+
+#[test]
+fn inpainting_tells_background_from_text_and_from_outside_the_bubble() {
+    // Fuera del globo, letra de otra región, área autorizada y fondo del globo.
+    let pixels = [10_u8, 20, 30, 40];
+    let size = PixelSize::new(4, 1).unwrap();
+    let mask = |bits: [bool; 4]| MaskBitmap::new(MaskExtent::FullPage, size, bits.into()).unwrap();
+    let authorized = mask([false, false, true, false]);
+    let bubble = mask([false, true, true, true]);
+    // No cubre el área autorizada.
+    let text = mask([false, true, false, false]);
+    let fill = |bubble, text| {
+        let input = InpaintInput {
+            page_id: chapter_fixture().pages[0].page.id(),
+            image: ImageView::new(size, PixelFormat::Gray8, &pixels).unwrap(),
+            authorized: &authorized,
+            bubble,
+            text,
+        };
+        let inpainter: &dyn Inpainter = &FirstBackgroundPixel;
+        inpainter.inpaint(&input).map(|out| out.pixels.into_data())
+    };
+    assert_eq!(fill(Some(&bubble), &text).unwrap(), [40; 4]);
+    assert_eq!(fill(None, &text).unwrap(), [10; 4]);
+    let all_text = mask([true; 4]);
+    assert!(matches!(
+        fill(Some(&bubble), &all_text),
+        Err(VisionError::ModelUnavailable)
+    ));
 }
 
 /// Proveedor simulado que cuenta los envíos y comprueba la autorización
