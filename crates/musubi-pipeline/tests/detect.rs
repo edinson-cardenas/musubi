@@ -471,7 +471,7 @@ fn a_moved_box_only_repeats_its_mask() {
         found(DetectionClass::TextFree, 0.6, shifted),
     ];
     desk.config
-        .set_version(StageVersion::new(StageKind::Detect, "2", "", "", ""));
+        .set_version(StageVersion::new(StageKind::Detect, "otra", "", "", ""));
     desk.run();
     let (detected, masked) = desk.detector.take();
     assert_eq!(detected.len(), 3);
@@ -502,7 +502,7 @@ fn an_archived_text_does_not_come_back_until_it_is_restored() {
     };
     desk.command(&EditorialCommand::ArchiveRegion(sound));
     // Corrida o igual, la detección coincide con lo que borró el editor.
-    for (version, bbox) in [("2", SOUND), ("3", [122.0, 201.0, 50.0, 60.0])] {
+    for (version, bbox) in [("otra", SOUND), ("otra-2", [122.0, 201.0, 50.0, 60.0])] {
         desk.detector.boxes.lock().unwrap()[0].bbox = {
             let [x, y, width, height] = bbox;
             rect(x, y, width, height)
@@ -514,7 +514,7 @@ fn an_archived_text_does_not_come_back_until_it_is_restored() {
     }
 
     desk.command(&EditorialCommand::RestoreRegion(sound));
-    detect_again(&mut desk, "4");
+    detect_again(&mut desk, "otra-3");
     assert_eq!(desk.regions(0).map(|region| region.id()), [speech, sound]);
 
     // Deshacer el borrado también lo recupera.
@@ -524,7 +524,7 @@ fn an_archived_text_does_not_come_back_until_it_is_restored() {
     desk.orchestrator()
         .undo(&mut desk.project, target, &seen)
         .unwrap();
-    detect_again(&mut desk, "5");
+    detect_again(&mut desk, "otra-4");
     assert_eq!(desk.regions(0).map(|region| region.id()), [speech, sound]);
 }
 
@@ -544,7 +544,7 @@ fn a_corrected_text_archived_before_repeating_the_detection_does_not_come_back()
             VisionError::Inference(AdapterFailure::Runtime)
         }));
         desk.config
-            .set_version(StageVersion::new(StageKind::Detect, "2", "", "", ""));
+            .set_version(StageVersion::new(StageKind::Detect, "otra", "", "", ""));
         desk.run();
         *desk.detector.failing.lock().unwrap() = None;
     };
@@ -595,7 +595,7 @@ fn archiving_a_box_that_the_detector_split_shows_its_texts() {
     // Uno de los tres, borrado, ya no vuelve.
     desk.command(&EditorialCommand::ArchiveRegion(found[0]));
     desk.config
-        .set_version(StageVersion::new(StageKind::Detect, "2", "", "", ""));
+        .set_version(StageVersion::new(StageKind::Detect, "otra", "", "", ""));
     desk.run();
     assert_eq!(desk.region_ids(page), found[1..]);
 }
@@ -670,7 +670,7 @@ fn a_text_archived_after_moving_its_box_away_comes_back() {
     desk.move_to(sound, [20.0, 220.0, 40.0, 40.0]);
     desk.command(&EditorialCommand::ArchiveRegion(sound));
     desk.config
-        .set_version(StageVersion::new(StageKind::Detect, "2", "", "", ""));
+        .set_version(StageVersion::new(StageKind::Detect, "otra", "", "", ""));
     desk.run();
     let regions = desk.region_ids(page);
     assert!(regions.len() == 2 && !regions.contains(&sound));
@@ -704,7 +704,7 @@ fn a_drawn_text_archived_before_the_first_detection_can_still_be_found() {
     let found = found(DetectionClass::TextFree, 0.9, elsewhere);
     desk.detector.boxes.lock().unwrap().push(found);
     desk.config
-        .set_version(StageVersion::new(StageKind::Detect, "2", "", "", ""));
+        .set_version(StageVersion::new(StageKind::Detect, "otra", "", "", ""));
     desk.run();
     assert_eq!(desk.region_ids(page), detected);
     // En las demás páginas sí aparece.
@@ -920,7 +920,7 @@ fn a_missing_model_is_not_a_failure_of_the_pages() {
     // detección.
     desk.move_to(speech.id(), [15.0, 40.0, 70.0, 33.0]);
     desk.config
-        .set_version(StageVersion::new(StageKind::Detect, "2", "", "", ""))
+        .set_version(StageVersion::new(StageKind::Detect, "otra", "", "", ""))
         .set_text_mask_version(OTHER_TEXT_MASK);
     desk.detector.without_model.store(true, Ordering::SeqCst);
     let events = EventLog::default();

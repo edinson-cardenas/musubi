@@ -146,9 +146,9 @@ El pico de memoria con los cuatro abiertos y en uso fue de 673 MiB. Los tiempos 
 
 **Diseño.**
 - `bubble_seg` es una unidad por región, con visión clásica y sin modelo. No se ejecuta si la región es `Ignore` o la máscara es una decisión humana.
-- Una máscara es `Usable` si el contorno está cerrado, contiene el texto y no se detecta ninguna duda. Un hueco del contorno se cierra si no pasa del 30 % de la anchura del globo, pero solo es apto si mide unos 4 px o si la línea rota tiene dibujo por fuera, junto al hueco, y no entra nada. Los demás son `Provisional`. Ante una duda es `Provisional` o no hay máscara, y el editor recibe `MissingBubbleMask`.
+- Una máscara es `Usable` si el contorno está cerrado, contiene el texto y no se detecta ninguna duda. Un hueco del contorno se cierra si no pasa del 30 % de la anchura del globo, pero solo es apto si mide unos 4 px o si la línea rota tiene dibujo por fuera, junto al hueco, y no entra nada. Los demás son `Provisional`, salvo en un [grupo cerrado](#globos-pegados-2027-01-01). Ante una duda es `Provisional` o no hay máscara, y el editor recibe `MissingBubbleMask`.
 - La etapa no da confianza numérica: la aptitud cumple esa función.
-- Los globos unidos se separan por el estrechamiento, en cualquier dirección. Hasta el 30 % de la anchura del globo más estrecho, el corte es apto. Desde el 80 % es un solo globo con dos textos, que comparten máscara. Entre los dos, o si el corte atraviesa un texto, es `Provisional`.
+- Los globos unidos se separan por el estrechamiento, en cualquier dirección. Hasta el 30 % de la anchura del globo más estrecho, el corte es apto. Desde el 80 % es un solo globo con dos textos, que comparten máscara. Entre los dos, o si el corte atraviesa un texto, es `Provisional`. Desde el 2027-01-01, un paso ancho entre dos textos también es apto si el grupo está cerrado (véase [Globos pegados](#globos-pegados-2027-01-01)).
 - Un globo que no se puede cerrar da una elipse `Provisional`, que no habilita la limpieza. Un fondo complejo no da máscara, salvo que el globo esté cerrado y no haya dudas en los cuellos: entonces es `Provisional`.
 - Sin caja de globo solo vale un recuadro cerrado: ni una viñeta ni la página cuentan.
 - La caja de globo de una región es la que más cubre su texto, con un mínimo del 50 %. A igualdad, la menor. Una región manual sin detección se busca sin caja.
@@ -165,7 +165,7 @@ El pico de memoria con los cuatro abiertos y en uso fue de 673 MiB. Los tiempos 
 | Con trama de 5, 6 o 9 px | `Usable` | ≥ 0,970 |
 | Dos unidos, en horizontal, vertical o diagonal | `Usable` | ≥ 0,984 |
 | Tres unidos; la referencia no incluye los cuellos | `Usable` | ≥ 0,905 |
-| Unidos por un cuello ancho | `Provisional` | 0,994 |
+| Unidos por un cuello ancho; `Usable` desde el 2027-01-01 si el grupo está cerrado | `Provisional` | 0,994 |
 | Dos textos en un globo | `Usable` | 0,995 |
 | Contorno con un hueco de 3 a 20 px y dibujo por fuera de la línea | `Usable` | 0,995 |
 | Contorno con un hueco de 6 px o más y papel o trama clara por fuera | `Provisional` | – |
@@ -199,11 +199,63 @@ El pico de memoria con los cuatro abiertos y en uso fue de 673 MiB. Los tiempos 
 - S3.6: en 16 de esas 1440 máscaras la cobertura baja del 99 % a cerca del 30 %, sobre todo si la caja recorta letras pequeñas sobre gris liso. Exigir más letras completas las arregla, pero empeora 72 de 1020 textos con contorno real.
 - Los contornos de letra de 1 a 1,5 px sobre trama o rayas no se detectan.
 - Una viñeta blanca pequeña, sin dibujo y casi llena de texto se toma por recuadro.
-- Una región `Ignore` sigue separando globos unidos. Hay que medir si conviene con páginas reales.
+- Una región `Ignore` sigue separando globos unidos y cuenta como otro texto en los [globos pegados](#globos-pegados-2027-01-01). Hay que medir si conviene con páginas reales.
 - Una máscara humana totalmente negra no se reconoce como vacía. Se resuelve con el pincel del editor completo.
 - Una trama en rejilla recta con puntos de 2 px y separación de 6 px no se reconoce como trama. Es anterior a S3.3.
 - El peor caso de 16 Mpx no se puede cancelar a mitad, y no hay un máximo de regiones por página: un proyecto preparado a propósito puede tardar horas. Cada región vuelve a leer su máscara de texto y las detecciones de la página.
 - Tras cada confirmación se vuelven a planificar todas las unidades de la página. Es anterior a S3.3 y solo se nota con miles de regiones.
+
+### Globos pegados (2027-01-01)
+
+**Causa.** En una copia de `cap-01`, se miraron los 232 textos limpiables según `detect`, antes de clasificar: 152 de sus 156 globos `Provisional` están pegados a otro. Tras clasificar son 251 textos, con 165 `Provisional`. El vecino tocaba el borde de la zona de búsqueda, contaba como exterior y el globo se daba por abierto. La escala del capítulo no influye.
+
+**Regla** (decisión del usuario del 2027-01-01; sustituye a la del paso ancho de S3.3). Con caja de globo del detector, un corte entre dos textos es apto aunque el paso sea ancho si el grupo:
+
+- está cerrado: su fondo no llega al borde de la página ni de la zona de búsqueda, que se ajusta al grupo;
+- tiene al menos otro texto, con la mitad de su caja dentro del grupo, y no más de 16, que es un límite de coste. Dos cajas que comparten la mitad de la menor son el mismo texto;
+- casi no tiene dibujo: los huecos sin rellenar no pasan del 5 %.
+
+Entonces tampoco cuentan que la región se salga de su caja, a la que se recorta, ni un contorno que parezca roto. Vale haya corte o no, también si dos textos comparten la máscara porque el paso llega al 80 % (decisión del usuario del 2027-01-01). En `cap-01` son 67 de los 102 globos nuevos del prototipo. Las demás dudas siguen contando. `BUBBLE_SEG_VERSION` pasa a 2, así que las máscaras automáticas se recalculan.
+
+**Evidencia.**
+
+| Copia de `cap-01`, solo recuentos | Antes | Ahora |
+|---|---|---|
+| Globos aptos, de 251 diálogos, narraciones y pensamientos | 78 | 178 |
+| Textos que se podrían limpiar | 69 | 158 |
+
+- En esas máscaras no hay píxeles que se aparten del fondo fuera de las cajas de texto y de la máscara de texto propia, salvo 2 px en una. Una máscara que ya era apta quedó sin comprobar así, porque el programa confunde su fondo. Se contaron con un programa aparte; es una comprobación indirecta y no mide el acierto frente a máscaras hechas a mano. En 25 entran letras del globo vecino: la limpieza solo las tocaría si la máscara de texto propia las hubiera tomado. La copia se ha borrado.
+- 1500 escenas dibujadas al azar, en una medición aparte. Ninguna máscara que ya era apta cambia, y ninguna toma dibujo ni letras de otro texto al otro lado de un corte:
+
+| Globos | Textos | Aptos, antes y ahora | Con papel blanco de fuera, antes y ahora |
+|---|---|---|---|
+| Sueltos | 282 | 278 y 278 | 0 y 0 |
+| Pegados | 1149 | 19 y 719 | 0 y 0 |
+| Rotos | 191 | 32 y 32 | 11 y 11 |
+| Rotos y pegados | 546 | 8 y 208 | 0 y 22 |
+| Abiertos | 197 | 3 y 3 | 2 y 2 |
+| Abiertos y pegados | 560 | 5 y 5 | 0 y 0 |
+
+- Tiempo en `release` de una página de 1764×2508: con 42 textos, todos pegados, de 250 a 357 ms; con 18 globos sueltos, de 200 a 101 ms.
+- Peor caso medido, un grupo de casi 16 Mpx: 1,06 s por texto y 263 MiB. Con una sola ventana de ese tamaño son 0,8–1,2 s y la misma memoria. Un grupo así con 17 textos tardaría unos 18 s; es una estimación. Si el límite de textos descarta el grupo al final, hasta 0,51 s por texto y 196 MiB.
+- Errores introducidos a propósito que las pruebas detectan: quitar cada condición del grupo, mover cada límite, volver a contar el desborde o el contorno roto, contar dos veces un texto con dos cajas, una zona de búsqueda desplazada y fallos en las partes que se aceleraron, que se comparan además con versiones simples.
+- Al acabar las revisiones se repitieron 600 escenas: cambia 1 de 1172 resultados, de `Usable` a `Provisional`, por dos cajas del mismo texto. La tabla anterior es de antes de ese arreglo. Las cifras de `cap-01` son las finales.
+- Código final: 1725 pruebas de Rust correctas, 0 fallos y 15 omitidas. Formato, Clippy, documentación y Cargo Deny correctos. El grafo de `cargo metadata --locked` cumple §3.1 y `Cargo.lock` no cambia.
+
+**Revisiones.** `spec-conformance`, `rust-quality`, `test-qa` y `security-privacy` aprueban tras corregir lo que encontraron:
+
+- Dos cajas del mismo texto, una dentro de otra, contaban como dos textos.
+- El límite de 16 textos no se aplicaba si el grupo cabía en la primera zona de búsqueda, y se podía eludir en una página preparada.
+- No estaba escrito si la excepción valía sin corte. Lo decidió el usuario.
+- Faltaban pruebas de los límites, de la zona de búsqueda y de las partes que se aceleraron. La salida de los errores introducidos a propósito no se guardó.
+
+**Pendiente.**
+
+- Un globo con el contorno roto hacia una casilla blanca cerrada, dentro de un grupo, puede tomar papel blanco de ella: son los 22 casos de la tabla. La limpieza solo lo nota si la máscara de texto ha tomado trazos de esa zona; la rotulación recibirá una forma algo mayor.
+- S6.2: una máscara puede incluir parte del globo vecino y sus letras. Hay que tenerlo en cuenta al colocar el texto.
+- Dos textos sueltos en una viñeta blanca cerrada y casi sin dibujo, con caja de globo, salen aptos con la máscara recortada a su caja.
+- Si el otro texto está lejos del centro de su globo y el paso es ancho, ese globo parece un hueco sin texto y el resultado es `Provisional`. Es una duda de más.
+- S3.6: confirmar la regla con máscaras hechas a mano.
 
 ## S3.4 Viñetas, orden y clasificación local
 

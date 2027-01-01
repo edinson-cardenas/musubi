@@ -371,7 +371,7 @@ fn an_empty_reading_withdraws_the_previous_one() {
     let mut desk = Desk::completed();
     desk.edit(LAST, set_text("del editor"));
     desk.edit(LAST, REACTIVATE);
-    for (version, empty) in [("2", ""), ("3", " \n\u{3000}")] {
+    for (version, empty) in [("otra", ""), ("otra-2", " \n\u{3000}")] {
         desk.reader.set("leído", Some(0.9));
         desk.run();
         desk.reader.set(empty, Some(0.9));
@@ -409,7 +409,7 @@ fn a_corrected_reading_is_rejected_instead_of_losing_the_original() {
     let mut desk = Desk::completed();
     let before = desk.at(SPEECH);
     desk.reader.answer.lock().unwrap().raw_text = Some(EditorialText::new("sin corregir"));
-    let report = desk.repeat("2");
+    let report = desk.repeat("otra");
     assert_eq!((report.failed, report.executed), (3, 0));
     assert_eq!(desk.at(SPEECH), before);
     assert_eq!(desk.unit(SPEECH), Some(UnitStatus::Failed));
@@ -432,7 +432,7 @@ fn a_text_decided_by_the_editor_is_not_read_until_it_is_released() {
         let decided = desk.at(SPEECH).source_text().clone();
         assert!(decided.is_human_decision());
         desk.reader.set("otra lectura", Some(0.9));
-        for version in ["2", "3"] {
+        for version in ["otra", "otra-2"] {
             // Ni otra versión de la etapa ni otro lector.
             desk.config.set_ocr_reader(language, version);
             let report = desk.repeat(version);
@@ -625,7 +625,7 @@ fn a_missing_model_changes_nothing_and_the_next_run_continues() {
     let before = desk.at(SPEECH);
     *desk.reader.error.lock().unwrap() = Some(|| VisionError::ModelUnavailable);
     desk.reader.set("otra lectura", Some(0.9));
-    let report = desk.repeat("2");
+    let report = desk.repeat("otra");
     assert_eq!((report.model_unavailable, report.failed), (3, 0));
     assert_eq!(desk.reader.take().len(), 1, "no se intenta en cada región");
     assert_eq!(desk.at(SPEECH), before);
@@ -780,7 +780,7 @@ fn only_what_the_reader_uses_changes_the_fingerprint() {
     changes(desk.key(SPEECH));
     desk.config = program.clone();
     desk.config
-        .set_version(StageVersion::new(StageKind::Ocr, "2", "", "", ""));
+        .set_version(StageVersion::new(StageKind::Ocr, "otra", "", "", ""));
     changes(desk.key(SPEECH));
     desk.config = program;
 
@@ -933,7 +933,7 @@ fn a_doubt_saved_by_the_translation_is_kept() {
         assert!(desk.item(bbox).unwrap().issues.contains(&doubt));
     }
     // Repetir la lectura no la retira.
-    desk.repeat("2");
+    desk.repeat("otra");
     assert!(desk.item(SPEECH).unwrap().issues.contains(&doubt));
 }
 
@@ -994,7 +994,7 @@ fn a_failed_reading_keeps_the_previous_text() {
     let mut desk = Desk::completed();
     let before = desk.at(SPEECH);
     *desk.reader.error.lock().unwrap() = Some(|| VisionError::Inference(AdapterFailure::Runtime));
-    let report = desk.repeat("2");
+    let report = desk.repeat("otra");
     assert_eq!((report.failed, report.executed), (3, 0));
     assert_eq!(desk.at(SPEECH), before);
     assert_eq!(desk.unit(SPEECH), Some(UnitStatus::Failed));

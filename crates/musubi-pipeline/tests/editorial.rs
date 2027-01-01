@@ -816,7 +816,7 @@ fn undoing_a_fixed_translation_after_a_relaunch_keeps_the_batch_current() {
     desk.edit_region(bubble, set_translation("a mano"));
     desk.chain
         .config
-        .set_version(StageVersion::new(StageKind::Translate, "2", "", "", ""));
+        .set_version(StageVersion::new(StageKind::Translate, "otra", "", "", ""));
     desk.run_with(&desk.chain.authorized().relaunch(key.clone()));
     assert!(desk.chain.log.take().contains(&key));
     desk.reopen();
@@ -842,7 +842,7 @@ fn undoing_over_a_later_proposal_repeats_the_local_unit() {
     desk.edit_region(bubble, set_source("a mano"));
     desk.chain
         .config
-        .set_version(StageVersion::new(StageKind::Ocr, "2", "", "", ""));
+        .set_version(StageVersion::new(StageKind::Ocr, "otra", "", "", ""));
     desk.run();
     desk.undo();
     let ocr = unit_key(StageKind::Ocr, UnitScope::Region(bubble));
@@ -1615,8 +1615,8 @@ fn a_translation_is_not_outdated_by_its_own_reply() {
     // cambia si lo fijó el editor, y se vuelve a proponer si lo reactivó.
     let set = OptionalFieldEdit::Set(character());
     for (version, edit, expected) in [
-        ("2", set, character()),
-        ("3", OptionalFieldEdit::Reactivate, speaker()),
+        ("otra", set, character()),
+        ("otra-2", OptionalFieldEdit::Reactivate, speaker()),
     ] {
         desk.edit_region(bubble, RegionEdit::Speaker(edit));
         let version = StageVersion::new(StageKind::Translate, version, "", "", "");
@@ -1878,7 +1878,7 @@ fn nothing_is_approved_without_a_current_and_readable_scene() {
 
     // Otra configuración de composición: la escena guardada ya no es suya.
     let mut config = desk.chain.config.clone();
-    config.set_version(StageVersion::new(StageKind::Typeset, "2", "", "", ""));
+    config.set_version(StageVersion::new(StageKind::Typeset, "otra", "", "", ""));
     let mut newer = chain(&config, &desk.chain.log);
     newer.register_scene_reader(Arc::new(TextSceneReader));
     assert_blocked(
@@ -2638,7 +2638,7 @@ fn drawing_over_a_dismissed_panel_and_detecting_again() {
     let before = desk.chain.page(P1).panels;
     let order = unit_key(StageKind::PanelsOrder, UnitScope::Page(page));
     let mut seen = Vec::new();
-    for round in ["2", "3", "4", "mejor"] {
+    for round in ["otra", "otra-2", "otra-3", "mejor"] {
         let config = &mut desk.chain.config;
         if round == "mejor" {
             // El doble devuelve entonces las dos viñetas que se dibujaron.

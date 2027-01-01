@@ -489,7 +489,7 @@ fn a_batch_needs_every_input_of_its_regions_to_be_current() {
         let mut fx = fixture();
         let mut config = remote_config(serial());
         fx.confirm_stages(&config, &TRANSLATE_INPUTS);
-        config.set_version(StageVersion::new(missing, "2", "", "", ""));
+        config.set_version(StageVersion::new(missing, "otra", "", "", ""));
         let p1 = batch_key(fx.page_ids[0]);
         let translate = TestDriver::new(StageKind::Translate, move |input| {
             assert_eq!(input.unit, &p1);
@@ -520,7 +520,7 @@ fn stages_wait_for_the_producers_of_their_fields() {
         for stage in [producer, consumer] {
             chain
                 .config
-                .set_version(StageVersion::new(stage, "2", "", "", ""));
+                .set_version(StageVersion::new(stage, "otra", "", "", ""));
         }
         if producer == StageKind::Detect {
             chain.config.set_text_mask_version(OTHER_TEXT_MASK);
@@ -784,7 +784,7 @@ fn a_commit_that_touches_another_page_does_not_repeat_its_unit() {
     });
     chain
         .config
-        .set_version(StageVersion::new(StageKind::Detect, "2", "", "", ""))
+        .set_version(StageVersion::new(StageKind::Detect, "otra", "", "", ""))
         .set_text_mask_version(OTHER_TEXT_MASK);
 
     // Las dos páginas se detectan a la vez y p2 termina después de confirmar
@@ -1033,7 +1033,7 @@ fn an_edit_on_another_page_discards_every_stage_that_reads_the_chapter() {
         chain.run(&chain.authorized().relaunch_stale());
         chain
             .config
-            .set_version(StageVersion::new(stage, "2", "", "", ""));
+            .set_version(StageVersion::new(stage, "otra", "", "", ""));
         let edited = chain.bubble(1);
         let root = chain.root.clone();
         let first = Arc::new(Mutex::new(None::<UnitKey>));
@@ -1097,7 +1097,7 @@ fn a_dependency_result_that_changes_during_the_work_discards_it() {
         let mut chain = ChainProject::completed();
         chain
             .config
-            .set_version(StageVersion::new(StageKind::Typeset, "2", "", "", ""));
+            .set_version(StageVersion::new(StageKind::Typeset, "otra", "", "", ""));
         let p1 = chain.pages[0];
         let scope = match stage {
             StageKind::Clean => UnitScope::Page(p1),
@@ -1240,7 +1240,7 @@ fn an_edit_on_another_page_does_not_disturb_page_stages() {
         let mut chain = ChainProject::completed();
         chain
             .config
-            .set_version(StageVersion::new(stage, "2", "", "", ""));
+            .set_version(StageVersion::new(stage, "otra", "", "", ""));
         let edited = chain.bubble(1);
         let root = chain.root.clone();
         let done = AtomicBool::new(false);
@@ -1271,7 +1271,7 @@ fn a_failed_budget_keeps_the_translation() {
     let mut chain = ChainProject::completed();
     chain
         .config
-        .set_version(StageVersion::new(StageKind::Budget, "2", "", "", ""));
+        .set_version(StageVersion::new(StageKind::Budget, "otra", "", "", ""));
     let budget = TestDriver::new(StageKind::Budget, |_| Err(StageError::Rejected));
     let report = orchestrator(&chain.config, &[&budget])
         .run_blocking(&mut chain.project, &RunOptions::default(), None)

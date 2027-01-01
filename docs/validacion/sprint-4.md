@@ -148,7 +148,7 @@ Guardarlas no cambia la huella de `clean` ni retira aprobaciones. Solo cuentan m
 
 **Pendiente.**
 
-- Antes o a la vez que S4.3: averiguar por qué dos de cada tres globos de `cap-01` salen `Provisional` y ajustar los umbrales de S3.3 con páginas reales. Con los de hoy, la limpieza automática dejaría sin tocar la mayoría de los diálogos.
+- Resuelto en parte el 2027-01-01: casi todos los globos `Provisional` de `cap-01` estaban [pegados a otro](sprint-3.md#globos-pegados-2027-01-01). Con la regla nueva se podrían limpiar 158 textos en lugar de 69.
 - S3.6: medir con páginas reales cuánto se sale de su globo una máscara `Usable` y fijar la tolerancia, como pide S3.3.
 - S4.3: una máscara de globo apta puede dejar fuera hasta un 10 % de la tinta del texto. Esa parte no se limpia y nada lo avisa. Hay que decidir si merece una incidencia al revisar el texto residual.
 - S4.3: por debajo de 125 DPI el margen es de 1 px y quedan restos si el texto está desenfocado. Comprobarlo con páginas reales.
