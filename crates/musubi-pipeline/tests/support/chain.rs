@@ -454,8 +454,10 @@ fn clean(input: &StageInput<'_>, id: PageId) -> ChainOutcome {
         Some(_) => "arte fijo".to_owned(),
         None => format!("arte {}", page.page.source().fingerprint.to_hex()),
     };
+    let source = page.page.source().fingerprint;
     for patch in &input.chapter.patches {
-        if patch.page_id == id {
+        // Uno de otra imagen no se aplica (§4.4).
+        if patch.page_id == id && patch.source_hash == source {
             content.push_str(&format!(
                 "{:?}{}",
                 patch.action,

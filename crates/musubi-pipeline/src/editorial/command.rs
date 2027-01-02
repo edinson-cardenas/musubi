@@ -2,16 +2,18 @@
 
 use musubi_domain::reconcile::ConflictResolution;
 use musubi_domain::{
-    AssetRef, AssetRole, BackgroundTreatment, ChapterContent, CharacterId, CulturalNote,
-    EditorialField, EditorialText, ElementRef, Fingerprint, MaskExtent, MaskQuality, MaskRef,
-    NoteAnchor, NoteBandPosition, NoteDestination, NoteDisposition, NoteId, PageId, Panel, PanelId,
-    Point, RegionGeometry, RegionId, RegionKind, Register, TextRegion, Tracked,
+    AssetRef, AssetRole, BackgroundTreatment, ChapterContent, CharacterId, CleanPatch,
+    CulturalNote, EditorialField, EditorialText, ElementRef, Fingerprint, MaskExtent, MaskQuality,
+    MaskRef, NoteAnchor, NoteBandPosition, NoteDestination, NoteDisposition, NoteId, PageContent,
+    PageId, Panel, PanelId, PatchId, Point, RegionGeometry, RegionId, RegionKind, Register,
+    TextRegion, Tracked,
 };
 use musubi_store::{ChapterWriter, PublishedAsset, StoreError, SystemIdGenerator};
 
 use super::inputs::{
     NoteSite, RegionSite, Settings, field_tag, note_inputs, panel_inputs, region_inputs,
 };
+use crate::patches::{patch_action, patch_mask};
 
 /// Acción sobre un campo obligatorio.
 #[derive(Debug, Clone, PartialEq)]
@@ -42,6 +44,16 @@ pub enum OptionalFieldEdit<T> {
 pub struct EditedMask {
     pub asset: PublishedAsset,
     pub extent: MaskExtent,
+}
+
+/// Qué hace un parche nuevo en los píxeles de su máscara (§4.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditedPatch {
+    /// Devuelve los de la imagen original.
+    Restore,
+    /// Pone los de un PNG de 8 bits, ya publicado, del tamaño de lo que cubre la máscara y
+    /// en gris o RGB, como la imagen de la página.
+    Paint(PublishedAsset),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -83,7 +95,7 @@ pub enum ReviewAction {
     Approve,
 }
 
-/// Comando del editor. Los parches y los ajustes del capítulo no están aquí.
+/// Comando del editor. Los ajustes del capítulo no están aquí.
 #[derive(Debug, Clone, PartialEq)]
 pub enum EditorialCommand {
     EditRegion {
@@ -112,6 +124,17 @@ pub enum EditorialCommand {
         page: PageId,
         geometry: RegionGeometry,
     },
+    /// Añade un parche al arte limpio de la página, después de los que ya tiene. Falla con
+    /// [`crate::PipelineError::Patch`] si `clean` no podría aplicarlo.
+    CreatePatch {
+        page: PageId,
+        mask: EditedMask,
+        patch: EditedPatch,
+    },
+    /// Confirma que un parche de otra imagen sirve para la que tiene ahora la página.
+    ConfirmPatch(PatchId),
+    /// Deja de aplicar un parche. Conserva su puesto en el orden.
+    ArchivePatch(PatchId),
     /// Archiva una región con las notas que origina o ancla y la quita de la
     /// secuencia manual. Si su página ya se ha detectado, queda descartada:
     /// absorbe las detecciones que coinciden con ella hasta que se restaure.
@@ -129,6 +152,7 @@ pub enum EditorialCommand {
     RestoreRegion(RegionId),
     RestorePanel(PanelId),
     RestoreNote(NoteId),
+    RestorePatch(PatchId),
     /// Resuelve el conflicto de reconciliación al que pertenece la región.
     ResolveRegionConflict {
         region: RegionId,
@@ -248,11 +272,15 @@ impl EditorialCommand {
             Self::EditNote { edit, .. } => field("note", edit.parts()),
             Self::CreateRegion { .. } => "edit.region.create".to_owned(),
             Self::CreatePanel { .. } => "edit.panel.create".to_owned(),
+            Self::CreatePatch { .. } => "edit.patch.create".to_owned(),
+            Self::ConfirmPatch(_) => "edit.patch.confirm".to_owned(),
+            Self::ArchivePatch(_) => "edit.patch.archive".to_owned(),
             Self::ArchiveRegion(_) => "edit.region.archive".to_owned(),
             Self::ArchivePanel(_) => "edit.panel.archive".to_owned(),
             Self::RestoreRegion(_) => "edit.region.restore".to_owned(),
             Self::RestorePanel(_) => "edit.panel.restore".to_owned(),
             Self::RestoreNote(_) => "edit.note.restore".to_owned(),
+            Self::RestorePatch(_) => "edit.patch.restore".to_owned(),
             Self::ResolveRegionConflict { resolution, .. } => {
                 format!("edit.region.conflict.{}", resolution_name(*resolution))
             }
@@ -280,17 +308,24 @@ impl EditorialCommand {
             Self::EditPage { page, .. }
             | Self::CreateRegion { page, .. }
             | Self::CreatePanel { page, .. }
+            | Self::CreatePatch { page, .. }
             | Self::ConfirmNoLettering { page, .. } => ElementRef::Page(*page),
             Self::EditNote { note, .. }
             | Self::RestoreNote(note)
             | Self::ReviewNote { note, .. } => ElementRef::Note(*note),
+            Self::ConfirmPatch(patch) | Self::ArchivePatch(patch) | Self::RestorePatch(patch) => {
+                ElementRef::Patch(*patch)
+            }
         }
     }
 
     pub(crate) const fn is_restore(&self) -> bool {
         matches!(
             self,
-            Self::RestoreRegion(_) | Self::RestorePanel(_) | Self::RestoreNote(_)
+            Self::RestoreRegion(_)
+                | Self::RestorePanel(_)
+                | Self::RestoreNote(_)
+                | Self::RestorePatch(_)
         )
     }
 }
@@ -389,13 +424,7 @@ pub(crate) fn apply(
             geometry,
             kind,
         } => {
-            let site = content
-                .pages
-                .iter()
-                .find(|other| other.page.id() == *page)
-                .ok_or(StoreError::NotFound {
-                    entity: "la página",
-                })?;
+            let site = page_content(content, *page)?;
             let panels: Vec<&Panel> = site.panels.iter().collect();
             let mut region = TextRegion::new(
                 RegionId::generate(&mut SystemIdGenerator::new()?),
@@ -420,13 +449,7 @@ pub(crate) fn apply(
             writer.renumber(*page)
         }
         EditorialCommand::CreatePanel { page, geometry } => {
-            let site = content
-                .pages
-                .iter()
-                .find(|other| other.page.id() == *page)
-                .ok_or(StoreError::NotFound {
-                    entity: "la página",
-                })?;
+            let site = page_content(content, *page)?;
             let inputs = panel_inputs(&site.page, EditorialField::Geometry);
             writer.put_panel(&Panel::new(
                 PanelId::generate(&mut SystemIdGenerator::new()?),
@@ -436,6 +459,32 @@ pub(crate) fn apply(
             ))?;
             writer.renumber(*page)
         }
+        EditorialCommand::CreatePatch { page, mask, patch } => {
+            let page = page_content(content, *page)?;
+            writer.confirm_asset(&mask.asset)?;
+            if let EditedPatch::Paint(asset) = patch {
+                writer.confirm_asset(asset)?;
+            }
+            writer.put_patch(&CleanPatch {
+                id: PatchId::generate(&mut SystemIdGenerator::new()?),
+                page_id: page.page.id(),
+                source_hash: page.page.source().fingerprint,
+                mask: patch_mask(mask),
+                action: patch_action(patch),
+            })
+        }
+        EditorialCommand::ConfirmPatch(id) => {
+            let patch = writer.patch(*id)?.ok_or(StoreError::NotFound {
+                entity: "el parche",
+            })?;
+            let source = page_content(content, patch.page_id)?.page.source();
+            writer.update_patch(*id, |patch| {
+                patch.source_hash = source.fingerprint;
+                Ok(())
+            })
+        }
+        EditorialCommand::ArchivePatch(patch) => writer.archive_patch(*patch),
+        EditorialCommand::RestorePatch(patch) => writer.restore_patch(*patch),
         EditorialCommand::ArchiveRegion(region) => writer.discard_region(*region).map(drop),
         EditorialCommand::ArchivePanel(panel) => writer.discard_panel(*panel),
         EditorialCommand::RestoreRegion(region) => writer.restore_region(*region),
@@ -452,6 +501,16 @@ pub(crate) fn apply(
         | EditorialCommand::ReviewNote { .. }
         | EditorialCommand::ConfirmNoLettering { .. } => Ok(()),
     }
+}
+
+fn page_content(content: &ChapterContent, id: PageId) -> Result<&PageContent, StoreError> {
+    content
+        .pages
+        .iter()
+        .find(|page| page.page.id() == id)
+        .ok_or(StoreError::NotFound {
+            entity: "la página",
+        })
 }
 
 /// Registra la máscara y construye su referencia. Una máscara del editor

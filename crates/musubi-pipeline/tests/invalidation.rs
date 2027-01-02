@@ -1389,6 +1389,20 @@ fn row_clean_patch() {
     let (chain, patch) = patched();
     check_from(
         chain,
+        "imagen de un parche",
+        |chain| {
+            chain.edit(|writer| {
+                writer.update_patch(patch.id, |patch| {
+                    patch.source_hash = hash(200);
+                    Ok(())
+                })
+            });
+        },
+        art,
+    );
+    let (chain, patch) = patched();
+    check_from(
+        chain,
         "parche retirado",
         |chain| chain.edit(|writer| writer.remove_patch(patch.id)),
         art,

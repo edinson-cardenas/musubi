@@ -1186,7 +1186,7 @@ fn execute_job(
 }
 
 /// Qué hará `clean` con las regiones de su página. Las demás etapas no lo leen.
-fn planned_cleaning(planner: &Planner<'_>, key: &UnitKey) -> Vec<(RegionId, Cleaning)> {
+pub(crate) fn planned_cleaning(planner: &Planner<'_>, key: &UnitKey) -> Vec<(RegionId, Cleaning)> {
     let page = match (key.stage, &key.scope) {
         (StageKind::Clean, UnitScope::Page(id)) => planner.page(*id),
         _ => None,

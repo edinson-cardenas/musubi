@@ -45,6 +45,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use musubi_domain::stages::ingest::Ingestor;
+use musubi_domain::stages::vision::Inpainter;
 use musubi_domain::{SourceLanguage, StageKind};
 use musubi_store::Project;
 use musubi_vision::{
@@ -221,13 +222,20 @@ impl Orchestrator {
         self
     }
 
+    /// Relleno de las zonas que marca el editor ([`Self::fill_zone`]).
+    pub fn register_inpainter(&mut self, inpainter: Arc<dyn Inpainter>) -> &mut Self {
+        self.registry.register_inpainter(inpainter);
+        self
+    }
+
     pub fn register_ingestor(&mut self, ingestor: Arc<dyn Ingestor>) -> &mut Self {
         self.registry.register_ingestor(ingestor);
         self
     }
 
     /// Registra `detect` y `clean`, con los ajustes de esta configuración, y `ocr`, con un
-    /// lector por idioma, todos con los modelos instalados.
+    /// lector por idioma, todos con los modelos instalados. El relleno de `clean` es también
+    /// el de las zonas que marca el editor.
     ///
     /// No abre los archivos ni comprueba que estén: si faltan o no sirven los que
     /// necesita una unidad, termina en [`crate::UnitOutcome::ModelUnavailable`] y
@@ -243,7 +251,8 @@ impl Orchestrator {
         let inference = InferenceConfig::new(library);
         let detect = InstalledDetect::new(inference.clone(), detector, *self.config.detection());
         let clean = InstalledClean::new(inference.clone(), inpainter, *self.config.inpaint());
-        self.register(detect)
+        self.register_inpainter(clean.inpainter())
+            .register(detect)
             .register(clean)
             .register(InstalledOcr::new(inference, ocr))
     }

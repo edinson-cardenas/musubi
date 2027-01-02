@@ -735,6 +735,9 @@ fn command_label(command: &str) -> &'static str {
         "edit.panel.geometry.set" => "cambiar la viñeta",
         "edit.panel.archive" => "quitar la viñeta",
         "edit.page.panel_sequence.set" => "cambiar el orden de las viñetas",
+        "edit.patch.create" => "retocar el dibujo",
+        "edit.patch.confirm" => "confirmar el retoque",
+        "edit.patch.archive" => "quitar el retoque",
         _ => "la última edición",
     }
 }

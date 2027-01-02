@@ -51,6 +51,7 @@ mod ocr;
 pub mod orchestrator;
 mod page_image;
 mod panels_order;
+mod patches;
 pub mod progress;
 mod region_input;
 mod region_mask;
@@ -74,15 +75,15 @@ pub use detect::DetectStage;
 pub use detections::{DetectionsError, MAX_DETECTIONS, MAX_DETECTIONS_BYTES, PageDetections};
 pub use draft::{check_draft_output, draft_output_path, export_draft};
 pub use editorial::{
-    EditOutcome, EditedMask, EditorialCommand, EffectiveReview, FieldEdit, NoteEdit, NoteReply,
-    OptionalFieldEdit, PageEdit, RegionEdit, ReviewAction, ReviewBlock, ReviewState, ReviewTarget,
-    SceneFingerprints, SceneOutput, SceneReader, StaleField, TranslationContext, TranslationReply,
-    decision_inputs, stale_fields,
+    EditOutcome, EditedMask, EditedPatch, EditorialCommand, EffectiveReview, FieldEdit, NoteEdit,
+    NoteReply, OptionalFieldEdit, PageEdit, RegionEdit, ReviewAction, ReviewBlock, ReviewState,
+    ReviewTarget, SceneFingerprints, SceneOutput, SceneReader, StaleField, TranslationContext,
+    TranslationReply, decision_inputs, stale_fields,
 };
 pub use effective_classification::EffectiveClassificationStage;
 pub use error::{
-    ExportFailure, IngestFailure, OpenFailure, OptionsError, PageImageFailure, PipelineError,
-    ProjectMismatch,
+    ExportFailure, IngestFailure, OpenFailure, OptionsError, PageImageFailure, PatchFailure,
+    PipelineError, ProjectMismatch,
 };
 pub use fingerprint::compute_plan;
 pub use images::WorkImageFailure;
@@ -105,6 +106,7 @@ pub use ocr::OcrStage;
 pub use orchestrator::{Orchestrator, RunOptions, plan_project};
 pub use page_image::{locate_page_image, read_page_image};
 pub use panels_order::PanelsOrderStage;
+pub use patches::FillOutcome;
 pub use progress::{CallbackProgress, ProgressEvent, ProgressSink, UnitProgress};
 pub use report::{RunReport, UnitOutcome, UnitReport};
 pub use stages::{
@@ -133,8 +135,8 @@ pub use musubi_domain::{
     AssetRole, AutomaticProvenance, BackgroundTreatment, ChapterId, Confidence, CulturalNote,
     EditorialText, ElementRef, FieldState, Fingerprint, Issue, LlmFlag, MaskBitmap, MaskExtent,
     MaskQuality, MaskRef, NoteAnchor, NoteDisposition, NoteId, PageContent, PageDimensions, PageId,
-    PanelId, PhysicalSize, PixelPoint, PixelRect, PixelSize, Point, Polygon, Proposal, Rect,
-    RegionGeometry, RegionId, RegionKind, ResolutionOrigin, SourceLanguage, StageKind,
+    PanelId, PatchId, PhysicalSize, PixelPoint, PixelRect, PixelSize, Point, Polygon, Proposal,
+    Rect, RegionGeometry, RegionId, RegionKind, ResolutionOrigin, SourceLanguage, StageKind,
     TargetLanguage, TextRegion, Tracked, UnitResult, UnitScope, UnitState, UnitStatus,
 };
 pub use musubi_ingest::{LocalIngestor, PDFIUM_SHA256};

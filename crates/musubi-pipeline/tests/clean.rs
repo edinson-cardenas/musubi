@@ -3,6 +3,8 @@
 
 mod support;
 
+use std::io::Cursor;
+
 use musubi_domain::stages::vision::{
     BubbleSegmentInput, BubbleSegmenter, ClassifyInput, DetectInput, DetectOutput, Detection,
     DetectionClass, Detector, InpaintInput, InpaintOutput, Inpainter, KindProposal, MaskProposal,
@@ -10,11 +12,12 @@ use musubi_domain::stages::vision::{
 };
 use musubi_domain::{Issue, MaskBitmap, OwnedImage, PixelFormat, PixelPoint, PixelRect, Review};
 use musubi_pipeline::{
-    BubbleSegStage, ClassifyStage, CleanStage, DetectStage, EditedMask, EditorialCommand,
-    EffectiveClassificationStage, FieldEdit, InpaintSettings, OptionalFieldEdit, ProjectSummary,
-    QueueTarget, RegionEdit, ReviewTarget,
+    BubbleSegStage, ClassifyStage, CleanStage, DetectStage, EditOutcome, EditedMask, EditedPatch,
+    EditorialCommand, EffectiveClassificationStage, FieldEdit, FillOutcome, InpaintSettings,
+    OptionalFieldEdit, PatchFailure, ProjectSummary, QueueItem, QueueTarget, RegionEdit,
+    ReviewTarget,
 };
-use musubi_store::CheckDepth;
+use musubi_store::{CheckDepth, Revisions};
 use support::*;
 
 type Box4 = [u32; 4];
@@ -170,6 +173,8 @@ struct Vision {
     broken_pages: Mutex<Vec<PageId>>,
     /// Globo y letras que recibió cada relleno.
     received: Mutex<Vec<[MaskBitmap; 2]>>,
+    /// Imagen y letras que recibió el último relleno de una zona del editor.
+    filled_from: Mutex<Option<(Vec<u8>, MaskBitmap)>>,
     /// Ocurre durante el relleno que hace ese número, desde 1.
     during: Mutex<Option<(usize, Hook)>>,
     format: Mutex<Option<PixelFormat>>,
@@ -265,15 +270,22 @@ impl Inpainter for Vision {
     fn inpaint(&self, input: &InpaintInput<'_>) -> Result<InpaintOutput, VisionError> {
         let call = self.inpainted.fetch_add(1, Ordering::SeqCst) + 1;
         let format = input.image.format();
-        // Siempre parte del original, no de lo que se limpió antes.
-        assert_eq!(input.image.data(), drawn(format));
+        if input.bubble.is_some() {
+            // Siempre parte del original, no de lo que se limpió antes.
+            assert_eq!(input.image.data(), drawn(format));
+        } else {
+            let received = (input.image.data().to_vec(), input.text.clone());
+            *self.filled_from.lock().unwrap() = Some(received);
+        }
         let hook = self.during.lock().unwrap().take_if(|(at, _)| *at == call);
         if let Some((_, hook)) = hook {
             hook();
         }
-        let bubble = input.bubble.expect("solo se limpia dentro de un globo");
-        let masks = [bubble, input.text].map(Clone::clone);
-        self.received.lock().unwrap().push(masks);
+        // Una zona que marca el editor no está en ningún globo.
+        if let Some(bubble) = input.bubble {
+            let masks = [bubble, input.text].map(Clone::clone);
+            self.received.lock().unwrap().push(masks);
+        }
         let MaskExtent::Crop(area) = input.authorized.extent() else {
             panic!("el área va recortada");
         };
@@ -390,12 +402,21 @@ impl Desk {
         bubbles: &[Box4],
         texts: &[Text],
     ) -> Self {
+        let page = encoded(format, &drawn(format), per_meter);
+        Self::from_files(&vec![page; pages], format, bubbles, texts)
+    }
+
+    fn from_files(
+        files: &[Vec<u8>],
+        format: PixelFormat,
+        bubbles: &[Box4],
+        texts: &[Text],
+    ) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let input = directory.path().join("entrada");
         std::fs::create_dir(&input).unwrap();
-        for number in 1..=pages {
-            let bytes = encoded(format, &drawn(format), per_meter);
-            std::fs::write(input.join(format!("{number}.png")), bytes).unwrap();
+        for (index, bytes) in files.iter().enumerate() {
+            std::fs::write(input.join(format!("{}.png", index + 1)), bytes).unwrap();
         }
         let root = directory.path().join("cap01.musubi");
         let request = ImportRequest {
@@ -443,7 +464,8 @@ impl Desk {
             .register(BubbleSegStage::new(self.vision.clone()))
             .register(ClassifyStage::new(self.vision.clone()))
             .register(EffectiveClassificationStage)
-            .register(CleanStage::new(self.vision.clone()));
+            .register(CleanStage::new(self.vision.clone()))
+            .register_inpainter(self.vision.clone());
         orchestrator
     }
 
@@ -466,11 +488,13 @@ impl Desk {
         found.next().expect("hay una región en la caja")
     }
 
-    fn command(&mut self, command: &EditorialCommand) {
+    fn command(&mut self, command: &EditorialCommand) -> EditOutcome {
+        self.try_command(command).unwrap()
+    }
+
+    fn try_command(&mut self, command: &EditorialCommand) -> Result<EditOutcome, PipelineError> {
         let seen = self.project.revisions().unwrap();
-        self.orchestrator()
-            .edit(&mut self.project, command, &seen)
-            .unwrap();
+        self.orchestrator().edit(&mut self.project, command, &seen)
     }
 
     fn edit(&mut self, region: RegionId, edit: RegionEdit) {
@@ -511,26 +535,78 @@ impl Desk {
         OptionalFieldEdit::Set(EditedMask { asset, extent })
     }
 
-    /// Añade un parche del editor a la página.
-    fn add_patch(&self) {
-        let rect = crop(OTHER_BUBBLE);
-        let bytes = mask_png(rect.size(), |_, _| true);
-        let mask = self.project.assets().publish(self.page, &bytes).unwrap();
-        let source = *self.project.page(self.page).unwrap().0.page.source();
-        let patch = CleanPatch {
-            id: PatchId::generate(&mut SequentialIdGenerator::new(1)),
-            page_id: self.page,
-            source_hash: source.fingerprint,
-            mask: MaskRef {
-                extent: MaskExtent::Crop(rect),
-                ..mask_ref(&mask, AssetRole::PatchMask, USABLE)
-            },
-            action: PatchAction::Restore,
-        };
-        edit_from_another_opening(&self.root, |writer| {
-            writer.confirm_asset(&mask)?;
-            writer.put_patch(&patch)
-        });
+    /// Máscara de un parche que marca toda la caja.
+    fn patch_mask(&self, area: Box4) -> EditedMask {
+        let rect = crop(area);
+        EditedMask {
+            asset: self.publish(&mask_png(rect.size(), |_, _| true)),
+            extent: MaskExtent::Crop(rect),
+        }
+    }
+
+    fn publish(&self, bytes: &[u8]) -> PublishedAsset {
+        self.project.assets().publish(self.page, bytes).unwrap()
+    }
+
+    /// Comando que pinta la caja con niveles que cambian de un píxel a otro, desde `level`.
+    fn paint_command(&self, area: Box4, level: u8) -> EditorialCommand {
+        let paint = paint_png(self.format, area, level);
+        EditorialCommand::CreatePatch {
+            page: self.page,
+            mask: self.patch_mask(area),
+            patch: EditedPatch::Paint(self.publish(&paint)),
+        }
+    }
+
+    fn restore_command(&self, area: Box4) -> EditorialCommand {
+        EditorialCommand::CreatePatch {
+            page: self.page,
+            mask: self.patch_mask(area),
+            patch: EditedPatch::Restore,
+        }
+    }
+
+    fn paint(&mut self, area: Box4, level: u8) -> PatchId {
+        let command = self.paint_command(area, level);
+        created_patch(&self.command(&command))
+    }
+
+    fn restore(&mut self, area: Box4) -> PatchId {
+        let command = self.restore_command(area);
+        created_patch(&self.command(&command))
+    }
+
+    fn fill(&mut self, zone: &MaskBitmap) -> Result<FillOutcome, PipelineError> {
+        let seen = self.project.revisions().unwrap();
+        self.fill_with(zone, &seen, &CancellationToken::new())
+    }
+
+    fn fill_with(
+        &mut self,
+        zone: &MaskBitmap,
+        seen: &Revisions,
+        cancel: &CancellationToken,
+    ) -> Result<FillOutcome, PipelineError> {
+        self.orchestrator()
+            .fill_zone(&mut self.project, self.page, zone, seen, cancel)
+    }
+
+    fn patches(&self) -> Vec<CleanPatch> {
+        self.project.load().unwrap().0.patches
+    }
+
+    /// Lee el proyecto con otra apertura y cierra la anterior.
+    fn reopen(mut self) -> Self {
+        self.project = Project::open(&self.root).unwrap().0;
+        self
+    }
+
+    /// Compara el arte con esos píxeles en toda la página.
+    #[track_caller]
+    fn assert_pixels(&self, expected: &[u8]) {
+        let art = self.art().expect("hay arte limpio");
+        let different = art.iter().zip(expected).filter(|(a, b)| a != b).count();
+        assert_eq!((art.len(), different), (expected.len(), 0));
     }
 
     fn unit(&self, stage: StageKind, scope: UnitScope) -> Option<StoredUnit> {
@@ -1504,21 +1580,6 @@ fn an_edit_during_the_cleaning_wins() {
     desk.assert_art(&[OTHER_CLEANED], &[]);
 }
 
-/// Aplicar los parches es de S4.4. Hasta entonces no se publica un arte sin ellos.
-#[test]
-fn a_page_with_patches_is_rejected() {
-    let mut desk = Desk::completed(&[BUBBLE], &[speech(SPEECH, BUBBLE)]);
-    let art = desk.clean().outputs;
-    desk.add_patch();
-    let painted = desk.vision.inpainted.load(Ordering::SeqCst);
-    let report = desk.run();
-    assert_eq!(desk.outcome(&report), Some(UnitOutcome::Failed));
-    assert_eq!(desk.vision.inpainted.load(Ordering::SeqCst), painted);
-    let unit = desk.clean();
-    // Conserva el recurso anterior, que ya no está vigente.
-    assert_eq!((unit.state.status, unit.outputs), (UnitStatus::Failed, art));
-}
-
 /// Lo que se hace en una página no afecta a las demás, ni al arte ni a las incidencias.
 #[test]
 fn each_page_is_cleaned_on_its_own() {
@@ -1555,14 +1616,917 @@ fn each_page_is_cleaned_on_its_own() {
     assert_eq!(state(&mut desk, first), before);
     assert_eq!(desk.issues(desk.at(SPEECH).id()), OVERLAP);
 
-    // Un parche en la segunda solo la detiene a ella, también si la primera se repite.
+    // Un parche en la segunda solo la cambia a ella.
+    let before = state(&mut desk, first);
     desk.page = second;
-    desk.add_patch();
+    desk.paint(BLANK, 1);
+    let report = desk.run();
+    assert_eq!(desk.outcome(&report), Some(UnitOutcome::Executed));
     desk.page = first;
-    desk.edit(desk.at(SOUND).id(), set_kind(RegionKind::Ignore));
+    assert_eq!(desk.outcome(&report), Some(UnitOutcome::Reused));
+    assert_eq!(state(&mut desk, first), before);
+    // Tampoco al limpiarla otra vez, aunque las dos tengan la misma imagen.
+    desk.config
+        .set_version(StageVersion::new(StageKind::Clean, "otra", "", "", ""));
     let report = desk.run();
     assert_eq!(desk.outcome(&report), Some(UnitOutcome::Executed));
     desk.assert_art(&[CLEANED], &[Zone::Box(SOUND)]);
-    desk.page = second;
+}
+
+// ---------------------------------------------------------------------------
+// Parches del editor
+
+/// Una zona sin ningún texto.
+const BLANK: Box4 = [160, 200, 40, 30];
+
+/// Nivel de un canal de la pintura en un píxel de la página. Nunca es el de [`PAINT`].
+fn paint_value(x: u32, y: u32, channel: u32, level: u8) -> u8 {
+    level + ((x * 3 + y * 5 + channel) % 7) as u8
+}
+
+fn paint_png(format: PixelFormat, [left, top, width, height]: Box4, level: u8) -> Vec<u8> {
+    let channels = format.channels() as u32;
+    let pixels: Vec<u8> = (top..top + height)
+        .flat_map(|y| (left..left + width).map(move |x| (x, y)))
+        .flat_map(|(x, y)| (0..channels).map(move |c| paint_value(x, y, c, level)))
+        .collect();
+    let image = match format {
+        PixelFormat::Rgb8 => image::ColorType::Rgb8,
+        _ => image::ColorType::L8,
+    };
+    let mut bytes = Cursor::new(Vec::new());
+    image::write_buffer_with_format(
+        &mut bytes,
+        &pixels,
+        width,
+        height,
+        image,
+        image::ImageFormat::Png,
+    )
+    .unwrap();
+    bytes.into_inner()
+}
+
+fn created_patch(outcome: &EditOutcome) -> PatchId {
+    match outcome.activated[..] {
+        [ElementRef::Patch(id)] => id,
+        ref other => panic!("se creó un parche: {other:?}"),
+    }
+}
+
+/// Lo que pone un parche en la página que se espera.
+#[derive(Clone, Copy)]
+enum Put {
+    Level(u8),
+    Original,
+    /// Lo del relleno falso.
+    Fill,
+}
+
+/// Aplica `put` en la caja, salvo donde `is_protected`.
+fn put(
+    pixels: &mut [u8],
+    format: PixelFormat,
+    area: Box4,
+    put: Put,
+    is_protected: impl Fn(u32, u32) -> bool,
+) {
+    let (original, channels) = (drawn(format), format.channels());
+    for (x, y) in (0..HEIGHT).flat_map(|y| (0..WIDTH).map(move |x| (x, y))) {
+        if !contains(area, x, y) || is_protected(x, y) {
+            continue;
+        }
+        let start = (y * WIDTH + x) as usize * channels;
+        for channel in 0..channels {
+            pixels[start + channel] = match put {
+                Put::Level(level) => paint_value(x, y, channel as u32, level),
+                Put::Original => original[start + channel],
+                Put::Fill => PAINT[channel],
+            };
+        }
+    }
+}
+
+/// Cambia el contenido de un recurso guardado.
+fn damage(desk: &Desk, asset: &AssetRef) {
+    let path = asset_ref_path(&desk.root, asset);
+    make_writable(&path);
+    std::fs::write(path, b"otra cosa").unwrap();
+}
+
+fn nowhere(_: u32, _: u32) -> bool {
+    false
+}
+
+/// Zona que marca el editor en la caja, con una máscara de página entera.
+fn zone(area: Box4) -> MaskBitmap {
+    marked(|x, y| contains(area, x, y))
+}
+
+fn marked(is_set: impl Fn(u32, u32) -> bool) -> MaskBitmap {
+    let points = (0..HEIGHT).flat_map(|y| (0..WIDTH).map(move |x| (x, y)));
+    let bits = points.map(|(x, y)| is_set(x, y)).collect();
+    MaskBitmap::new(MaskExtent::FullPage, page_size(), bits).unwrap()
+}
+
+/// La máscara marca justo esos píxeles de la página.
+#[track_caller]
+fn assert_marks(mask: &MaskBitmap, is_set: impl Fn(u32, u32) -> bool) {
+    for (x, y) in (0..HEIGHT).flat_map(|y| (0..WIDTH).map(move |x| (x, y))) {
+        let found = mask.is_set_at_page(PixelPoint { x, y });
+        assert_eq!(found, is_set(x, y), "({x}, {y})");
+    }
+}
+
+/// Lo que se marca con un pincel no es un rectángulo: lo que rodea sin marcarlo se queda
+/// como estaba en el arte limpio.
+#[test]
+fn a_filled_zone_keeps_what_it_surrounds() {
+    let (around, hole) = ([30, 30, 100, 80], [50, 45, 40, 30]);
+    let gray = PixelFormat::Gray8;
+    let mut desk = Desk::completed(&[BUBBLE], &[speech(SPEECH, BUBBLE)]);
+    let in_hole = |x, y| contains(hole, x, y);
+    let zone = marked(|x, y| contains(around, x, y) && !in_hole(x, y));
+    assert!(!desk.fill(&zone).unwrap().is_clipped);
+    desk.run();
+    let mut pixels = expected(gray, MARGIN, &[CLEANED], &[]);
+    put(&mut pixels, gray, around, Put::Fill, in_hole);
+    desk.assert_pixels(&pixels);
+}
+
+/// Tres parches que se pisan entre sí y pisan el texto limpio: gana el último en cada
+/// píxel. Se deshacen, se rehacen, se archivan y se restauran sin perder su puesto, y
+/// siguen al reabrir el proyecto y al volver a limpiar la página.
+#[test]
+fn patches_are_applied_in_the_order_of_their_commands() {
+    let (first, second, third) = ([50, 45, 30, 30], [60, 55, 60, 30], [70, 40, 20, 60]);
+    for format in [PixelFormat::Gray8, PixelFormat::Rgb8] {
+        let mut desk = Desk::new(format, &[BUBBLE], &[speech(SPEECH, BUBBLE)]);
+        desk.run();
+        let clean = expected(format, MARGIN, &[CLEANED], &[]);
+        let with = |patches: &[(Box4, Put)]| {
+            let mut pixels = clean.clone();
+            for (area, action) in patches {
+                put(&mut pixels, format, *area, *action, nowhere);
+            }
+            pixels
+        };
+        let (a, b, c) = (
+            (first, Put::Level(1)),
+            (second, Put::Level(100)),
+            (third, Put::Original),
+        );
+        let first = desk.paint(first, 1);
+        desk.paint(second, 100);
+        desk.restore(third);
+        // Hasta que se vuelve a limpiar, el arte anterior no está vigente.
+        desk.run();
+        desk.assert_pixels(&with(&[a, b, c]));
+        // El orden importa, y cada uno deja algo a la vista.
+        for other in [&[b, a, c][..], &[a, c, b], &[a, b], &[b, c], &[a, c]] {
+            assert_ne!(with(&[a, b, c]), with(other));
+        }
+        desk.assert_nothing_left();
+
+        let mut desk = desk.reopen();
+        desk.assert_nothing_left();
+        desk.assert_pixels(&with(&[a, b, c]));
+
+        desk.undo();
+        desk.run();
+        desk.assert_pixels(&with(&[a, b]));
+        desk.undo();
+        desk.run();
+        desk.assert_pixels(&with(&[a]));
+        desk.redo();
+        desk.redo();
+        desk.run();
+        desk.assert_pixels(&with(&[a, b, c]));
+
+        // Al volver, ocupa su puesto y no el último.
+        desk.command(&EditorialCommand::ArchivePatch(first));
+        desk.run();
+        desk.assert_pixels(&with(&[b, c]));
+        let next = desk.project.next_edits().unwrap().0;
+        desk.command(&EditorialCommand::RestorePatch(first));
+        assert_eq!(desk.project.next_edits().unwrap().0, next);
+        desk.run();
+        desk.assert_pixels(&with(&[a, b, c]));
+
+        // Se mueve el texto: cambia lo que se limpia, y los parches se vuelven a aplicar.
+        let moved = [40, 80, 60, 40];
+        desk.vision
+            .texts
+            .lock()
+            .unwrap()
+            .push(speech(moved, BUBBLE));
+        desk.edit(desk.at(SPEECH).id(), move_to(moved));
+        desk.run();
+        let mut pixels = expected(format, MARGIN, &[(letters(moved), BUBBLE)], &[]);
+        for (area, action) in [a, b, c] {
+            put(&mut pixels, format, area, action, nowhere);
+        }
+        assert_ne!(pixels, with(&[a, b, c]));
+        desk.assert_pixels(&pixels);
+        desk.assert_nothing_left();
+    }
+}
+
+/// Un parche basta para publicar el arte, pero uno que no cambia nada no publica una copia
+/// del original.
+#[test]
+fn only_a_patch_that_changes_something_publishes_art() {
+    let mut desk = Desk::completed(&[], &[]);
+    desk.assert_untouched();
+    desk.restore(BLANK);
+    desk.run();
+    desk.assert_untouched();
+
+    desk.paint(BLANK, 50);
+    desk.run();
+    let mut pixels = drawn(PixelFormat::Gray8);
+    put(
+        &mut pixels,
+        PixelFormat::Gray8,
+        BLANK,
+        Put::Level(50),
+        nowhere,
+    );
+    desk.assert_pixels(&pixels);
+    desk.restore(BLANK);
+    desk.run();
+    desk.assert_untouched();
+
+    // También si devuelve todo lo que se había limpiado.
+    let mut desk = Desk::completed(&[BUBBLE], &[speech(SPEECH, BUBBLE)]);
+    desk.restore(BUBBLE);
+    desk.run();
+    desk.assert_untouched();
+    assert_eq!(desk.issues(desk.at(SPEECH).id()), []);
+}
+
+/// Un parche no cambia el arte protegido (§6.4), con las mismas máscaras y cajas que la
+/// limpieza. Un diálogo que solo está pendiente de limpiar no lo limita.
+#[test]
+fn a_patch_never_touches_protected_art() {
+    let whole = [0, 0, WIDTH, HEIGHT];
+    let painted = |zones: &[Zone]| {
+        let mut pixels = drawn(PixelFormat::Gray8);
+        put(
+            &mut pixels,
+            PixelFormat::Gray8,
+            whole,
+            Put::Level(3),
+            |x, y| {
+                zones.iter().any(|zone| match *zone {
+                    Zone::Letters(text) => reaches(text, MARGIN, x, y),
+                    Zone::Box(bbox) => contains(bbox, x, y),
+                })
+            },
+        );
+        pixels
+    };
+    let no_mask = |text: Text| Text { text: None, ..text };
+    let letters = Zone::Letters(letters(SOUND));
+    let doubtful = Text {
+        doubt: true,
+        ..speech(SOUND, BUBBLE)
+    };
+    let cases = [
+        (free(SOUND, RegionKind::SfxFloating), Some(letters)),
+        (free(SOUND, RegionKind::BackgroundText), Some(letters)),
+        (
+            no_mask(free(SOUND, RegionKind::SfxFloating)),
+            Some(Zone::Box(SOUND)),
+        ),
+        // Un texto suelto: fuera de todo globo.
+        (free(SOUND, RegionKind::DialogueBubble), Some(letters)),
+        (doubtful, Some(letters)),
+        // Se conserva porque falta una máscara, no por lo que es.
+        (no_mask(speech(SOUND, BUBBLE)), None),
+        (
+            Text {
+                bubble: None,
+                ..speech(SOUND, BUBBLE)
+            },
+            None,
+        ),
+    ];
+    for (index, (text, zone)) in cases.into_iter().enumerate() {
+        let bubbles = match text.class {
+            DetectionClass::TextFree => vec![],
+            _ => vec![BUBBLE],
+        };
+        let mut desk = Desk::completed(&bubbles, &[text]);
+        desk.assert_untouched();
+        desk.paint(whole, 3);
+        desk.run();
+        let expected = painted(zone.as_slice());
+        assert!(desk.art().unwrap() == expected, "caso {index}");
+        desk.assert_nothing_left();
+
+        // Al descartarla, se protege siempre, por su caja.
+        desk.edit(desk.at(SOUND).id(), set_kind(RegionKind::Ignore));
+        desk.run();
+        assert!(
+            desk.art().unwrap() == painted(&[Zone::Box(SOUND)]),
+            "caso {index}"
+        );
+
+        // Y al decidir que es un diálogo, deja de estarlo. El texto se pinta encima.
+        desk.edit(desk.at(SOUND).id(), set_kind(RegionKind::DialogueBubble));
+        desk.run();
+        let is_loose = bubbles.is_empty();
+        let has_mask = desk.at(SOUND).text_mask().value().is_some();
+        let zones = match (is_loose, has_mask) {
+            (false, _) => vec![],
+            (true, true) => vec![letters],
+            (true, false) => vec![Zone::Box(SOUND)],
+        };
+        assert!(desk.art().unwrap() == painted(&zones), "caso {index}");
+    }
+}
+
+/// Resolver una duda, o encontrar el globo de un texto suelto, libera los parches aunque el
+/// texto siga sin poderse limpiar.
+#[test]
+fn a_patch_is_applied_when_its_text_is_no_longer_protected() {
+    let mut pixels = drawn(PixelFormat::Gray8);
+    put(
+        &mut pixels,
+        PixelFormat::Gray8,
+        SOUND,
+        Put::Level(9),
+        nowhere,
+    );
+
+    let doubtful = Text {
+        doubt: true,
+        text: None,
+        ..speech(SOUND, BUBBLE)
+    };
+    let mut desk = Desk::completed(&[BUBBLE], &[doubtful]);
+    desk.paint(SOUND, 9);
+    desk.run();
+    desk.assert_untouched();
+    let doubtful = desk.at(SOUND).id();
+    desk.edit(doubtful, RegionEdit::Kind(FieldEdit::Confirm));
+    desk.run();
+    desk.assert_pixels(&pixels);
+
+    let loose = Text {
+        text: None,
+        ..free(SOUND, RegionKind::DialogueBubble)
+    };
+    let mut desk = Desk::completed(&[], &[loose]);
+    desk.edit(desk.at(SOUND).id(), RegionEdit::Kind(FieldEdit::Confirm));
+    desk.paint(SOUND, 9);
+    desk.run();
+    desk.assert_untouched();
+    // La detección se repite y ahora encuentra su globo.
+    desk.vision.bubbles.lock().unwrap().push(BUBBLE);
+    desk.config
+        .set_version(StageVersion::new(StageKind::Detect, "otra", "", "", ""));
+    desk.run();
+    desk.assert_pixels(&pixels);
+}
+
+/// De un diálogo que dibujó el editor en una página sin detectar no se sabe si está en un
+/// globo: se protege hasta que se buscan, o hasta que el editor marca el suyo.
+#[test]
+fn a_text_is_protected_until_its_bubble_is_known() {
+    let whole = [0, 0, WIDTH, HEIGHT];
+    for marks_bubble in [false, true] {
+        let mut desk = Desk::new(PixelFormat::Gray8, &[BUBBLE], &[]);
+        desk.command(&EditorialCommand::CreateRegion {
+            page: desk.page,
+            geometry: RegionGeometry::from_bbox(boxed(SPEECH)),
+            kind: RegionKind::DialogueBubble,
+        });
+        desk.paint(whole, 3);
+        let run = |desk: &mut Desk, orchestrator: Orchestrator| {
+            orchestrator
+                .run_blocking(&mut desk.project, &RunOptions::default(), None)
+                .unwrap();
+        };
+        let mut everything = drawn(PixelFormat::Gray8);
+        put(
+            &mut everything,
+            PixelFormat::Gray8,
+            whole,
+            Put::Level(3),
+            nowhere,
+        );
+        let mut around = drawn(PixelFormat::Gray8);
+        let in_text = |x, y| contains(SPEECH, x, y);
+        put(
+            &mut around,
+            PixelFormat::Gray8,
+            whole,
+            Put::Level(3),
+            in_text,
+        );
+
+        let orchestrator = desk.without_detector();
+        run(&mut desk, orchestrator);
+        desk.assert_pixels(&around);
+        let orchestrator = if marks_bubble {
+            let bubble = desk.painted(BUBBLE, true);
+            desk.edit(desk.at(SPEECH).id(), RegionEdit::BubbleMask(bubble));
+            desk.without_detector()
+        } else {
+            desk.orchestrator()
+        };
+        run(&mut desk, orchestrator);
+        desk.assert_pixels(&everything);
+    }
+}
+
+/// Lo que se supo del globo vale para la caja que se buscó: al moverla, se protege hasta
+/// buscarlo otra vez.
+#[test]
+fn a_moved_text_is_protected_until_its_bubble_is_searched_again() {
+    let text = Text {
+        bubble: None,
+        ..speech(SPEECH, BUBBLE)
+    };
+    let mut desk = Desk::completed(&[BUBBLE], &[text]);
+    assert!(!desk.fill(&zone([45, 75, 40, 20])).unwrap().is_clipped);
+    desk.edit(desk.at(SPEECH).id(), move_to([40, 60, 60, 40]));
+    assert!(desk.fill(&zone([45, 75, 40, 30])).unwrap().is_clipped);
+}
+
+/// Un tipo propio de la clasificación efectiva aún no lo sabe leer nadie (S5.3): podría ser
+/// uno protegido.
+#[test]
+fn a_kind_that_cannot_be_read_is_protected_from_patches() {
+    let whole = [0, 0, WIDTH, HEIGHT];
+    let mut desk = Desk::completed(&[BUBBLE], &[speech(SPEECH, BUBBLE)]);
+    desk.paint(whole, 3);
+    let scope = UnitScope::Region(desk.at(SPEECH).id());
+    let unit = desk
+        .unit(StageKind::EffectiveClassification, scope)
+        .unwrap();
+    edit_from_another_opening(&desk.root, |writer| {
+        let own = UnitResult::Digest(Fingerprint::from_bytes([1; 32]));
+        writer.put_unit_state(&unit.state, &unit.outputs, own)
+    });
+    desk.run();
+    let mut pixels = drawn(PixelFormat::Gray8);
+    let in_text = |x, y| reaches(letters(SPEECH), MARGIN, x, y);
+    put(
+        &mut pixels,
+        PixelFormat::Gray8,
+        whole,
+        Put::Level(3),
+        in_text,
+    );
+    desk.assert_pixels(&pixels);
+}
+
+/// Un parche definido sobre otra imagen se conserva sin aplicarse, aunque su máscara ya no
+/// quepa, y espera al editor, que lo confirma o lo archiva.
+#[test]
+fn a_patch_of_another_image_waits_for_the_editor() {
+    let mut desk = Desk::completed(&[BUBBLE], &[speech(SPEECH, BUBBLE)]);
+    let (fits, outside) = (desk.paint(BLANK, 50), desk.restore(OTHER_BUBBLE));
+    // Se crea después que `fits` y lo pisa: sigue vigente.
+    let [x, y, ..] = BLANK;
+    let over = [x + 5, y + 5, 10, 10];
+    desk.paint(over, 90);
+    edit_from_another_opening(&desk.root, |writer| {
+        for id in [fits, outside] {
+            writer.update_patch(id, |patch| {
+                patch.source_hash = Fingerprint::from_bytes([7; 32]);
+                if id == outside {
+                    patch.mask.extent = MaskExtent::Crop(crop([WIDTH, 0, 120, 100]));
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
+    });
+    desk.run();
+    let gray = PixelFormat::Gray8;
+    let mut without = expected(gray, MARGIN, &[CLEANED], &[]);
+    let mut pixels = without.clone();
+    put(&mut without, gray, over, Put::Level(90), nowhere);
+    put(&mut pixels, gray, BLANK, Put::Level(50), nowhere);
+    put(&mut pixels, gray, over, Put::Level(90), nowhere);
+    desk.assert_pixels(&without);
+    assert_eq!(desk.patches().len(), 3);
+    let waiting = |desk: &Desk| {
+        let summary = desk.summary();
+        let stale = summary.chapter.issues.get(&Issue::StaleHumanField).copied();
+        let queue = summary.queue.into_iter().filter_map(|item| {
+            let QueueTarget::Patch(id) = item.target else {
+                return None;
+            };
+            assert!(item.blocks_publication);
+            assert_eq!((item.page, item.position, item.status), (1, None, None));
+            assert_eq!(item.issues, [Issue::StaleHumanField]);
+            Some(id)
+        });
+        let queue: BTreeSet<PatchId> = queue.collect();
+        assert_eq!(stale.unwrap_or_default(), queue.len());
+        queue
+    };
+    assert_eq!(waiting(&desk), BTreeSet::from([fits, outside]));
+
+    // El que no cabe no se puede confirmar.
+    let error = desk.try_command(&EditorialCommand::ConfirmPatch(outside));
+    assert!(matches!(
+        error,
+        Err(PipelineError::Patch(PatchFailure::InvalidMask))
+    ));
+    // Al confirmar el otro se aplica, en su puesto.
+    desk.command(&EditorialCommand::ConfirmPatch(fits));
+    assert_eq!(waiting(&desk), BTreeSet::from([outside]));
+    desk.run();
+    desk.assert_pixels(&pixels);
+    desk.command(&EditorialCommand::ArchivePatch(outside));
+    assert_eq!(waiting(&desk), BTreeSet::new());
+
+    // Confirmarlo otra vez no cambia nada, y deshacerlo lo devuelve a la espera.
+    let again = desk.command(&EditorialCommand::ConfirmPatch(fits));
+    assert!(!again.changed);
+    desk.undo();
+    desk.undo();
+    assert_eq!(waiting(&desk), BTreeSet::from([fits, outside]));
+    desk.run();
+    desk.assert_pixels(&without);
+}
+
+/// Un parche de una página no está pendiente en las demás, que tienen otra imagen.
+#[test]
+fn a_patch_only_concerns_its_page() {
+    let gray = PixelFormat::Gray8;
+    let other = encoded(gray, &vec![200; (WIDTH * HEIGHT) as usize], None);
+    let pages = [encoded(gray, &drawn(gray), None), other];
+    let mut desk = Desk::from_files(&pages, gray, &[], &[]);
+    desk.paint(BLANK, 1);
+    desk.run();
+    let summary = desk.summary();
+    let is_patch = |item: &QueueItem| matches!(item.target, QueueTarget::Patch(_));
+    assert!(!summary.queue.iter().any(is_patch));
+    assert!(!summary.chapter.issues.contains_key(&Issue::StaleHumanField));
+}
+
+/// Una máscara de página entera de otro tamaño, o una pintura de otro formato, encajan con
+/// la imagen nueva si solo se mira el recorte. Tampoco se pueden confirmar.
+#[test]
+fn a_patch_that_cannot_be_applied_is_not_confirmed() {
+    let mut desk = Desk::completed(&[], &[]);
+    let (whole, painted) = (desk.paint(BLANK, 1), desk.paint(BLANK, 2));
+    let small = mask_png(PixelSize::new(WIDTH - 1, HEIGHT).unwrap(), |_, _| true);
+    let small = desk.publish(&small);
+    let color = paint_png(PixelFormat::Rgb8, BLANK, 1);
+    let color = desk.publish(&color);
+    edit_from_another_opening(&desk.root, |writer| {
+        writer.confirm_asset(&small)?;
+        writer.confirm_asset(&color)?;
+        for id in [whole, painted] {
+            writer.update_patch(id, |patch| {
+                patch.source_hash = Fingerprint::from_bytes([7; 32]);
+                if id == whole {
+                    patch.mask.extent = MaskExtent::FullPage;
+                    patch.mask.asset.fingerprint = small.fingerprint();
+                } else if let PatchAction::Paint(paint) = &mut patch.action {
+                    paint.fingerprint = color.fingerprint();
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
+    });
+    for (id, failure) in [
+        (whole, PatchFailure::InvalidMask),
+        (painted, PatchFailure::InvalidPaint),
+    ] {
+        let error = desk.try_command(&EditorialCommand::ConfirmPatch(id));
+        assert!(matches!(error, Err(PipelineError::Patch(found)) if found == failure));
+    }
+    desk.run();
+    desk.assert_untouched();
+}
+
+/// Un parche que no se podría aplicar se rechaza al crearlo, sin guardar nada.
+#[test]
+fn a_patch_that_cannot_be_applied_is_rejected() {
+    let mut desk = Desk::completed(&[], &[]);
+    let before = desk.project.revisions().unwrap();
+    let [x, y, width, height] = BLANK;
+    let create = |mask, patch| EditorialCommand::CreatePatch {
+        page: desk.page,
+        mask,
+        patch,
+    };
+    let mask = desk.patch_mask(BLANK);
+    let paint = |format, area| EditedPatch::Paint(desk.publish(&paint_png(format, area, 1)));
+    let empty = EditedMask {
+        asset: desk.publish(&mask_png(crop(BLANK).size(), |_, _| false)),
+        ..mask
+    };
+    let outside = EditedMask {
+        extent: MaskExtent::Crop(crop([WIDTH - 1, y, width, height])),
+        ..mask
+    };
+    let other_size = EditedMask {
+        extent: MaskExtent::Crop(crop([x, y, width, height + 1])),
+        ..mask
+    };
+    let gray = PixelFormat::Gray8;
+    let cases = [
+        (create(empty, EditedPatch::Restore), PatchFailure::EmptyZone),
+        (
+            create(outside, EditedPatch::Restore),
+            PatchFailure::InvalidMask,
+        ),
+        (
+            create(other_size, EditedPatch::Restore),
+            PatchFailure::InvalidMask,
+        ),
+        (
+            create(mask, paint(PixelFormat::Rgb8, BLANK)),
+            PatchFailure::InvalidPaint,
+        ),
+        (
+            create(mask, paint(gray, [x, y, width + 1, height])),
+            PatchFailure::InvalidPaint,
+        ),
+        (
+            create(mask, EditedPatch::Paint(mask.asset)),
+            PatchFailure::InvalidPaint,
+        ),
+    ];
+    for (command, failure) in cases {
+        let error = desk.try_command(&command).unwrap_err();
+        assert!(
+            matches!(error, PipelineError::Patch(found) if found == failure),
+            "{error} en lugar de {failure}"
+        );
+    }
+    assert_eq!(desk.project.revisions().unwrap(), before);
+    assert_eq!(desk.patches(), []);
+
+    let missing = PatchId::generate(&mut SequentialIdGenerator::new(1));
+    for command in [
+        EditorialCommand::ArchivePatch(missing),
+        EditorialCommand::ConfirmPatch(missing),
+        EditorialCommand::RestorePatch(missing),
+    ] {
+        assert!(matches!(
+            desk.try_command(&command),
+            Err(PipelineError::Element {
+                element: ElementRef::Patch(id),
+                error: StoreError::NotFound { .. },
+            }) if id == missing
+        ));
+    }
+    let active = desk.paint(BLANK, 1);
+    assert!(matches!(
+        desk.try_command(&EditorialCommand::RestorePatch(active)),
+        Err(PipelineError::Element {
+            error: StoreError::NotArchived { .. },
+            ..
+        })
+    ));
+    desk.command(&EditorialCommand::ArchivePatch(active));
+    assert!(matches!(
+        desk.try_command(&EditorialCommand::ArchivePatch(active)),
+        Err(PipelineError::Element {
+            error: StoreError::Archived { .. },
+            ..
+        })
+    ));
+}
+
+/// Si se daña la pintura de un parche, la página falla: no se publica un arte sin él.
+#[test]
+fn a_damaged_patch_does_not_disappear_silently() {
+    let mut desk = Desk::completed(&[BUBBLE], &[speech(SPEECH, BUBBLE)]);
+    desk.paint(BLANK, 50);
+    let PatchAction::Paint(paint) = desk.patches()[0].action else {
+        panic!("el parche pinta");
+    };
+    damage(&desk, &paint);
+    let report = desk.run();
     assert_eq!(desk.outcome(&report), Some(UnitOutcome::Failed));
+    assert_eq!(desk.clean().state.status, UnitStatus::Failed);
+}
+
+/// Un relleno que falló deja de impedir la publicación cuando el editor tapa el texto con
+/// pintura, y vuelve a hacerlo si destapa alguna letra.
+#[test]
+fn painting_over_a_text_that_was_not_filled_resolves_it() {
+    let mut desk = Desk::new(PixelFormat::Gray8, &[BUBBLE], &[speech(SPEECH, BUBBLE)]);
+    desk.vision.fail_with(|| {
+        VisionError::InvalidInput(musubi_domain::stages::vision::InvalidVisionInput::ImageTooLarge)
+    });
+    desk.run();
+    let id = desk.at(SPEECH).id();
+    assert_eq!(desk.issues(id), FAILED);
+
+    let [x, y, width, height] = letters(SPEECH);
+    desk.paint([x, y, width - 1, height], 200);
+    desk.run();
+    assert_eq!(desk.issues(id), FAILED);
+    desk.paint([x + width - 1, y, 1, height], 200);
+    desk.run();
+    assert_eq!(desk.issues(id), []);
+    desk.assert_nothing_left();
+
+    let restored = desk.restore([x + 3, y + 3, 1, 1]);
+    desk.run();
+    assert_eq!(desk.issues(id), FAILED);
+    desk.command(&EditorialCommand::ArchivePatch(restored));
+    desk.run();
+    assert_eq!(desk.issues(id), []);
+}
+
+/// Solo cuenta el texto que está en su globo, y tapar uno no resuelve los demás.
+#[test]
+fn painting_over_a_text_only_resolves_what_it_covers() {
+    // Las letras sobresalen del globo por la derecha.
+    let sticking_out = [110, 50, 60, 40];
+    let texts = [
+        speech(sticking_out, BUBBLE),
+        speech(OTHER_SPEECH, OTHER_BUBBLE),
+    ];
+    let mut desk = Desk::new(PixelFormat::Gray8, &[BUBBLE, OTHER_BUBBLE], &texts);
+    desk.vision
+        .fail_with(|| VisionError::Inference(AdapterFailure::Other));
+    desk.run();
+    let [first, second] = [sticking_out, OTHER_SPEECH].map(|bbox| desk.at(bbox).id());
+    assert_eq!([first, second].map(|id| desk.issues(id)), [FAILED, FAILED]);
+
+    let [x, y, width, height] = letters(sticking_out);
+    let inside = BUBBLE[0] + BUBBLE[2] - x;
+    assert!((1..width).contains(&inside));
+    desk.paint([x, y, inside, height], 200);
+    desk.run();
+    assert_eq!([first, second].map(|id| desk.issues(id)), [&[], FAILED]);
+}
+
+// ---------------------------------------------------------------------------
+// Relleno de una zona
+
+/// Rellenar una zona la guarda como un parche que se puede deshacer. Solo cambia sus
+/// píxeles, parte del original con los parches anteriores y no repite lo ya limpiado.
+#[test]
+fn a_filled_zone_changes_nothing_outside() {
+    for format in [PixelFormat::Gray8, PixelFormat::Rgb8] {
+        let mut desk = Desk::new(format, &[BUBBLE], &[speech(SPEECH, BUBBLE)]);
+        desk.run();
+        let [x, y, ..] = BLANK;
+        let earlier = [x - 10, y - 10, 30, 30];
+        desk.paint(earlier, 60);
+        let outcome = desk.fill(&zone(BLANK)).unwrap();
+        assert!(!outcome.is_clipped);
+        created_patch(&outcome.edit);
+        let mut base = drawn(format);
+        put(&mut base, format, earlier, Put::Level(60), nowhere);
+        let (image, text) = desk.vision.filled_from.lock().unwrap().take().unwrap();
+        assert!(image == base);
+        // Para que no cuente las letras como fondo.
+        assert_marks(&text, |x, y| contains(letters(SPEECH), x, y));
+
+        desk.run();
+        let mut pixels = expected(format, MARGIN, &[CLEANED], &[]);
+        put(&mut pixels, format, earlier, Put::Level(60), nowhere);
+        let without = pixels.clone();
+        put(&mut pixels, format, BLANK, Put::Fill, nowhere);
+        desk.assert_pixels(&pixels);
+        desk.assert_nothing_left();
+
+        // Guarda solo lo que marcó el editor.
+        let patch = desk.patches()[1];
+        assert_eq!(patch.mask.extent, MaskExtent::Crop(crop(BLANK)));
+        let mut desk = desk.reopen();
+        desk.undo();
+        desk.run();
+        desk.assert_pixels(&without);
+        desk.redo();
+        desk.run();
+        desk.assert_pixels(&pixels);
+    }
+}
+
+/// Lo protegido de la zona queda como estaba, y se avisa.
+#[test]
+fn a_filled_zone_keeps_the_protected_art() {
+    let mut desk = Desk::completed(&[], &[free(SOUND, RegionKind::SfxFloating)]);
+    let around = [60, 30, 100, 90];
+    let outcome = desk.fill(&zone(around)).unwrap();
+    assert!(outcome.is_clipped);
+    desk.run();
+    let mut pixels = drawn(PixelFormat::Gray8);
+    let protected = |x, y| reaches(letters(SOUND), MARGIN, x, y);
+    put(
+        &mut pixels,
+        PixelFormat::Gray8,
+        around,
+        Put::Fill,
+        protected,
+    );
+    desk.assert_pixels(&pixels);
+
+    let before = desk.project.revisions().unwrap();
+    let [x, y, ..] = letters(SOUND);
+    let size = PixelSize::new(4, 4).unwrap();
+    let small = MaskBitmap::new(MaskExtent::FullPage, size, vec![true; 16]).unwrap();
+    let failures = [
+        (zone([x + 2, y + 2, 5, 5]), PatchFailure::ProtectedZone),
+        (zone([0, 0, 0, 0]), PatchFailure::EmptyZone),
+        (small, PatchFailure::InvalidMask),
+    ];
+    for (zone, failure) in failures {
+        let error = desk.fill(&zone).unwrap_err();
+        assert!(matches!(error, PipelineError::Patch(found) if found == failure));
+    }
+    assert_eq!(desk.project.revisions().unwrap(), before);
+}
+
+/// Si el relleno no termina, no se guarda nada y se dice por qué.
+#[test]
+fn a_zone_that_is_not_filled_saves_nothing() {
+    use musubi_domain::stages::vision::InvalidVisionInput::ImageTooLarge;
+
+    let mut desk = Desk::completed(&[], &[]);
+    let before = desk.project.revisions().unwrap();
+    let failures: [(fn() -> VisionError, PatchFailure); 2] = [
+        (
+            || VisionError::InvalidInput(ImageTooLarge),
+            PatchFailure::ZoneTooLarge,
+        ),
+        (
+            || VisionError::ModelUnavailable,
+            PatchFailure::Stage(StageError::ModelUnavailable),
+        ),
+    ];
+    for (error, failure) in failures {
+        desk.vision.fail_with(error);
+        let error = desk.fill(&zone(BLANK)).unwrap_err();
+        assert!(matches!(error, PipelineError::Patch(found) if found == failure));
+    }
+    *desk.vision.failure.lock().unwrap() = None;
+
+    // Una página que no existe no es una que ha cambiado.
+    let missing = PageId::generate(&mut SequentialIdGenerator::new(1));
+    let page = std::mem::replace(&mut desk.page, missing);
+    assert!(matches!(
+        desk.fill(&zone(BLANK)),
+        Err(PipelineError::Element {
+            element: ElementRef::Page(id),
+            error: StoreError::NotFound { .. },
+        }) if id == missing
+    ));
+    desk.page = page;
+
+    // Sin ningún relleno registrado.
+    let error = Orchestrator::new(PipelineConfig::default()).fill_zone(
+        &mut desk.project,
+        desk.page,
+        &zone(BLANK),
+        &before,
+        &CancellationToken::new(),
+    );
+    assert!(matches!(
+        error,
+        Err(PipelineError::Patch(PatchFailure::Stage(
+            StageError::ModelUnavailable
+        )))
+    ));
+
+    // Cancelado durante el relleno.
+    let cancel = CancellationToken::new();
+    let token = cancel.clone();
+    let call = desk.vision.inpainted.load(Ordering::SeqCst) + 1;
+    *desk.vision.during.lock().unwrap() = Some((call, Box::new(move || token.cancel())));
+    let error = desk.fill_with(&zone(BLANK), &before, &cancel);
+    assert!(matches!(error, Err(PipelineError::Cancelled)));
+    assert_eq!(desk.project.revisions().unwrap(), before);
+    assert_eq!(desk.patches(), []);
+
+    // La página cambia durante el relleno, o ya había cambiado antes de empezar.
+    let root = desk.root.clone();
+    let hook = move || {
+        edit_from_another_opening(&root, |writer| {
+            let page = writer.content()?.pages[0].page.id();
+            writer.update_page(page, |page| {
+                page.note_band_mut().clear_by_human(None);
+                Ok(())
+            })
+        });
+    };
+    *desk.vision.during.lock().unwrap() = Some((call + 1, Box::new(hook)));
+    for calls in [call + 1, call + 1] {
+        let error = desk.fill_with(&zone(BLANK), &before, &CancellationToken::new());
+        assert!(matches!(
+            error,
+            Err(PipelineError::Store(StoreError::ScopeConflict { .. }))
+        ));
+        assert_eq!(desk.vision.inpainted.load(Ordering::SeqCst), calls);
+    }
+    assert_eq!(desk.patches(), []);
 }

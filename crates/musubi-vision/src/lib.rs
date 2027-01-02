@@ -64,8 +64,8 @@ pub use background::is_background_flat;
 pub use bubble::{BUBBLE_SEG_VERSION, ClassicBubbleSegmenter};
 pub use classify::{CLASSIFY_VERSION, HeuristicClassifier};
 pub use clean::{
-    AuthorizedArea, CLEAN_VERSION, ProtectedZone, TextInBubble, authorized_area, compose,
-    text_in_bubble,
+    AuthorizedArea, CLEAN_VERSION, PatchArea, ProtectedZone, TextInBubble, authorized_area,
+    compose, crop, patch_area, restore, text_in_bubble,
 };
 pub use detector::ComicTextDetector;
 pub use english::{PaddleOcr, PaddleOcrFiles};

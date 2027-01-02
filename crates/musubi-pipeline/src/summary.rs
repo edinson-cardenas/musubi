@@ -5,8 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use musubi_domain::stages::ingest::{PageFailure, PageNotices};
 use musubi_domain::{
-    ChapterContent, CulturalNote, ElementRef, Issue, NoteDisposition, PageContent, PageId, Panel,
-    PanelId, SourceLanguage, StageKind, TargetLanguage, TextRegion, Tracked, UnitScope,
+    ChapterContent, CleanPatch, CulturalNote, ElementRef, Issue, NoteDisposition, PageContent,
+    PageId, Panel, PanelId, PatchApplicability, PatchId, SourceLanguage, StageKind, TargetLanguage,
+    TextRegion, Tracked, UnitScope,
 };
 use musubi_store::{
     AssetKey, AssetProblemKind, AssetReport, CheckDepth, ImportSlot, ImportState, PageConflicts,
@@ -39,8 +40,8 @@ pub struct Overview {
     /// que puede no ser el guardado. Las que abarcan todo el capítulo solo
     /// cuentan en él.
     pub stages: BTreeMap<StageKind, BTreeMap<PlanState, usize>>,
-    /// Incidencias de regiones y notas, y viñetas con una decisión del editor
-    /// por confirmar.
+    /// Incidencias de regiones y notas, y viñetas y parches con una decisión del
+    /// editor por confirmar.
     pub issues: BTreeMap<Issue, usize>,
     /// Conflictos de reconciliación por resolver.
     pub conflicts: usize,
@@ -88,6 +89,9 @@ pub enum QueueTarget {
     /// Viñeta cuya geometría fijó el editor y quedó obsoleta (§4.4). No se
     /// aprueba: se confirma o se cambia con su comando.
     Decision(PanelId),
+    /// Parche de otra imagen, que no se aplica (§4.4). No se aprueba: se confirma o se
+    /// archiva con su comando.
+    Patch(PatchId),
 }
 
 /// Elemento sin aprobar, o aprobado con algo que todavía impide publicar.
@@ -96,10 +100,10 @@ pub struct QueueItem {
     pub target: QueueTarget,
     pub page: u32,
     /// Posición de lectura, desde 1, de la región, de la que lleva la nota o
-    /// de la viñeta. `None` si se revisa la página.
+    /// de la viñeta. `None` si es la página o un parche.
     pub position: Option<u32>,
-    /// `None` si no se aprueba ([`QueueTarget::Conflict`] y
-    /// [`QueueTarget::Decision`]).
+    /// `None` si no se aprueba ([`QueueTarget::Conflict`],
+    /// [`QueueTarget::Decision`] y [`QueueTarget::Patch`]).
     pub status: Option<EffectiveReview>,
     pub issues: Vec<Issue>,
     /// Es un conflicto o alguna de sus incidencias impide publicar (§6.6).
@@ -116,7 +120,8 @@ pub struct ProjectSummary {
     pub pages: Vec<PageSummary>,
     /// Lo que falta para publicar: regiones, notas incluidas y páginas sin
     /// rotulación por aprobar, las aprobadas con una incidencia que lo sigue
-    /// impidiendo, y los conflictos y las decisiones obsoletas de viñeta.
+    /// impidiendo, los conflictos, las decisiones obsoletas de viñeta y los
+    /// parches de otra imagen.
     /// Primero lo que tiene incidencias que impiden publicar y, dentro de cada
     /// grupo, en orden de lectura.
     pub queue: Vec<QueueItem>,
@@ -313,6 +318,17 @@ fn stale_panels(page: &PageContent) -> impl Iterator<Item = &Panel> {
     })
 }
 
+/// Parches de una página que se definieron sobre otra imagen.
+fn stale_patches<'a>(
+    content: &'a ChapterContent,
+    page: &PageContent,
+) -> impl Iterator<Item = &'a CleanPatch> {
+    let (id, source) = (page.page.id(), page.page.source().fingerprint);
+    content.patches.iter().filter(move |patch| {
+        patch.page_id == id && patch.applicability(source) == PatchApplicability::NeedsReview
+    })
+}
+
 /// Contadores del capítulo y de cada página, que se rellenan a la vez.
 struct Counters {
     chapter: Overview,
@@ -396,7 +412,8 @@ fn summarize(
                 .iter()
                 .flat_map(|region| region_issues(planner, region));
             let panels = stale_panels(page).map(|_| Issue::StaleHumanField);
-            for issue in regions.chain(panels) {
+            let patches = stale_patches(content, page).map(|_| Issue::StaleHumanField);
+            for issue in regions.chain(panels).chain(patches) {
                 *overview.issues.entry(issue).or_default() += 1;
             }
         });
@@ -448,6 +465,14 @@ fn summarize(
             target: QueueTarget::Decision(panel.id()),
             page: page.page.number().get(),
             position: Some(panel.reading_order() + 1),
+            status: None,
+            issues: vec![Issue::StaleHumanField],
+            blocks_publication: true,
+        }));
+        queue.extend(stale_patches(content, page).map(|patch| QueueItem {
+            target: QueueTarget::Patch(patch.id),
+            page: page.page.number().get(),
+            position: None,
             status: None,
             issues: vec![Issue::StaleHumanField],
             blocks_publication: true,

@@ -816,14 +816,41 @@ impl<'a> Planner<'a> {
             .map(|region| {
                 let cleaning = if self.can_clean(region.id()) {
                     Cleaning::Clean
-                } else if self.has_reliable_text_mask(page, region) {
-                    Cleaning::ProtectMask
                 } else {
-                    Cleaning::ProtectBox
+                    Cleaning::Protect {
+                        by_mask: self.has_reliable_text_mask(page, region),
+                        from_patches: self.is_protected_from_patches(page, region),
+                    }
                 };
                 (region, cleaning)
             })
             .collect()
+    }
+
+    /// Los parches del editor tampoco pueden tocar la región (§6.4): es una onomatopeya, un
+    /// texto suelto, texto de fondo o `Ignore`, o podría serlo. Lo que no se sabe protege:
+    /// el tipo que nadie ha propuesto, y si hay un globo cuando no tiene su máscara ni se
+    /// han buscado los de la página.
+    fn is_protected_from_patches(&self, page: &PageContent, region: &TextRegion) -> bool {
+        let has_own_kind = || {
+            !region.kind().is_protected()
+                && self
+                    .current(&effective_key(region.id()))
+                    .is_some_and(has_own_kind)
+        };
+        let is_in_bubble = || {
+            let bubble = UnitKey::new(StageKind::BubbleSeg, UnitScope::Region(region.id()));
+            let detect = UnitKey::new(StageKind::Detect, UnitScope::Page(page.page.id()));
+            region.bubble_mask().value().is_some()
+                || self.current(&detect).is_some()
+                    && self
+                        .current(&bubble)
+                        .is_some_and(|unit| unit.result == UnitResult::OutsideBubble(false))
+        };
+        !region.kind().value().is_cleanable()
+            || self.has_cleaning_doubt(region) != Some(false)
+            || has_own_kind()
+            || !is_in_bubble()
     }
 
     /// La máscara de texto sirve para proteger la región en lugar de su caja (§6.4): es
@@ -1150,10 +1177,12 @@ impl<'a> Planner<'a> {
         h.text(&self.config.inpaint().uniform_percent().to_string());
         hash_page_image(h, page);
         // El orden de aplicación es el de los comandos persistidos (§4.4).
+        let mut has_patches = false;
         for patch in &self.content.patches {
             if patch.page_id == page.page.id() {
                 h.text("patch");
                 hash_patch(h, patch);
+                has_patches = true;
             }
         }
         for (region, cleaning) in self.cleaning(page) {
@@ -1162,6 +1191,12 @@ impl<'a> Planner<'a> {
             // Depende de qué unidades están vigentes y de qué decisiones del editor están
             // obsoletas, que no están en nada de lo que sigue.
             h.text(cleaning.tag());
+            if let Cleaning::Protect { from_patches, .. } = cleaning
+                && has_patches
+            {
+                h.text("from-patches");
+                hash_bool(h, from_patches);
+            }
             hash_geometry(h, region.geometry().value());
             hash_mask(h, region.text_mask());
             hash_mask(h, region.bubble_mask());
