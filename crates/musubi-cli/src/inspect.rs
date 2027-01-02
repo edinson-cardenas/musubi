@@ -252,6 +252,7 @@ fn show_queue(
             QueueTarget::Conflict(ElementRef::Panel(_)) => format!("viñeta {position}"),
             QueueTarget::Conflict(_) => format!("región descartada {position}"),
             QueueTarget::Decision(_) => format!("viñeta {position}"),
+            QueueTarget::Patch(_) => "parche de otra imagen".to_owned(),
         };
         let mut details = match (item.target, item.status) {
             (_, Some(status)) => vec![labels::review(status)],
@@ -291,8 +292,8 @@ fn join_named<'a>(counters: impl Iterator<Item = (&'a str, impl Display)>, none:
 #[cfg(test)]
 mod tests {
     use musubi_pipeline::{
-        CancellationToken, EffectiveReview, Issue, Orchestrator, PageId, PanelId, PipelineConfig,
-        RegionId, SystemIdGenerator,
+        CancellationToken, EffectiveReview, Issue, Orchestrator, PageId, PanelId, PatchId,
+        PipelineConfig, RegionId, SystemIdGenerator,
     };
 
     use super::*;
@@ -341,6 +342,12 @@ mod tests {
                 Some(EffectiveReview::Pending),
                 Vec::new(),
             ),
+            item(
+                QueueTarget::Patch(PatchId::generate(ids)),
+                None,
+                None,
+                vec![Issue::StaleHumanField],
+            ),
         ];
         let mut out = Vec::new();
         let mut session = Session {
@@ -353,8 +360,8 @@ mod tests {
             err: &mut Vec::new(),
         };
         let queue: Vec<&QueueItem> = queue.iter().collect();
+        show_queue(&mut session, &queue, 6).unwrap();
         show_queue(&mut session, &queue, 5).unwrap();
-        show_queue(&mut session, &queue, 4).unwrap();
         let shown = String::from_utf8(out).unwrap();
         let (complete, limited) = shown.split_at(shown.rfind("Cola de revisión:").unwrap());
         assert_eq!(
@@ -364,7 +371,8 @@ mod tests {
              página 2, viñeta 1: conflicto por resolver\n  \
              página 2, región descartada 4: conflicto por resolver\n  \
              página 2, viñeta 2: decisión del editor por confirmar\n  \
-             página 2, sin regiones que rotular: pendiente\n"
+             página 2, sin regiones que rotular: pendiente\n  \
+             página 2, parche de otra imagen: decisión del editor por confirmar\n"
         );
         assert!(limited.ends_with("  y 1 más; usa --page para ver los de una página\n"));
     }

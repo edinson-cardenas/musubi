@@ -12,7 +12,7 @@ use musubi_domain::stages::vision::{
 use musubi_domain::{MaskBitmap, PixelFormat, PixelPoint, PixelRect};
 use musubi_pipeline::{
     BubbleSegStage, ClassifyStage, DetectStage, EffectiveClassificationStage, InpaintSettings,
-    ModelFailureKind,
+    ModelFailureKind, PatchFailure,
 };
 use support::*;
 
@@ -171,6 +171,11 @@ struct Desk {
 
 impl Desk {
     fn new(format: PixelFormat) -> Self {
+        Self::with_ink(format, None)
+    }
+
+    /// Con una mancha de tinta en las dos páginas.
+    fn with_ink(format: PixelFormat, stain: Option<Box4>) -> Self {
         let folder = tempfile::tempdir().unwrap();
         let input = folder.path().join("paginas");
         std::fs::create_dir(&input).unwrap();
@@ -180,7 +185,14 @@ impl Desk {
         };
         for page in 0..2 {
             let file = input.join(format!("{page}.png"));
-            image::save_buffer(file, &drawn(page, format), WIDTH, HEIGHT, color).unwrap();
+            let mut pixels = drawn(page, format);
+            let inked = points().zip(pixels.chunks_exact_mut(format.channels()));
+            for ((x, y), pixel) in inked {
+                if stain.is_some_and(|stain| contains(stain, x, y)) {
+                    pixel.fill(INK);
+                }
+            }
+            image::save_buffer(file, &pixels, WIDTH, HEIGHT, color).unwrap();
         }
         let request = ImportRequest {
             project: folder.path().join("cap.musubi"),
@@ -295,6 +307,46 @@ fn only_a_page_with_screentone_waits_for_the_model() {
         }
         let missing = [UnitOutcome::ModelUnavailable, UnitOutcome::Reused];
         assert_eq!(desk.run(&orchestrator), missing);
+    }
+}
+
+/// Una mancha en el fondo liso de un globo, en otro sitio que su texto, se rellena sin
+/// modelo con los niveles que la rodean. En la trama hace falta, y no se guarda nada.
+#[test]
+fn a_zone_marked_by_the_editor_uses_the_same_fills() {
+    const STAIN: Box4 = [60, 60, 30, 20];
+    let bits = points().map(|(x, y)| contains(STAIN, x, y)).collect();
+    let size = PixelSize::new(WIDTH, HEIGHT).unwrap();
+    let zone = MaskBitmap::new(MaskExtent::FullPage, size, bits).unwrap();
+    for format in [PixelFormat::Gray8, PixelFormat::Rgb8] {
+        let mut desk = Desk::with_ink(format, Some(STAIN));
+        let orchestrator = orchestrator(PipelineConfig::default(), desk.without_model());
+        desk.run(&orchestrator);
+        let [screentone, flat] = desk.pages[..] else {
+            panic!("hay dos páginas");
+        };
+        let cancel = CancellationToken::new();
+        let mut fill = |page| {
+            let seen = desk.project.revisions().unwrap();
+            orchestrator.fill_zone(&mut desk.project, page, &zone, &seen, &cancel)
+        };
+        assert!(matches!(
+            fill(screentone),
+            Err(PipelineError::Patch(PatchFailure::Stage(
+                StageError::ModelUnavailable
+            )))
+        ));
+        assert!(!fill(flat).unwrap().is_clipped);
+        assert_eq!(desk.project.load().unwrap().0.patches.len(), 1);
+
+        desk.run(&orchestrator);
+        let bytes = desk.project.read_asset(&desk.art(1).unwrap()).unwrap();
+        let art = image::load_from_memory(&bytes).unwrap().into_bytes();
+        let found = points().zip(art.chunks_exact(format.channels()));
+        for ((x, y), found) in found.filter(|((x, y), _)| contains(STAIN, *x, *y)) {
+            let under = (0..).map(|channel| background(1, x, y, channel));
+            assert!(found.iter().copied().eq(under.take(found.len())));
+        }
     }
 }
 

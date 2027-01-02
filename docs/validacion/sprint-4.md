@@ -150,7 +150,7 @@ Guardarlas no cambia la huella de `clean` ni retira aprobaciones. Solo cuentan m
 
 - Resuelto en parte el 2027-01-01: casi todos los globos `Provisional` de `cap-01` estaban [pegados a otro](sprint-3.md#globos-pegados-2027-01-01). Con la regla nueva se podrían limpiar 158 textos en lugar de 69.
 - S3.6: medir con páginas reales cuánto se sale de su globo una máscara `Usable` y fijar la tolerancia, como pide S3.3.
-- S4.4: una página con parches se rechaza, para no perderlos en silencio.
+- Resuelto en [S4.4](#s44-parches-humanos): una página con parches se rechazaba, para no perderlos en silencio.
 - Los puntos que quedaban para S4.3 se responden en [su registro](#s43-limpieza-híbrida).
 
 ## S4.3 Limpieza híbrida
@@ -234,8 +234,52 @@ Solo se copian los píxeles del área autorizada, sea cual sea el relleno.
 **Pendiente.**
 
 - S4.6: probar el modelo con páginas reales que tengan tramas o dibujo bajo el texto.
-- S4.4: una página con parches del editor se sigue rechazando.
+- Resuelto en [S4.4](#s44-parches-humanos): una página con parches del editor se seguía rechazando.
 - Repetir la orden no reintenta un relleno que falló, porque la página queda vigente. Hay que cambiar algo de la región. Repetir la limpieza de una página está previsto en §6.9.
 - Un relleno no se puede cancelar a mitad. El mayor que se admite, de 16 Mpx sobre trama, usa unas 121 ventanas si es cuadrado, unos 8 minutos, y hasta 218 si es muy alargado, unos 15. Uno de 1000 px de lado, 9 ventanas.
 - Planificar sigue creciendo con el cuadrado de las páginas que ganan una incidencia en la misma ejecución.
 - S7.1: limpiar desde la aplicación y mostrar el resultado.
+
+## S4.4 Parches humanos
+
+**Estado.** Verificada, a falta de la interfaz, que es del Sprint 7. `clean` aplica ya los parches del editor, y el pipeline rellena una zona marcada.
+
+Verificación del 2027-01-02 en el mismo equipo que S3.1. No hay dependencias nuevas ni cambia el esquema de los proyectos.
+
+**Qué se puede hacer.** Son comandos del historial, como los demás del editor:
+
+| Comando | Efecto | Se puede deshacer |
+|---|---|---|
+| Pintar | Copia una pintura donde marca la máscara | Sí |
+| Restaurar | Devuelve los píxeles del original donde marca la máscara | Sí |
+| Rellenar una zona | Calcula el relleno con las reglas de S4.3 y lo guarda como un parche que pinta | Sí |
+| Confirmar | Acepta para la imagen vigente un parche de otra, si se puede aplicar en ella | Sí |
+| Archivar | Lo retira sin perder su puesto en el orden | Sí |
+| Recuperar uno archivado | Vuelve a su puesto | No: se archiva otra vez |
+
+**Cómo se aplican** (`crates/musubi-pipeline/src/clean.rs`).
+
+1. Después de la limpieza automática, en el orden de sus comandos.
+2. Solo cambian lo que marca su máscara, sin dilatarla, y nada dentro de una onomatopeya, un texto suelto, un texto de fondo, una región `Ignore` o una que podría serlo. Un diálogo que solo está pendiente de limpiar no los limita. Si no se sabe si un texto está en un globo, se protege hasta saberlo (decisión del usuario del 2027-01-02).
+3. Un parche de otra imagen no se aplica. Aparece en la cola como decisión por confirmar e impide la exportación final.
+4. Si los parches pintan todo el texto de una región cuyo relleno falló, su incidencia se retira.
+5. Si no cambia ningún píxel de la página, no se publica arte.
+
+**Rellenar una zona.** Parte del original con los parches anteriores, así que no depende de que la limpieza esté al día. No se guarda nada si la zona está vacía o protegida entera, ocupa más de 16 Mpx, falta el modelo que necesita, se cancela o la página cambió mientras tanto. Devuelve si se ha recortado por una zona protegida.
+
+**Evidencia.**
+
+- Casos del plan, con el orquestador y un proyecto de verdad (`crates/musubi-pipeline/tests/clean.rs`): dos parches superpuestos, restauración, deshacer y rehacer, archivar y recuperar, arte limpio regenerado y proyecto reabierto. Una zona rellenada no cambia nada fuera de ella, píxel a píxel, en gris y en RGB, ni lo que rodea sin marcarlo.
+- Con los rellenos reales y sin modelo (`installed_clean.rs`): una mancha sobre un fondo liso desaparece, y sobre una trama se indica que falta el modelo sin guardar nada.
+- Parches de otra imagen, también con una máscara que ya no cabe o una pintura de otro formato; parches y pinturas que no se pueden aplicar; un recurso dañado, que hace fallar la página en lugar de perder el parche en silencio.
+- Protección: una onomatopeya y su borde, también al marcar justo a su lado; un tipo dudoso o que no se puede leer; un texto del que no se sabe si está en un globo, hasta buscarlo o marcarlo; y uno cuya caja se movió, hasta buscarlo otra vez.
+- Errores introducidos a propósito: las pruebas detectan 42 de 43. Uno se escapaba, el del borde de las letras protegidas, y obligó a añadir su prueba. El que queda hace que la huella de una página sin parches cambie de más, y solo repetiría su limpieza.
+- Pasan 1799 pruebas de Rust y 169 de la interfaz, sin fallos. Hay 16 de Rust que se omiten. Formato, Clippy, Cargo Deny, la documentación y el grafo de §3.1 están bien. El recorrido con la aplicación real pasa entero.
+
+**Revisiones.** `security-privacy` aprueba en la primera ronda; `spec-conformance`, `rust-quality` y `test-qa`, en la segunda (2027-01-02). La primera encontró que se podía confirmar un parche que no se puede aplicar, lo que dejaba la página sin limpiar; que cancelar al final de un relleno no evitaba guardarlo; y que faltaban varias pruebas. Todo está corregido.
+
+**Pendiente.**
+
+- S7.1: las herramientas de pincel, restaurar y rellenar una zona, y ver el resultado. Hasta entonces nada de esto se puede usar desde la consola ni la aplicación.
+- S4.6: probar el relleno de una zona con páginas reales.
+- Un parche nuevo repite la limpieza de toda su página, también los rellenos con modelo, a unos 4 s cada uno.

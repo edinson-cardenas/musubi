@@ -12,8 +12,8 @@ use super::text_mask::{Canvas, Layer, distance};
 use crate::clean::{Reach, cover_boxes};
 use crate::raster::area::Area;
 use crate::{
-    AuthorizedArea, CLEAN_VERSION, ProtectedZone, TextInBubble, authorized_area, compose,
-    text_in_bubble,
+    AuthorizedArea, CLEAN_VERSION, PatchArea, ProtectedZone, TextInBubble, authorized_area,
+    compose, crop, patch_area, restore, text_in_bubble,
 };
 
 use AuthorizedArea::{NoText, Overlap, TextOutsideBubble, Whole};
@@ -821,6 +821,131 @@ fn the_reach_covers_the_soft_edge_of_the_letters() {
         assert!(left(two, 0) > 100);
         let chosen = Reach::of(at_300(size));
         assert_eq!(left(chosen, 8), 0);
+    }
+}
+
+/// El área de un parche son los píxeles marcados, sin dilatar, menos lo que protege cada
+/// zona, que es lo mismo que en la limpieza.
+#[test]
+fn a_patch_covers_what_was_marked_except_what_is_protected() {
+    let page = at_300(SIZE);
+    let marked = |x: usize, y: usize| in_rect([20, 15, 40, 40])(x, y) && !(x + y).is_multiple_of(3);
+    let (effect, sign) = ([30, 20, 6, 10], [50.0, 40.0, 30.0, 30.0]);
+    let mask = full(SIZE, in_rect(effect));
+    let near = dilated(Reach::of(page), in_rect(effect), SIZE);
+    let in_sign = in_rect([50, 40, 30, 30]);
+    let zones = [ProtectedZone::Mask(&mask), ProtectedZone::Box(bbox(sign))];
+    for (zones, is_clipped) in [(&zones[..], true), (&[], false)] {
+        let full_mask = full(SIZE, marked);
+        let crop_mask = cropped(&full_mask, SIZE, [10, 10, 60, 50]);
+        for mask in [&full_mask, &crop_mask] {
+            let found = patch_area(page, mask, zones).unwrap();
+            assert_eq!(found.is_clipped, is_clipped);
+            let area = found.area.unwrap();
+            for (x, y) in (0..SIZE.1).flat_map(|y| (0..SIZE.0).map(move |x| (x, y))) {
+                let is_protected = is_clipped && (near[y * SIZE.0 + x] || in_sign(x, y));
+                let expected = marked(x, y) && !is_protected;
+                assert_eq!(is_set(&area, x, y), expected, "({x}, {y})");
+            }
+            let bits: Vec<_> = (0..SIZE.0 * SIZE.1)
+                .map(|i| is_set(&area, i % SIZE.0, i / SIZE.0))
+                .collect();
+            let [left, top, width, height] = occupied(&bits, SIZE.0).unwrap();
+            let origin = PixelPoint {
+                x: left as u32,
+                y: top as u32,
+            };
+            let tight = PixelRect::new(origin, pixels((width, height))).unwrap();
+            assert_eq!(area.extent(), MaskExtent::Crop(tight));
+        }
+    }
+}
+
+/// El borde de unas letras protegidas también limita lo que se marca a su lado, sin tocarlas.
+#[test]
+fn a_patch_beside_protected_letters_respects_their_edge() {
+    let page = at_300(SIZE);
+    let effect = in_rect([30, 20, 6, 10]);
+    let mask = full(SIZE, &effect);
+    let near = dilated(Reach::of(page), effect, SIZE);
+    for beside in [
+        [36, 18, 12, 14],
+        [18, 18, 12, 14],
+        [28, 30, 12, 9],
+        [28, 8, 12, 12],
+    ] {
+        let marked = in_rect(beside);
+        let found = patch_area(page, &full(SIZE, &marked), &[ProtectedZone::Mask(&mask)]).unwrap();
+        assert!(found.is_clipped);
+        let area = found.area.unwrap();
+        for (x, y) in (0..SIZE.1).flat_map(|y| (0..SIZE.0).map(move |x| (x, y))) {
+            let expected = marked(x, y) && !near[y * SIZE.0 + x];
+            assert_eq!(is_set(&area, x, y), expected, "({x}, {y})");
+        }
+    }
+}
+
+#[test]
+fn a_patch_without_pixels_says_why() {
+    let page = at_300(SIZE);
+    let nothing = full(SIZE, |_, _| false);
+    let mark = full(SIZE, in_rect([20, 20, 5, 5]));
+    let whole = ProtectedZone::Box(bbox([0.0, 0.0, 90.0, 90.0]));
+    let none = |is_clipped| PatchArea {
+        area: None,
+        is_clipped,
+    };
+    assert_eq!(patch_area(page, &nothing, &[whole]).unwrap(), none(false));
+    assert_eq!(patch_area(page, &mark, &[whole]).unwrap(), none(true));
+    // Protege otra parte: no recorta nada.
+    let far = ProtectedZone::Box(bbox([60.0, 60.0, 5.0, 5.0]));
+    assert!(!patch_area(page, &mark, &[far]).unwrap().is_clipped);
+    let other = full((10, 10), |_, _| true);
+    assert_invalid(patch_area(page, &other, &[]), MaskSizeMismatch);
+    let zone = [ProtectedZone::Mask(&other)];
+    assert_invalid(patch_area(page, &mark, &zone), MaskSizeMismatch);
+}
+
+#[test]
+fn restoring_returns_only_the_pixels_of_the_area() {
+    let area = full(SIZE, |x, y| in_rect([5, 6, 30, 20])(x, y) && x % 2 == 0);
+    for format in [PixelFormat::Gray8, PixelFormat::Rgb8] {
+        let original = noise(SIZE, format);
+        let changed = inverted(&original, [0, 0, SIZE.0, SIZE.1]).pixels;
+        let mut art = changed.clone();
+        restore(&mut art, &area, &original).unwrap();
+        let channels = format.channels();
+        for (i, &level) in art.view().data().iter().enumerate() {
+            let (x, y) = (i / channels % SIZE.0, i / channels / SIZE.0);
+            let source = if is_set(&area, x, y) {
+                &original
+            } else {
+                &changed
+            };
+            assert_eq!(level, source.view().data()[i], "({x}, {y})");
+        }
+    }
+    let mut art = noise(SIZE, PixelFormat::Gray8);
+    let other = noise(SIZE, PixelFormat::Rgb8);
+    assert_invalid(restore(&mut art, &area, &other), WrongFormat);
+}
+
+#[test]
+fn a_crop_has_the_pixels_of_its_rectangle() {
+    let rect = |x, y, width, height| {
+        PixelRect::new(PixelPoint { x, y }, PixelSize::new(width, height).unwrap()).unwrap()
+    };
+    for format in [PixelFormat::Gray8, PixelFormat::Rgb8] {
+        let image = noise(SIZE, format);
+        let cut = crop(&image, rect(7, 9, 11, 5)).unwrap();
+        assert_eq!((cut.size(), cut.format()), (pixels((11, 5)), format));
+        let channels = format.channels();
+        for (i, &level) in cut.view().data().iter().enumerate() {
+            let (x, y) = (7 + i / channels % 11, 9 + i / channels / 11);
+            let source = (y * SIZE.0 + x) * channels + i % channels;
+            assert_eq!(level, image.view().data()[source]);
+        }
+        assert_eq!(crop(&image, rect(0, 0, SIZE.0 as u32 + 1, 1)), None);
     }
 }
 

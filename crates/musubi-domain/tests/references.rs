@@ -649,6 +649,34 @@ fn patches_must_use_masks_and_paint_of_their_page() {
     );
 }
 
+/// Si cambió la imagen, su máscara puede no caber en la nueva: el parche se conserva (§4.4).
+/// Sus recursos siguen teniendo que ser suyos.
+#[test]
+fn a_patch_of_another_image_may_be_outside_the_page() {
+    let chapter = chapter_fixture();
+    let first = page_id(&chapter, 0);
+    let mut old = patch(
+        first,
+        MaskRef {
+            extent: crop(995, 1495, 10, 10),
+            ..full_mask(first, AssetRole::PatchMask, 2)
+        },
+        PatchAction::Restore,
+    );
+    old.source_hash = hash(200);
+    let check = |patch: CleanPatch| {
+        let mut chapter = chapter_fixture();
+        chapter.patches.push(patch);
+        chapter.validate()
+    };
+    assert_eq!(check(old), Ok(()));
+    old.mask = full_mask(first, AssetRole::TextMask, 2);
+    assert!(matches!(
+        check(old),
+        Err(ReferenceError::WrongAssetRole { .. })
+    ));
+}
+
 #[test]
 fn a_patch_over_a_changed_source_needs_review() {
     let chapter = chapter_fixture();

@@ -31,8 +31,8 @@ use musubi_store::{
 };
 
 pub use command::{
-    EditedMask, EditorialCommand, FieldEdit, NoteEdit, OptionalFieldEdit, PageEdit, RegionEdit,
-    ReviewAction,
+    EditedMask, EditedPatch, EditorialCommand, FieldEdit, NoteEdit, OptionalFieldEdit, PageEdit,
+    RegionEdit, ReviewAction,
 };
 pub use inputs::{
     NoteReply, StaleField, TranslationContext, TranslationReply, decision_inputs, stale_fields,
@@ -49,6 +49,7 @@ use self::settle::{NetChanges, reopen_producers, settle};
 use crate::PipelineError;
 use crate::fingerprint::Planner;
 use crate::orchestrator::Orchestrator;
+use crate::patches::{patch_action, patch_mask};
 use crate::unit::{UnitKey, UnitStates};
 use crate::view;
 
@@ -83,7 +84,8 @@ impl Orchestrator {
     /// Falla con [`StoreError::ScopeConflict`] si `seen` no incluye un alcance
     /// que toca o lee el comando (`expected` es 0) o si ya no está vigente, y
     /// con [`StoreError::Review`] si la revisión que se aprueba no es la
-    /// vigente. Un comando que no cambia nada no entra en la pila de deshacer.
+    /// vigente. Un parche que no se podría aplicar, al crearlo o al confirmarlo, es
+    /// [`PipelineError::Patch`]. Un comando que no cambia nada no entra en la pila de deshacer.
     pub fn edit(
         &self,
         project: &mut Project,
@@ -94,6 +96,17 @@ impl Orchestrator {
         let scopes = command_scopes(project, &content, command)?;
         let expected = expect_seen(project, seen, &scopes)?;
         let kind = CommandKind::new(&command.name())?;
+        match command {
+            EditorialCommand::CreatePatch { page, mask, patch } => {
+                self.check_patch(project, *page, &patch_mask(mask), &patch_action(patch))?;
+            }
+            EditorialCommand::ConfirmPatch(id) => {
+                if let Some(patch) = content.patches.iter().find(|patch| patch.id == *id) {
+                    self.check_patch(project, patch.page_id, &patch.mask, &patch.action)?;
+                }
+            }
+            _ => {}
+        }
         let review = review_of(command);
         let check = match review {
             Some((target, ..)) => {
@@ -406,7 +419,7 @@ fn outcome(committed: Committed<ProjectRevision, EditOutcome>) -> EditOutcome {
 
 /// Añade el elemento a los errores del almacén que no lo identifican, para
 /// que la interfaz pueda señalarlo.
-fn about(element: ElementRef, error: StoreError) -> PipelineError {
+pub(crate) fn about(element: ElementRef, error: StoreError) -> PipelineError {
     match error {
         StoreError::Archived { .. }
         | StoreError::NotArchived { .. }
@@ -499,7 +512,9 @@ fn command_scopes(
     let element = command.element();
     let mut pages: BTreeSet<PageId> = BTreeSet::new();
     match command {
-        EditorialCommand::RestoreRegion(_) | EditorialCommand::RestorePanel(_) => {
+        EditorialCommand::RestoreRegion(_)
+        | EditorialCommand::RestorePanel(_)
+        | EditorialCommand::RestorePatch(_) => {
             pages.insert(archived_page(project, content, element)?);
         }
         EditorialCommand::RestoreNote(id) => {
@@ -618,7 +633,12 @@ fn element_pages(
             .filter(|note| note.id() == id)
             .flat_map(|note| note_pages(content, note))
             .collect(),
-        ElementRef::Patch(_) => Vec::new(),
+        ElementRef::Patch(id) => content
+            .patches
+            .iter()
+            .filter(|patch| patch.id == id)
+            .map(|patch| patch.page_id)
+            .collect(),
     };
     if !pages.is_empty() {
         return Ok(pages);
@@ -629,10 +649,10 @@ fn element_pages(
             .archived_notes()?
             .iter()
             .any(|note| note.value.id() == id),
-        ElementRef::Panel(_) | ElementRef::Region(_) => {
+        ElementRef::Panel(_) | ElementRef::Region(_) | ElementRef::Patch(_) => {
             find_archived(project, content, element)?.is_some()
         }
-        ElementRef::Page(_) | ElementRef::Patch(_) => false,
+        ElementRef::Page(_) => false,
     };
     Err(about(
         element,
@@ -644,7 +664,7 @@ fn element_pages(
     ))
 }
 
-/// Página de una región o viñeta archivada.
+/// Página de una región, viñeta o parche archivados.
 fn archived_page(
     project: &Project,
     content: &ChapterContent,
@@ -664,6 +684,11 @@ fn find_archived(
     content: &ChapterContent,
     element: ElementRef,
 ) -> Result<Option<PageId>, PipelineError> {
+    if let ElementRef::Patch(id) = element {
+        let archived = project.archived_patches()?;
+        let found = archived.iter().find(|patch| patch.value.id == id);
+        return Ok(found.map(|patch| patch.value.page_id));
+    }
     for page in &content.pages {
         let page = page.page.id();
         let found = match element {

@@ -32,6 +32,7 @@ use std::sync::Arc;
 use musubi_domain::stages::AdapterFailure;
 use musubi_domain::stages::ingest::Ingestor;
 use musubi_domain::stages::translation::RemoteAuthorization;
+use musubi_domain::stages::vision::Inpainter;
 use musubi_domain::{
     AssetRef, AssetRole, ChapterContent, Fingerprint, OwnedImage, PageId, RegionId, SourceLanguage,
     StageKind, UnitResult,
@@ -355,6 +356,7 @@ pub trait StageDriver: Send + Sync {
 pub struct StageRegistry {
     drivers: BTreeMap<StageKind, Arc<dyn StageDriver>>,
     scene_reader: Option<Arc<dyn SceneReader>>,
+    inpainter: Option<Arc<dyn Inpainter>>,
     ingestor: Arc<dyn Ingestor>,
 }
 
@@ -363,6 +365,7 @@ impl Default for StageRegistry {
         Self {
             drivers: BTreeMap::new(),
             scene_reader: None,
+            inpainter: None,
             ingestor: Arc::new(LocalIngestor::default()),
         }
     }
@@ -401,6 +404,16 @@ impl StageRegistry {
 
     pub fn scene_reader(&self) -> Option<&dyn SceneReader> {
         self.scene_reader.as_deref()
+    }
+
+    /// Relleno de las zonas que marca el editor ([`crate::Orchestrator::fill_zone`]).
+    pub fn register_inpainter(&mut self, inpainter: Arc<dyn Inpainter>) -> &mut Self {
+        self.inpainter = Some(inpainter);
+        self
+    }
+
+    pub fn inpainter(&self) -> Option<&dyn Inpainter> {
+        self.inpainter.as_deref()
     }
 
     /// Sustituye el adaptador con el que se importan las páginas.

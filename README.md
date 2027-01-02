@@ -10,7 +10,7 @@
 **Traduce y rotula manga al español sin perder el arte original**
 
 <img alt="Estado de la CI" src="https://img.shields.io/github/actions/workflow/status/edinson-cardenas/musubi/ci.yml?branch=main&label=CI&style=for-the-badge">
-<img alt="Avance: 20 de 51 tareas" src="https://img.shields.io/badge/avance-20%20de%2051-ff8a3c?style=for-the-badge">
+<img alt="Avance: 21 de 51 tareas" src="https://img.shields.io/badge/avance-21%20de%2051-ff8a3c?style=for-the-badge">
 <img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-10668c?style=for-the-badge">
 <img alt="Licencia MIT o Apache 2.0" src="https://img.shields.io/badge/licencia-MIT%20%7C%20Apache--2.0-5a1a5c?style=for-the-badge">
 
@@ -198,7 +198,7 @@ Las comprobaciones completas y la preparación del entorno se describen en [docs
 | 1 | Proyectos, historial, reanudación y CLI | 6 de 6 |
 | 2 | Importación, anotador y corpus de prueba | 3 de 4 |
 | 3 | Detección, OCR japonés y medición | 5 de 6 |
-| 4 | OCR inglés, limpieza, redibujado y protección del arte | 1 de 7 |
+| 4 | OCR inglés, limpieza, redibujado y protección del arte | 2 de 7 |
 
 De S2.4 están listos el formato del corpus y su exportación, probados con un capítulo real en inglés. Falta completar la muestra anotada. `musubi bench` ya puede medir con ella. `run` ya detecta globos, textos y viñetas en CPU, calcula las máscaras, propone el tipo y el orden de lectura y lee los textos en japonés y en inglés. También borra el texto de los globos. El acierto de la lectura con páginas reales no se ha medido: hasta entonces S4.1 sigue abierta. El recorrido completo se prueba con etapas sintéticas hasta que llegue la traducción.
 
@@ -232,6 +232,7 @@ De S2.4 están listos el formato del corpus y su exportación, probados con un c
 | S4.1 OCR inglés | Abierta: falta medir el acierto con páginas reales |
 | S4.2 Área autorizada y protección del arte | Abierta: probada con páginas dibujadas, falta la tolerancia con páginas reales |
 | S4.3 Limpieza híbrida | Verificada con páginas dibujadas. El modelo para tramas y dibujo no se ha probado aún con páginas reales |
+| S4.4 Parches humanos | Verificada. Las herramientas para usarlos llegan con el editor, en el Sprint 7 |
 
 </details>
 
@@ -249,7 +250,7 @@ Un proyecto se podrá marcar como obra para adultos. Musubi sugerirá entonces l
 
 También se puede traducir a mano, sin ningún modelo. Musubi no aloja obras ni distribuye modelos de lenguaje.
 
-> **Aviso de responsabilidad.** Cada persona responde de sus derechos sobre la obra y de las condiciones del servicio que use. Las herramientas de retoque, previstas en el Sprint 4, permitirán borrar a mano marcas de agua y sellos. No están pensadas para quitar firmas o créditos de autoría ni para reconstruir zonas censuradas, y Musubi no puede distinguirlo. Usarlas es decisión de cada persona, que debe comprobar antes si tiene permiso: en muchos países, quitar marcas que identifican al titular puede ser ilegal. Este aviso no da permiso ni es asesoramiento legal.
+> **Aviso de responsabilidad.** Cada persona responde de sus derechos sobre la obra y de las condiciones del servicio que use. Las herramientas de retoque, previstas en el Sprint 7, permitirán borrar a mano marcas de agua y sellos. No están pensadas para quitar firmas o créditos de autoría ni para reconstruir zonas censuradas, y Musubi no puede distinguirlo. Usarlas es decisión de cada persona, que debe comprobar antes si tiene permiso: en muchos países, quitar marcas que identifican al titular puede ser ilegal. Este aviso no da permiso ni es asesoramiento legal.
 
 ## Documentación
 

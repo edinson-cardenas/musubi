@@ -7,7 +7,7 @@ use crate::id::{ChapterId, NoteId, PageId, PanelId, PatchId, RegionId, SeriesId}
 use crate::language::SourceLanguage;
 use crate::note::CulturalNote;
 use crate::page::{PageContent, check_asset, check_mask};
-use crate::patch::{CleanPatch, PatchAction};
+use crate::patch::{CleanPatch, PatchAction, PatchApplicability};
 use crate::style::{ChapterStyle, StyleGuide};
 use crate::validation::{ElementRef, ReferenceError};
 
@@ -155,7 +155,16 @@ fn validate_patch(
         });
     };
     let owner = ElementRef::Patch(patch.id);
-    check_mask(owner, &content.page, &patch.mask, AssetRole::PatchMask)?;
+    check_asset(
+        owner,
+        patch.page_id,
+        &patch.mask.asset,
+        AssetRole::PatchMask,
+    )?;
+    // Un parche de otra imagen se conserva sin aplicarse, aunque la nueva sea menor (§4.4).
+    if patch.applicability(content.page.source().fingerprint) == PatchApplicability::Apply {
+        check_mask(owner, &content.page, &patch.mask, AssetRole::PatchMask)?;
+    }
     if let PatchAction::Paint(paint) = &patch.action {
         check_asset(owner, patch.page_id, paint, AssetRole::PatchPaint)?;
     }

@@ -13,7 +13,7 @@ use crate::config::ConfigError;
 use crate::editorial::ReviewBlock;
 use crate::import::InputPage;
 use crate::interval::MissingInputs;
-use crate::stages::stage_name;
+use crate::stages::{StageError, stage_name};
 
 /// Fallo de la entrada que detiene la importación. Los que afectan a una sola
 /// página al importarla están en [`crate::ImportedProject::failed`].
@@ -132,6 +132,27 @@ pub enum PageImageFailure {
     WrongSize,
 }
 
+/// Motivo por el que no se puede guardar un parche del editor o rellenar una zona.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum PatchFailure {
+    #[error("no marca ningún píxel de la página")]
+    EmptyZone,
+    /// Una onomatopeya, un texto suelto, texto de fondo, una región `Ignore` o una que
+    /// podría serlo (§6.4).
+    #[error("toda la zona está protegida")]
+    ProtectedZone,
+    #[error("la zona es demasiado grande para rellenarla de una vez")]
+    ZoneTooLarge,
+    /// No es un PNG de 1 bit del tamaño que cubre, o se sale de la página.
+    #[error("la máscara no corresponde a la página")]
+    InvalidMask,
+    /// No es un PNG de 8 bits del tamaño de la máscara y en gris o RGB, como la página.
+    #[error("la pintura no corresponde a la página")]
+    InvalidPaint,
+    #[error("no se pudo rellenar la zona: {0}")]
+    Stage(#[from] StageError),
+}
+
 /// Motivo por el que no se puede abrir un proyecto o una serie.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum OpenFailure {
@@ -229,6 +250,8 @@ pub enum PipelineError {
     Export(ExportFailure),
     #[error("no se puede mostrar la imagen de la página: {0}")]
     PageImage(#[from] PageImageFailure),
+    #[error("no se puede aplicar el parche: {0}")]
+    Patch(PatchFailure),
     #[error("falló el almacén del proyecto: {0}")]
     Store(#[from] StoreError),
     #[error("configuración del pipeline no válida: {0}")]
@@ -275,6 +298,15 @@ impl From<DraftError> for PipelineError {
     }
 }
 
+impl From<PatchFailure> for PipelineError {
+    fn from(failure: PatchFailure) -> Self {
+        match failure {
+            PatchFailure::Stage(StageError::Interrupted) => Self::Cancelled,
+            failure => Self::Patch(failure),
+        }
+    }
+}
+
 impl From<std::io::Error> for PipelineError {
     fn from(error: std::io::Error) -> Self {
         Self::Project { kind: error.kind() }
@@ -297,6 +329,7 @@ impl fmt::Debug for PipelineError {
             Self::Cancelled => "PipelineError::Cancelled",
             Self::Export(_) => "PipelineError::Export",
             Self::PageImage(_) => "PipelineError::PageImage",
+            Self::Patch(_) => "PipelineError::Patch",
             Self::Store(_) => "PipelineError::Store",
             Self::Config(_) => "PipelineError::Config",
             Self::BackgroundTask => "PipelineError::BackgroundTask",

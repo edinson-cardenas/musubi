@@ -21,11 +21,14 @@
 //! * Unos 92 MiB por cada tarea de `classify` (`musubi_vision::classify`), más las dos
 //!   máscaras que lee: hasta 128 MiB cada una, como la de `bubble_seg`.
 //! * En `clean`, el arte, que ocupa lo mismo que la imagen, y su PNG, que se guarda dos
-//!   veces al publicarlo; una máscara con todo lo protegido, de un byte por píxel de la
-//!   página; las dos de la región que se limpia, como las de `classify`; dos bytes por
-//!   píxel del recorte en el que su texto puede tocar el globo; y lo que use el relleno.
-//!   No se retienen más máscaras, tenga la página las regiones que tenga. Sus unidades van
-//!   de una en una.
+//!   veces al publicarlo; tres máscaras de un byte por píxel de la página, con lo
+//!   protegido, lo protegido también de los parches y las letras; las dos de la región que
+//!   se limpia, como las de `classify`; dos bytes por píxel del recorte en el que su texto
+//!   puede tocar el globo; y lo que use el relleno. No se retienen más máscaras, tenga la
+//!   página las regiones que tenga. Los parches se leen también de uno en uno: la máscara y
+//!   la pintura de cada uno, con su PNG, y al menos dos bytes por píxel de la máscara para
+//!   recortarla, más otra máscara de la página si falló algún relleno. Sus unidades van de
+//!   una en una.
 //! * Unos 480 MiB de los modelos de `ocr`, cargados mientras dure el lector, y unos
 //!   4 MiB por lectura (`musubi_vision::MangaOcr`). Sus unidades van de una en una.
 //!

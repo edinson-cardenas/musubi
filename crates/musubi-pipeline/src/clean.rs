@@ -11,8 +11,14 @@
 //! Si falla el relleno de una región, conserva sus píxeles y también queda protegida de
 //! las demás, se rellenaran antes o después. La página se publica sin ella.
 //!
-//! Publica el arte si alguna región tiene área. Si no, la unidad queda vigente sin
-//! recurso, y quien la lee usa el original (§6.6).
+//! Al final aplica los parches del editor, en el orden de sus comandos (§4.4). Pueden
+//! cambiar cualquier parte de la página salvo las onomatopeyas, los textos sueltos, el
+//! texto de fondo, las regiones `Ignore` y las que podrían ser de esos tipos. Una región
+//! que se conserva por otro motivo no los limita. Uno de otra imagen no se aplica: espera
+//! a que el editor lo revise ([`crate::QueueTarget::Patch`]).
+//!
+//! Publica el arte si alguna región tiene área o los parches cambian algún píxel. Si no, la
+//! unidad queda vigente sin recurso, y quien la lee usa el original (§6.6).
 //!
 //! Guarda en cada región por qué se conservó algo que parecía limpiable, y lo retira de
 //! las que ya no lo cumplen:
@@ -20,7 +26,8 @@
 //! * `ProtectedArtOverlap`, si una zona protegida tapa texto del globo.
 //! * `MissingTextMask`, si su máscara de texto está vacía.
 //! * `MissingBubbleMask`, si su máscara de globo no contiene el texto.
-//! * `InpaintFailed`, si falló su relleno.
+//! * `InpaintFailed`, si falló su relleno, salvo que lo que se ve en todo su texto sea lo
+//!   que pintó el editor.
 //!
 //! Ninguna huella ni revisión lee esas incidencias. Cómo se muestran está en `issues.rs`.
 
@@ -29,18 +36,25 @@ use std::sync::Arc;
 
 use musubi_domain::stages::AdapterFailure;
 use musubi_domain::stages::ingest::NormalizedImage;
-use musubi_domain::stages::vision::{InpaintInput, InpaintOutput, Inpainter, VisionError};
+use musubi_domain::stages::vision::{
+    InpaintInput, InpaintOutput, Inpainter, InvalidVisionInput, VisionError,
+};
 use musubi_domain::{
-    AssetRole, Issue, MaskBitmap, MaskExtent, OwnedImage, PageContent, PageDimensions, PageId,
-    PixelFormat, PixelPoint, PixelSize, Rect, RegionId, StageKind, TextRegion, UnitScope,
+    AssetRef, AssetRole, ChapterContent, CleanPatch, Issue, MaskBitmap, MaskExtent, OwnedImage,
+    Page, PageContent, PageDimensions, PageId, PatchAction, PatchApplicability, PixelFormat,
+    PixelPoint, PixelRect, PixelSize, Rect, RegionId, StageKind, TextRegion, UnitScope,
 };
 use musubi_ingest::encode_png;
 use musubi_store::{ChapterWriter, PublishedAsset, StoreError};
 use musubi_vision::{
-    AuthorizedArea, ProtectedZone, TextInBubble, authorized_area, compose, text_in_bubble,
+    AuthorizedArea, ProtectedZone, TextInBubble, authorized_area, compose, crop, patch_area,
+    restore, text_in_bubble,
 };
 
-use crate::region_input::{read_mask, stage_error};
+use crate::error::PatchFailure;
+use crate::images::decode_png;
+use crate::page_image::{MAX_PNG_BYTES, check_header};
+use crate::region_input::{read_mask, read_mask_ref, stage_error};
 use crate::stages::{ProducedAsset, StageDriver, StageError, StageInput, StageOutcome};
 
 /// Lo que hace `clean` con una región (§6.4). Se protege toda la que no se puede limpiar,
@@ -48,17 +62,21 @@ use crate::stages::{ProducedAsset, StageDriver, StageError, StageInput, StageOut
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Cleaning {
     Clean,
-    /// Se protege lo que marca su máscara de texto, que es fiable. Si está vacía, su caja.
-    ProtectMask,
-    ProtectBox,
+    Protect {
+        /// Se protege lo que marca su máscara de texto, que es fiable. Si está vacía, o no
+        /// lo es, su caja.
+        by_mask: bool,
+        /// También se protege de los parches del editor.
+        from_patches: bool,
+    },
 }
 
 impl Cleaning {
     pub(crate) const fn tag(self) -> &'static str {
         match self {
             Self::Clean => "clean",
-            Self::ProtectMask => "protect-mask",
-            Self::ProtectBox => "protect-box",
+            Self::Protect { by_mask: true, .. } => "protect-mask",
+            Self::Protect { by_mask: false, .. } => "protect-box",
         }
     }
 }
@@ -73,8 +91,7 @@ const ISSUES: [Issue; 4] = [
 
 /// Ejecutor de `clean` con cualquier relleno.
 ///
-/// El real se registra con [`crate::Orchestrator::register_models`]. Rechaza una página
-/// con parches del editor, que aplica S4.4: sin ellos, el arte los perdería en silencio.
+/// El real se registra con [`crate::Orchestrator::register_models`].
 ///
 /// Sin el modelo que necesita alguna región no se publica ningún arte de la página. Con
 /// cualquier otro fallo del relleno se publica sin esa región.
@@ -95,18 +112,14 @@ impl CleanStage {
         let pages = &input.chapter.pages;
         let page = pages.iter().find(|page| page.page.id() == page_id);
         let page = page.ok_or(StageError::Rejected)?;
-        let patches = &input.chapter.patches;
-        if patches.iter().any(|patch| patch.page_id == page_id) {
-            tracing::debug!("la página tiene parches y todavía no se aplican");
-            return Err(StageError::Rejected);
-        }
+        let patches = applicable_patches(input.chapter, &page.page);
         let mut cleaned = CleanPage {
             page_id,
             art: None,
             issues: BTreeSet::new(),
         };
         let mut plans = input.cleaning.iter();
-        if !plans.any(|(_, plan)| *plan == Cleaning::Clean) {
+        if patches.is_empty() && !plans.any(|(_, plan)| *plan == Cleaning::Clean) {
             return Ok(cleaned);
         }
 
@@ -153,6 +166,14 @@ impl CleanStage {
             has_art = is_left;
             cleaned.issues.extend(overlaps);
         }
+        if !patches.is_empty() {
+            let covered = regions.patch(input, &patches, &failed, &image, &mut art)?;
+            for region in covered {
+                cleaned.issues.remove(&(region, Issue::InpaintFailed));
+            }
+            // Un parche puede no cambiar nada o devolver todo lo que se limpió.
+            has_art = art != *image;
+        }
         drop(image);
         input.check_cancelled()?;
         cleaned.art = has_art.then(|| encode(art)).transpose()?;
@@ -173,15 +194,118 @@ impl StageDriver for CleanStage {
     }
 }
 
+/// Parches de la página que se pueden aplicar, en el orden de sus comandos (§4.4).
+fn applicable_patches<'a>(chapter: &'a ChapterContent, page: &Page) -> Vec<&'a CleanPatch> {
+    let source = page.source().fingerprint;
+    chapter
+        .patches
+        .iter()
+        .filter(|patch| patch.page_id == page.id())
+        .filter(|patch| patch.applicability(source) == PatchApplicability::Apply)
+        .collect()
+}
+
+/// Píxeles que pinta un parche, del tamaño de lo que cubre su máscara.
+pub(crate) fn read_paint(
+    input: &StageInput<'_>,
+    asset: &AssetRef,
+    extent: MaskExtent,
+    page: PixelSize,
+) -> Result<OwnedImage, StageError> {
+    let size = extent.pixel_size(page);
+    let png = input.asset(asset, MAX_PNG_BYTES)?;
+    let paint = check_header(&png, size)
+        .map_err(Into::into)
+        .and_then(|()| decode_png(&png, size));
+    paint.map_err(|error| {
+        tracing::debug!(%error, "no se puede usar la pintura de un parche");
+        StageError::UnreadableAsset
+    })
+}
+
+/// Zona que marcó el editor, ya rellena.
+pub(crate) struct FilledZone {
+    /// Lo que no está protegido, recortado a lo que ocupa.
+    pub(crate) area: MaskBitmap,
+    /// Los píxeles del recorte de `area`.
+    pub(crate) paint: OwnedImage,
+    pub(crate) is_clipped: bool,
+}
+
+/// Rellena una zona de la página con las reglas de la limpieza (§6.4), fuera de todo globo.
+///
+/// Parte del original con los parches que ya tiene la página, no del arte limpio: así no
+/// depende de que esté vigente. Lo que queda de las letras no importa, porque el relleno
+/// no mira las de ninguna región con máscara.
+pub(crate) fn fill_zone(
+    input: &StageInput<'_>,
+    page: &PageContent,
+    inpainter: &dyn Inpainter,
+    zone: &MaskBitmap,
+) -> Result<FilledZone, PatchFailure> {
+    let page_id = page.page.id();
+    let image = input.page_image(page_id)?;
+    let regions = PageRegions::read(input, page, image.size())?;
+    // Las demás máscaras ya se leyeron con el tamaño de la página.
+    let found = patch_area(regions.page, zone, &regions.patch_zones())
+        .map_err(|_| PatchFailure::InvalidMask)?;
+    let area = found.area.ok_or(if found.is_clipped {
+        PatchFailure::ProtectedZone
+    } else {
+        PatchFailure::EmptyZone
+    })?;
+    let MaskExtent::Crop(rect) = area.extent() else {
+        return Err(StageError::Rejected.into());
+    };
+    let mut art = OwnedImage::clone(&image);
+    let patches = applicable_patches(input.chapter, &page.page);
+    regions.patch(input, &patches, &BTreeSet::new(), &image, &mut art)?;
+    drop(image);
+    input.check_cancelled()?;
+    let filled = inpainter.inpaint(&InpaintInput {
+        page_id,
+        image: art.view(),
+        authorized: &area,
+        bubble: None,
+        text: &regions.text,
+    });
+    input.check_cancelled()?;
+    let filled = filled.map_err(|error| match error {
+        VisionError::InvalidInput(InvalidVisionInput::ImageTooLarge) => PatchFailure::ZoneTooLarge,
+        other => stage_error(other).into(),
+    })?;
+    compose(&mut art, &area, &filled).map_err(stage_error)?;
+    let paint = crop(&art, rect).ok_or(StageError::Rejected)?;
+    Ok(FilledZone {
+        area,
+        paint,
+        is_clipped: found.is_clipped,
+    })
+}
+
+/// Zonas que no se pueden tocar. Las máscaras van juntas en una del tamaño de la página:
+/// así ocupan lo mismo sean las que sean.
+struct Protection {
+    boxes: Vec<Rect>,
+    mask: Option<MaskBitmap>,
+}
+
+impl Protection {
+    fn zones(&self) -> impl Iterator<Item = ProtectedZone<'_>> {
+        let boxes = self.boxes.iter().map(|bbox| ProtectedZone::Box(*bbox));
+        boxes.chain(self.mask.iter().map(ProtectedZone::Mask))
+    }
+}
+
 /// Qué se hace con cada región de la página una vez leídas sus máscaras.
 struct PageRegions<'a> {
     page: PageDimensions,
     /// Las que se limpian: tienen texto en su globo.
     cleaned: Vec<&'a TextRegion>,
-    /// Lo que ninguna puede tocar. Las máscaras van juntas en una del tamaño de la página:
-    /// así ocupan lo mismo sean las que sean.
-    boxes: Vec<Rect>,
-    mask: Option<MaskBitmap>,
+    /// Lo que ninguna puede tocar.
+    protected: Protection,
+    /// Lo que tampoco puede tocar un parche.
+    protected_from_patches: Protection,
     /// Las letras de todas las regiones, también las de una máscara poco fiable.
     text: MaskBitmap,
     /// Por qué se conserva cada una que el plan limpiaba.
@@ -200,8 +324,9 @@ impl<'a> PageRegions<'a> {
         let plans: BTreeMap<RegionId, Cleaning> = input.cleaning.iter().copied().collect();
         let mut cleaned = Vec::new();
         let mut issues = BTreeSet::new();
-        let mut boxes = Vec::new();
-        let (mut protected, mut letters) = (PageMask::new(size), PageMask::new(size));
+        let mut letters = PageMask::new(size);
+        // Lo que se protege de la limpieza y, aparte, lo que también de los parches.
+        let mut zones = [(); 2].map(|()| (Vec::new(), PageMask::new(size)));
         for region in &page.regions {
             // Una sin decisión es un error interno: no se protegería.
             let plan = plans.get(&region.id()).ok_or(StageError::Rejected)?;
@@ -223,19 +348,34 @@ impl<'a> PageRegions<'a> {
                 if let Some(text) = &text {
                     letters.add(text);
                 }
-                text.filter(|_| *plan == Cleaning::ProtectMask)
+                text.filter(|_| matches!(plan, Cleaning::Protect { by_mask: true, .. }))
             };
-            match text.filter(|mask| mask.bits().contains(&true)) {
-                Some(mask) => protected.add(&mask),
-                None => boxes.push(region.geometry().value().bbox()),
+            let text = text.filter(|mask| mask.bits().contains(&true));
+            let from_patches = matches!(
+                plan,
+                Cleaning::Protect {
+                    from_patches: true,
+                    ..
+                }
+            );
+            let count = if from_patches { 2 } else { 1 };
+            for (boxes, masks) in &mut zones[..count] {
+                match &text {
+                    Some(mask) => masks.add(mask),
+                    None => boxes.push(region.geometry().value().bbox()),
+                }
             }
         }
+        let [protected, protected_from_patches] = zones.map(|(boxes, masks)| {
+            let mask = masks.finish()?;
+            Ok::<_, StageError>(Protection { boxes, mask })
+        });
         Ok(Self {
             page: page.page.dimensions(),
             cleaned,
-            boxes,
-            mask: protected.finish()?,
-            text: letters.finish()?.ok_or(StageError::Rejected)?,
+            protected: protected?,
+            protected_from_patches: protected_from_patches?,
+            text: letters.finish()?.map_or_else(|| no_pixels(size), Ok)?,
             issues,
         })
     }
@@ -248,9 +388,8 @@ impl<'a> PageRegions<'a> {
         bubble: &MaskBitmap,
         kept: Option<&MaskBitmap>,
     ) -> Result<(Option<MaskBitmap>, bool), StageError> {
-        let boxes = self.boxes.iter().map(|bbox| ProtectedZone::Box(*bbox));
-        let masks = self.mask.iter().chain(kept).map(ProtectedZone::Mask);
-        let zones: Vec<_> = boxes.chain(masks).collect();
+        let kept = kept.map(ProtectedZone::Mask);
+        let zones: Vec<_> = self.protected.zones().chain(kept).collect();
         match authorized_area(self.page, text, bubble, &zones).map_err(stage_error)? {
             AuthorizedArea::Whole(area) => Ok((Some(area), false)),
             AuthorizedArea::Overlap(area) => Ok((area, true)),
@@ -299,13 +438,63 @@ impl<'a> PageRegions<'a> {
         let everywhere = page_mask(size, everywhere)?;
         let area = authorized_area(self.page, &kept, &everywhere, &[]).map_err(stage_error)?;
         if let AuthorizedArea::Whole(area) = area {
-            let original = InpaintOutput {
-                origin: PixelPoint { x: 0, y: 0 },
-                pixels: original.clone(),
-            };
-            compose(art, &area, &original).map_err(stage_error)?;
+            restore(art, &area, original).map_err(stage_error)?;
         }
         Ok((is_left, overlaps))
+    }
+
+    fn patch_zones(&self) -> Vec<ProtectedZone<'_>> {
+        self.protected_from_patches.zones().collect()
+    }
+
+    /// Aplica los parches en su orden. Devuelve las regiones de `failed` en las que ya no se
+    /// ve el texto: lo último que hay en cada píxel del que está en su globo es pintura.
+    fn patch(
+        &self,
+        input: &StageInput<'_>,
+        patches: &[&CleanPatch],
+        failed: &BTreeSet<RegionId>,
+        original: &OwnedImage,
+        art: &mut OwnedImage,
+    ) -> Result<Vec<RegionId>, StageError> {
+        let size = original.size();
+        let zones = self.patch_zones();
+        let mut painted = PageMask::new(size);
+        for patch in patches {
+            let mask = read_mask_ref(input, &patch.mask, size)?;
+            let found = patch_area(self.page, &mask, &zones).map_err(stage_error)?;
+            let Some(area) = found.area else {
+                continue;
+            };
+            match &patch.action {
+                PatchAction::Restore => restore(art, &area, original),
+                PatchAction::Paint(asset) => {
+                    let extent = patch.mask.extent;
+                    let paint = InpaintOutput {
+                        origin: origin(extent),
+                        pixels: read_paint(input, asset, extent, size)?,
+                    };
+                    compose(art, &area, &paint)
+                }
+            }
+            .map_err(stage_error)?;
+            if !failed.is_empty() {
+                painted.write(&area, matches!(patch.action, PatchAction::Paint(_)));
+            }
+        }
+        let Some(painted) = painted.finish()? else {
+            return Ok(Vec::new());
+        };
+        let mut covered = Vec::new();
+        let mut lost = self.cleaned.iter();
+        while let Some(region) = lost.find(|region| failed.contains(&region.id())) {
+            let [text, bubble] = masks(input, region, size)?;
+            let mut letters = points(&text).filter(|point| bubble.is_set_at_page(*point));
+            if letters.all(|point| painted.is_set_at_page(point)) {
+                covered.push(region.id());
+            }
+        }
+        Ok(covered)
     }
 }
 
@@ -324,17 +513,22 @@ impl PageMask {
     }
 
     fn add(&mut self, mask: &MaskBitmap) {
+        self.write(mask, true);
+    }
+
+    /// Pone `value` en los píxeles que marca la máscara.
+    fn write(&mut self, mask: &MaskBitmap, value: bool) {
         let width = self.size.width() as usize;
         self.bits.resize(width * self.size.height() as usize, false);
-        let (left, top) = match mask.extent() {
-            MaskExtent::FullPage => (0, 0),
-            MaskExtent::Crop(rect) => (rect.origin().x as usize, rect.origin().y as usize),
-        };
+        let PixelPoint { x, y } = origin(mask.extent());
+        let (left, top) = (x as usize, y as usize);
         let rows = mask.bits().chunks_exact(mask.size().width() as usize);
         for (row, y) in rows.zip(top..) {
             let start = y * width + left;
             for (cell, &set) in self.bits[start..start + row.len()].iter_mut().zip(row) {
-                *cell |= set;
+                if set {
+                    *cell = value;
+                }
             }
         }
     }
@@ -350,6 +544,31 @@ impl PageMask {
 
 fn page_mask(size: PixelSize, bits: Vec<bool>) -> Result<MaskBitmap, StageError> {
     MaskBitmap::new(MaskExtent::FullPage, size, bits).map_err(|_| StageError::Rejected)
+}
+
+/// Máscara que no marca nada, sin ocupar la página.
+fn no_pixels(page: PixelSize) -> Result<MaskBitmap, StageError> {
+    let corner = PixelSize::new(1, 1)
+        .and_then(|size| PixelRect::new(PixelPoint { x: 0, y: 0 }, size))
+        .map_err(|_| StageError::Rejected)?;
+    MaskBitmap::new(MaskExtent::Crop(corner), page, vec![false]).map_err(|_| StageError::Rejected)
+}
+
+fn origin(extent: MaskExtent) -> PixelPoint {
+    match extent {
+        MaskExtent::FullPage => PixelPoint { x: 0, y: 0 },
+        MaskExtent::Crop(rect) => rect.origin(),
+    }
+}
+
+/// Píxeles de la página que marca una máscara.
+fn points(mask: &MaskBitmap) -> impl Iterator<Item = PixelPoint> {
+    let (corner, width) = (origin(mask.extent()), mask.size().width());
+    let marked = (0_u32..).zip(mask.bits()).filter(|(_, set)| **set);
+    marked.map(move |(index, _)| PixelPoint {
+        x: corner.x + index % width,
+        y: corner.y + index / width,
+    })
 }
 
 /// Las máscaras de texto y de globo de una región que se limpia.
@@ -368,7 +587,7 @@ fn masks(
 
 /// PNG del arte, en gris o RGB como la página y sin metadatos. Los mismos píxeles dan
 /// siempre los mismos bytes.
-fn encode(art: OwnedImage) -> Result<Vec<u8>, StageError> {
+pub(crate) fn encode(art: OwnedImage) -> Result<Vec<u8>, StageError> {
     let (size, format) = (art.size(), art.format());
     let image = match format {
         PixelFormat::Gray8 => NormalizedImage::gray8(size, art.into_data()),

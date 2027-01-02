@@ -329,6 +329,10 @@ impl InstalledClean {
             inpainter,
         }
     }
+
+    pub(crate) fn inpainter(&self) -> Arc<dyn Inpainter> {
+        self.inpainter.clone()
+    }
 }
 
 impl StageDriver for InstalledClean {

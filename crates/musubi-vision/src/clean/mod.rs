@@ -5,7 +5,10 @@
 //!
 //! - [`authorized_area`] da el área de una región: su texto dilatado, dentro del globo
 //!   y fuera de las zonas protegidas. La protección siempre gana.
-//! - [`compose`] copia en el arte los píxeles del área, y ninguno más.
+//! - [`patch_area`] da la de un parche del editor: lo que marcó, sin dilatar ni buscar
+//!   un globo, y fuera de las zonas que se le indiquen.
+//! - [`compose`] copia en el arte los píxeles del área, y ninguno más. [`restore`] hace lo
+//!   mismo con los de la imagen de origen.
 //!
 //! El tiempo y la memoria son proporcionales al recorte en el que el texto dilatado
 //! puede tocar el globo, con cualquier resolución: dos bytes por píxel, además del
@@ -18,7 +21,7 @@ mod dilate;
 
 use musubi_domain::asset::MaskExtent;
 use musubi_domain::geometry::{PageDimensions, PixelPoint, PixelRect, PixelSize, Rect};
-use musubi_domain::image::{MaskBitmap, OwnedImage};
+use musubi_domain::image::{ImageView, MaskBitmap, OwnedImage};
 use musubi_domain::stages::vision::{InpaintOutput, InvalidVisionInput, VisionError};
 
 use crate::detector::{check_format, check_mask};
@@ -97,10 +100,7 @@ pub fn authorized_area(
     let size = page.work();
     let text = Plane::new(text_mask, size)?;
     let bubble = Plane::new(bubble_mask, size)?;
-    let zones = protected
-        .iter()
-        .filter_map(|zone| Zone::new(zone, size).transpose())
-        .collect::<Result<Vec<_>, _>>()?;
+    let zones = zones_of(protected, size)?;
 
     let (ink, inside) = match find_text(text, bubble) {
         Ok(found) => found,
@@ -149,6 +149,64 @@ pub fn authorized_area(
     })
 }
 
+/// Lo que puede cambiar un parche.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PatchArea {
+    /// Recortada a lo que ocupa. `None` si no queda ningún píxel.
+    pub area: Option<MaskBitmap>,
+    /// Una zona protegida tapa algún píxel que marcó el editor.
+    pub is_clipped: bool,
+}
+
+/// Área de un parche del editor: los píxeles que marcó menos los protegidos. Las máscaras
+/// protectoras se dilatan como en [`authorized_area`]; la del parche, no.
+///
+/// Es un error que una máscara no corresponda a la página.
+pub fn patch_area(
+    page: PageDimensions,
+    marked: &MaskBitmap,
+    protected: &[ProtectedZone<'_>],
+) -> Result<PatchArea, VisionError> {
+    let size = page.work();
+    let marked = Plane::new(marked, size)?;
+    let zones = zones_of(protected, size)?;
+    let Some(window) = marked.occupied() else {
+        return Ok(PatchArea {
+            area: None,
+            is_clipped: false,
+        });
+    };
+    let mut bits = marked.within(window);
+    let mut is_clipped = false;
+    let reach = Reach::of(page);
+    let source = reach.grow(window, whole(size));
+    if let Some(protection) = protection(&zones, source, reach) {
+        for y in window.top..window.bottom {
+            let protection = &protection[row(source, y, window)];
+            for (set, &protected) in bits[row(window, y, window)].iter_mut().zip(protection) {
+                if *set && protected != 0 {
+                    *set = false;
+                    is_clipped = true;
+                }
+            }
+        }
+    }
+    Ok(PatchArea {
+        area: trimmed(bits, window, size),
+        is_clipped,
+    })
+}
+
+fn zones_of<'a>(
+    protected: &[ProtectedZone<'a>],
+    page: PixelSize,
+) -> Result<Vec<Zone<'a>>, VisionError> {
+    protected
+        .iter()
+        .filter_map(|zone| Zone::new(zone, page).transpose())
+        .collect()
+}
+
 /// Lo que ocupa el texto y lo que comparte con el recorte del globo, o por qué no hay
 /// nada que limpiar.
 fn find_text(text: Plane<'_>, bubble: Plane<'_>) -> Result<(Area, Area), TextInBubble> {
@@ -182,12 +240,45 @@ pub fn compose(
     area: &MaskBitmap,
     output: &InpaintOutput,
 ) -> Result<(), VisionError> {
+    copy(art, area, output.origin, output.pixels.view())
+}
+
+/// Devuelve al arte los píxeles de `area` de la imagen de origen, que es de la página
+/// entera. Da los errores de [`compose`].
+pub fn restore(
+    art: &mut OwnedImage,
+    area: &MaskBitmap,
+    original: &OwnedImage,
+) -> Result<(), VisionError> {
+    copy(art, area, PixelPoint { x: 0, y: 0 }, original.view())
+}
+
+/// Recorte de una imagen. `None` si `rect` se sale de ella.
+pub fn crop(image: &OwnedImage, rect: PixelRect) -> Option<OwnedImage> {
+    if !rect.fits_within(image.size()) {
+        return None;
+    }
+    let (format, view) = (image.format(), image.view());
+    let channels = format.channels();
+    let rows = area_of(rect).rows(image.size().width() as usize);
+    let rows = rows.flat_map(|row| &view.data()[row.start * channels..row.end * channels]);
+    let data = rows.copied().collect();
+    OwnedImage::new(rect.size(), format, data).ok()
+}
+
+/// Copia en el arte los píxeles de `area` de `pixels`, cuya esquina está en `origin`.
+fn copy(
+    art: &mut OwnedImage,
+    area: &MaskBitmap,
+    origin: PixelPoint,
+    pixels: ImageView<'_>,
+) -> Result<(), VisionError> {
     let (size, format) = (art.size(), art.format());
     check_format(&art.view())?;
-    if output.pixels.format() != format {
+    if pixels.format() != format {
         return Err(invalid(InvalidVisionInput::UnsupportedPixelFormat));
     }
-    let patch = PixelRect::new(output.origin, output.pixels.size())
+    let patch = PixelRect::new(origin, pixels.size())
         .ok()
         .filter(|patch| patch.fits_within(size))
         .ok_or(invalid(InvalidVisionInput::BoxOutsideImage))?;
@@ -207,7 +298,7 @@ pub fn compose(
         .expect("el búfer es de un píxel");
     let mut data = std::mem::replace(art, empty).into_data();
     let channels = format.channels();
-    let new = output.pixels.view().data();
+    let new = pixels.data();
     for y in occupied.top..occupied.bottom {
         let from = row(patch, y, occupied);
         let to = row(whole(size), y, occupied);

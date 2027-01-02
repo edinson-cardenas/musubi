@@ -59,17 +59,22 @@ pub(crate) fn read_mask(
     mask: &OptionalField<MaskRef>,
     page: PixelSize,
 ) -> Result<Option<MaskBitmap>, StageError> {
-    let Some(mask) = mask.value() else {
-        return Ok(None);
-    };
+    mask.value()
+        .map(|mask| read_mask_ref(input, mask, page))
+        .transpose()
+}
+
+/// Píxeles de una máscara del proyecto.
+pub(crate) fn read_mask_ref(
+    input: &StageInput<'_>,
+    mask: &MaskRef,
+    page: PixelSize,
+) -> Result<MaskBitmap, StageError> {
     let png = input.asset(&mask.asset, MAX_MASK_BYTES)?;
-    match decode_mask(&png, mask.extent, page) {
-        Some(mask) => Ok(Some(mask)),
-        None => {
-            tracing::debug!("la máscara no es un PNG de 1 bit de su tamaño");
-            Err(StageError::UnreadableAsset)
-        }
-    }
+    decode_mask(&png, mask.extent, page).ok_or_else(|| {
+        tracing::debug!("la máscara no es un PNG de 1 bit de su tamaño");
+        StageError::UnreadableAsset
+    })
 }
 
 /// Error de la etapa que corresponde al de un adaptador de visión.
